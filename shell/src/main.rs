@@ -2,8 +2,9 @@
 //! Material Design 3. Les pages web sont affichées par un second processus,
 //! `titanfox-engine` (Servo), piloté par les messages de `titanfox-ipc`.
 
-// Pas de console derrière la fenêtre dans la version publiée.
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+// Jamais de fenêtre de console derrière le navigateur : le journal est
+// dans data/logs/shell.log.
+#![windows_subsystem = "windows"]
 
 mod apps;
 mod assets;
@@ -19,6 +20,7 @@ mod platform;
 mod profile;
 mod settings;
 mod store;
+mod suggest;
 mod text_input;
 mod theme;
 mod ui;

@@ -1,0 +1,31 @@
+[package]
+name = "titanfox-webview"
+version = "0.3.0"
+edition = "2024"
+license = "MPL-2.0"
+description = "Processus moteur de TitanFox basé sur le WebView du système (WebView2 sous Windows)."
+
+[dependencies]
+titanfox-ipc = { path = "../shared/ipc" }
+log = "0.4"
+
+# Seul Windows (WebView2) est intégré pour l'instant ; wry permettra
+# WKWebView (macOS) et WebKitGTK (Linux).
+[target.'cfg(windows)'.dependencies]
+titanfox-host = { path = "../shared/host" }
+winit = "0.30.13"
+wry = { version = "0.58", default-features = false, features = ["os-webview"] }
+webview2-com = "0.39"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+] }
+windows-core = "0.62"
+# Listes du bloqueur dans la base de TitanFox (même version que le shell).
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+base64 = "0.22"
+url = "2.5"

@@ -19,6 +19,8 @@ pub(super) enum Pending {
     Mcp { reply: Sender<Result<Value, String>>, screenshot: bool },
     /// Informations de la page pour l'installation d'une application.
     PageInfo,
+    /// Requête de l'inspecteur.
+    Inspector(super::inspector::Query),
 }
 
 impl Browser {
@@ -75,6 +77,7 @@ impl Browser {
                 let _ = reply.send(value);
             },
             Some(Pending::PageInfo) => self.on_page_info(result, window, cx),
+            Some(Pending::Inspector(query)) => self.on_inspector_result(query, result, cx),
             None => {},
         }
     }
@@ -89,6 +92,7 @@ impl Browser {
                         dialog.fail(reason.to_owned());
                     }
                 },
+                Pending::Inspector(_) => {},
             }
         }
         cx.notify();
@@ -176,6 +180,8 @@ impl Browser {
                         EngineState::Failed(reason) => format!("failed: {reason}"),
                     },
                     "pages_gpu": self.engine_gpu,
+                    "engine_name": self.engine_name,
+                    "native_ui": self.native_ui,
                     "visible": self.visible,
                     "adblock_enabled": self.settings().adblock_enabled,
                     "adblock_rules": self.adblock_rules,
@@ -206,6 +212,24 @@ impl Browser {
             "activate_tab" => {
                 let index = self.target_tab(args)?;
                 self.activate(index, window, cx);
+            },
+            "move_tab" => {
+                let from = self.target_tab(args)?;
+                let to = args.get("index").and_then(Value::as_u64).ok_or("paramètre « index » manquant")? as usize;
+                if to >= self.tabs.len() {
+                    return Err(format!("index hors limites (0 à {})", self.tabs.len() - 1));
+                }
+                self.move_tab(from, to, window, cx);
+                return Ok(Value::Array((0..self.tabs.len()).map(|i| self.tab_json(i)).collect()));
+            },
+            "set_engine" => {
+                let kind = match args.get("engine").and_then(Value::as_str) {
+                    Some("servo") => crate::settings::EngineKind::Servo,
+                    Some("system") => crate::settings::EngineKind::System,
+                    _ => return Err("« engine » doit valoir « servo » ou « system »".into()),
+                };
+                self.switch_engine(kind, window, cx);
+                return Ok(json!({ "engine": kind }));
             },
             "hibernate_tab" => {
                 let index = self.target_tab(args)?;

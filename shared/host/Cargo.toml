@@ -1,0 +1,25 @@
+[package]
+name = "titanfox-host"
+version = "0.3.0"
+edition = "2024"
+license = "MPL-2.0"
+description = "Code commun aux processus moteurs de TitanFox (Servo et WebView du système) : fenêtre de rendu, liaison avec le shell, bloqueur."
+
+[dependencies]
+titanfox-ipc = { path = "../ipc" }
+winit = "0.30.13"
+# Sans la feature « single-thread » : le moteur de filtrage est construit dans
+# un thread de travail puis envoyé au thread principal.
+adblock = { version = "0.13", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
+# Le TLS est choisi par chaque moteur : Servo installe déjà aws-lc-rs.
+ureq = { version = "3", default-features = false, features = ["gzip"] }
+url = "2.5"
+log = "0.4"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Accessibility",
+    "Win32_UI_WindowsAndMessaging",
+] }

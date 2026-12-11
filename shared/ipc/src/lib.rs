@@ -22,6 +22,17 @@ pub const ENV_PROFILE_DIR: &str = "TITANFOX_PROFILE_DIR";
 pub const ENV_DATABASE: &str = "TITANFOX_DATABASE";
 /// Variable d'environnement : taille maximale du cache HTTP, en mégaoctets.
 pub const ENV_CACHE_SIZE_MB: &str = "TITANFOX_CACHE_SIZE_MB";
+/// Variable d'environnement : GPU demandé pour les pages (« auto »,
+/// « power_saving », « high_performance »). Le moteur Servo suit la
+/// préférence de Windows attachée à son exécutable ; le WebView du système
+/// reçoit l'option correspondante de Chromium.
+pub const ENV_GPU: &str = "TITANFOX_GPU";
+/// Variable d'environnement : « 1 » pour charger les extensions du dossier
+/// `extensions` du profil (WebView du système).
+pub const ENV_EXTENSIONS: &str = "TITANFOX_EXTENSIONS";
+/// Variable d'environnement : port du serveur de débogage distant (protocole
+/// des outils de développement de Firefox). Absente : serveur coupé.
+pub const ENV_DEVTOOLS_PORT: &str = "TITANFOX_DEVTOOLS_PORT";
 
 /// Identifiant d'onglet. Le shell alloue les identifiants sous
 /// [`ENGINE_TAB_ID_BASE`], le moteur ceux au-dessus (onglets ouverts par une
@@ -69,7 +80,71 @@ pub enum ShellMsg {
     EvalJs { id: TabId, request: u64, script: String },
     /// Capture la page en PNG ; réponse : [`EngineMsg::ScreenshotResult`].
     Screenshot { id: TabId, request: u64 },
+    /// Zones de la fenêtre du shell (menus, listes déroulantes) qui recouvrent
+    /// la page : la zone de rendu y est découpée pour les laisser voir.
+    SetOcclusion { rects: Vec<Rect> },
+    /// Sites (noms d'hôte) sur lesquels le bloqueur ne bloque rien.
+    SetAdblockExceptions { hosts: Vec<String> },
+    SetSmoothScrolling { enabled: bool },
+    /// Correctifs de compatibilité injectés dans les pages.
+    SetCompatFixes { svg_colors: bool },
+    /// Onglet dont le moteur signale les requêtes réseau (inspecteur ouvert).
+    SetNetworkCapture { id: Option<TabId> },
+    /// Ouvre les outils de développement intégrés au moteur (WebView du
+    /// système), voir [`EngineMsg::Ready`].
+    OpenDevTools { id: TabId },
+    /// Réponse au menu contextuel d'une page (`None` : fermé sans choix).
+    PageMenuResult { action: Option<PageAction> },
+    /// Réponse à une liste `<select>` (`None` : fermée sans choix).
+    SelectResult { selected: Option<Vec<usize>> },
+    /// Réponse à `alert()`, `confirm()` ou `prompt()`.
+    DialogResult { ok: bool, value: Option<String> },
+    /// Réponse au sélecteur de fichiers (`None` : annulé).
+    FilesResult { paths: Option<Vec<String>> },
     Shutdown,
+}
+
+/// Action d'un menu contextuel de page, exécutée par le moteur.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageAction {
+    GoBack,
+    GoForward,
+    Reload,
+    CopyLink,
+    OpenLinkInNewTab,
+    CopyImageLink,
+    OpenImageInNewTab,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+/// Entrée du menu contextuel proposé par le moteur.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum PageMenuEntry {
+    Item { label: String, action: PageAction, enabled: bool },
+    Separator,
+}
+
+/// Option d'une liste `<select>`.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct PageOption {
+    pub id: usize,
+    pub label: String,
+    pub disabled: bool,
+    /// Libellé du groupe (`<optgroup>`), s'il y en a un.
+    pub group: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DialogKind {
+    Alert,
+    Confirm,
+    Prompt,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -110,9 +185,20 @@ pub enum Shortcut {
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum EngineMsg {
     Hello { token: String, pid: u32 },
-    /// Servo est démarré et la fenêtre de rendu existe. `gpu` : nom du GPU
-    /// qui dessine les pages (`GL_RENDERER`).
-    Ready { gpu: String },
+    /// Le moteur ne peut pas démarrer (WebView du système absent, etc.) ;
+    /// la connexion se ferme ensuite.
+    Failed { reason: String },
+    /// Le moteur est démarré et la fenêtre de rendu existe. `gpu` : nom du
+    /// GPU qui dessine les pages, s'il est connu ; `engine` : nom et version
+    /// du moteur ; `native_ui` : le moteur affiche lui-même menus contextuels,
+    /// listes, dialogues et outils de développement (WebView du système).
+    Ready {
+        gpu: String,
+        #[serde(default)]
+        engine: String,
+        #[serde(default)]
+        native_ui: bool,
+    },
     UrlChanged { id: TabId, url: String },
     TitleChanged { id: TabId, title: Option<String> },
     LoadStateChanged { id: TabId, state: LoadState },
@@ -124,8 +210,10 @@ pub enum EngineMsg {
     /// La page a demandé sa fermeture (`window.close`).
     TabClosed { id: TabId },
     Shortcut { shortcut: Shortcut },
-    /// Nombre total de requêtes bloquées pour cet onglet depuis sa dernière navigation.
-    BlockedCount { id: TabId, count: u32 },
+    /// Nombre total de requêtes bloquées pour cet onglet depuis sa dernière
+    /// navigation ; `host` : domaine de la dernière requête bloquée (absent
+    /// quand le compteur est remis à zéro).
+    BlockedCount { id: TabId, count: u32, host: Option<String> },
     /// État du bloqueur après chargement des listes.
     AdblockStatus { enabled: bool, rules: u32 },
     /// L'utilisateur a cliqué dans la page : elle a pris le focus clavier.
@@ -138,6 +226,35 @@ pub enum EngineMsg {
     EvalResult { request: u64, result: Result<String, String> },
     /// Résultat de [`ShellMsg::Screenshot`] : l'image PNG encodée en base64.
     ScreenshotResult { request: u64, result: Result<String, String> },
+    /// Icône du site (PNG 32×32 en base64), ou `None` si la page n'en a pas.
+    Favicon { id: TabId, png: Option<String> },
+    /// Clic dans la page : les menus du shell doivent se fermer.
+    ContentPointerDown,
+    /// Menu contextuel demandé par un clic droit dans la page. `x`, `y` :
+    /// position en pixels physiques dans la zone de rendu.
+    PageMenu {
+        id: TabId,
+        x: i32,
+        y: i32,
+        items: Vec<PageMenuEntry>,
+        link_url: Option<String>,
+        image_url: Option<String>,
+        editable: bool,
+        selection: bool,
+    },
+    /// Liste `<select>` ouverte ; `rect` : l'élément, en pixels physiques dans
+    /// la zone de rendu.
+    SelectPopup { id: TabId, rect: Rect, options: Vec<PageOption>, selected: Vec<usize>, multiple: bool },
+    /// `alert()`, `confirm()` ou `prompt()`.
+    Dialog { id: TabId, kind: DialogKind, message: String, default: String },
+    /// Sélecteur de fichiers (`<input type=file>`).
+    FilePicker { id: TabId, multiple: bool, directory: bool, filters: Vec<String> },
+    /// La page a retiré la commande en cours (menu, liste, dialogue).
+    HideControl { id: TabId },
+    /// Message de la console de la page.
+    Console { id: TabId, level: String, message: String },
+    /// Requête réseau de l'onglet observé (voir [`ShellMsg::SetNetworkCapture`]).
+    Request { id: TabId, url: String, method: String, kind: String, main_frame: bool, blocked: bool },
 }
 
 /// Écrit un message sur une ligne et vide le tampon.

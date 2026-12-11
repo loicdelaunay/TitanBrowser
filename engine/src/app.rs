@@ -1,35 +1,47 @@
 //! État du moteur : la fenêtre de rendu, Servo et les onglets.
 
+mod controls;
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use euclid::Scale;
 use servo::{
-    DevicePoint, EventLoopWaker, InputEvent, LoadStatus, MouseButtonAction, MouseButtonEvent,
-    MouseLeftViewportEvent, MouseMoveEvent, NavigationRequest, Opts, PermissionRequest,
-    Preferences, RenderingContext, Servo, ServoBuilder, Theme, WebResourceLoad,
-    WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate, WebViewId, WebViewPoint,
-    WheelDelta, WheelEvent, WheelMode, WindowRenderingContext,
+    ConsoleLogLevel, DevicePoint, EmbedderControl, EmbedderControlId, EventLoopWaker, InputEvent,
+    LoadStatus, MouseButtonAction, MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent,
+    NavigationRequest, Opts, PermissionRequest, Preferences, RenderingContext, Servo, ServoBuilder,
+    Theme, UserContentManager, UserScript, WebResourceLoad, WebResourceResponse, WebView,
+    WebViewBuilder, WebViewDelegate, WebViewId, WebViewPoint, WheelDelta, WheelEvent, WheelMode,
+    WindowRenderingContext,
 };
 use titanfox_ipc::{ENGINE_TAB_ID_BASE, EngineMsg, LoadState, Rect, ShellMsg, Shortcut, TabId};
 use url::Url;
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::ModifiersState;
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::{Window, WindowId};
 
-use crate::blocker::{self, Blocker};
-use crate::ipc::Outbox;
-use crate::{Config, UserEvent, input, platform};
+use titanfox_host::blocker::{self as host_blocker, Blocker};
+use titanfox_host::config::Config;
+use titanfox_host::ipc::Outbox;
+use titanfox_host::platform;
+
+use self::controls::PendingControl;
+use crate::blocker::{self, ListCache};
+use crate::scroll::SmoothScroll;
+use crate::{UserEvent, compat, input};
 
 /// `GL_RENDERER` : nom du GPU utilisé par le contexte OpenGL.
 const GL_RENDERER: u32 = 0x1F01;
 /// Hauteur d'une « ligne » de molette, en pixels.
 const WHEEL_LINE_PIXELS: f64 = 76.0;
+/// Intervalle entre deux étapes du défilement fluide.
+const SCROLL_FRAME: Duration = Duration::from_millis(8);
 
 pub struct App {
     config: Option<Config>,
@@ -103,6 +115,16 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // Le défilement fluide avance d'une étape à chaque réveil.
+        let animating = self.engine.as_ref().is_some_and(|engine| engine.step_scroll());
+        event_loop.set_control_flow(if animating {
+            ControlFlow::WaitUntil(Instant::now() + SCROLL_FRAME)
+        } else {
+            ControlFlow::Wait
+        });
+    }
+
     fn exiting(&mut self, _: &ActiveEventLoop) {
         if let Some(engine) = self.engine.take() {
             // Le cache en mémoire est écrit dans la base pour le prochain lancement.
@@ -133,6 +155,14 @@ struct Tab {
     blocked: u32,
 }
 
+/// Réglages venus du shell.
+#[derive(Default)]
+struct Options {
+    smooth_scrolling: bool,
+    /// Onglet dont les requêtes sont signalées (inspecteur ouvert).
+    network_capture: Option<TabId>,
+}
+
 pub struct Engine {
     window: Window,
     servo: Servo,
@@ -150,6 +180,14 @@ pub struct Engine {
     dark: Cell<bool>,
     modifiers: Cell<ModifiersState>,
     cursor: Cell<PhysicalPosition<f64>>,
+    options: RefCell<Options>,
+    scroll: RefCell<SmoothScroll>,
+    scroll_point: Cell<WebViewPoint>,
+    /// Scripts injectés dans toutes les pages (correctifs de compatibilité).
+    user_content: Rc<UserContentManager>,
+    svg_fix: RefCell<Option<Rc<UserScript>>>,
+    /// Commande de page en attente d'une réponse du shell (menu, liste…).
+    pending_control: RefCell<Option<(EmbedderControlId, PendingControl)>>,
 }
 
 impl Engine {
@@ -196,6 +234,13 @@ impl Engine {
                 .map(|path| path.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             network_http_disk_cache_size: config.cache_size_mb.clamp(10, 4096) * 1024 * 1024,
+            // Serveur de débogage distant : les outils de développement de
+            // Firefox s'y connectent (about:debugging).
+            devtools_server_enabled: config.devtools_port.is_some(),
+            devtools_server_listen_address: config
+                .devtools_port
+                .map(|port| format!("127.0.0.1:{port}"))
+                .unwrap_or_default(),
             ..Preferences::default()
         };
         let servo = ServoBuilder::default()
@@ -204,6 +249,7 @@ impl Engine {
             .event_loop_waker(Box::new(Waker(proxy.clone())))
             .build();
         servo.setup_logging();
+        let user_content = Rc::new(UserContentManager::new(&servo));
 
         let engine = Rc::new(Self {
             window,
@@ -222,8 +268,15 @@ impl Engine {
             dark: Cell::new(false),
             modifiers: Cell::default(),
             cursor: Cell::new(PhysicalPosition::new(0.0, 0.0)),
+            options: RefCell::new(Options { smooth_scrolling: true, network_capture: None }),
+            scroll: RefCell::default(),
+            scroll_point: Cell::new(WebViewPoint::Device(DevicePoint::new(0.0, 0.0))),
+            user_content,
+            svg_fix: RefCell::default(),
+            pending_control: RefCell::default(),
         });
-        engine.outbox.send(&EngineMsg::Ready { gpu });
+        engine.set_svg_fix(true);
+        engine.outbox.send(&EngineMsg::Ready { gpu, engine: "Servo 0.9.0".into(), native_ui: false });
         Ok(engine)
     }
 
@@ -313,6 +366,7 @@ impl Engine {
                 let webview = WebViewBuilder::new(&self.servo, self.rendering_context.clone())
                     .url(url)
                     .hidpi_scale_factor(self.scale())
+                    .user_content_manager(self.user_content.clone())
                     .delegate(self.clone())
                     .build();
                 webview.notify_theme_change(self.theme());
@@ -323,7 +377,13 @@ impl Engine {
                     self.activate(id);
                 }
             },
-            ShellMsg::CloseTab { id } => self.remove(id),
+            ShellMsg::CloseTab { id } => {
+                self.remove(id);
+                let mut options = self.options.borrow_mut();
+                if options.network_capture == Some(id) {
+                    options.network_capture = None;
+                }
+            },
             ShellMsg::ActivateTab { id } => self.activate(id),
             ShellMsg::Navigate { id, url } => {
                 if let (Some(webview), Ok(url)) = (self.webview(id), Url::parse(&url)) {
@@ -360,11 +420,20 @@ impl Engine {
             ShellMsg::SetAdblock { enabled, lists } => {
                 let generation = self.blocker.borrow_mut().configure(enabled);
                 if enabled {
-                    blocker::spawn_loader(
-                        self.database.clone(),
+                    let database = self.database.clone();
+                    let proxy = self.proxy.clone();
+                    host_blocker::spawn_loader(
+                        move || {
+                            database.and_then(|path| {
+                                ListCache::open(&path)
+                                    .inspect_err(|e| eprintln!("titanfox-engine : cache des listes indisponible : {e}"))
+                                    .ok()
+                            })
+                        },
                         lists,
-                        generation,
-                        self.proxy.clone(),
+                        move |engine, rules| {
+                            let _ = proxy.send_event(UserEvent::AdblockReady { engine: Box::new(engine), rules, generation });
+                        },
                     );
                 } else {
                     self.outbox.send(&EngineMsg::AdblockStatus { enabled: false, rules: 0 });
@@ -402,6 +471,24 @@ impl Engine {
                     }
                 });
             },
+            ShellMsg::SetOcclusion { rects } => platform::set_holes(rects),
+            ShellMsg::SetAdblockExceptions { hosts } => {
+                self.blocker.borrow_mut().set_exceptions(hosts);
+            },
+            ShellMsg::SetSmoothScrolling { enabled } => {
+                self.options.borrow_mut().smooth_scrolling = enabled;
+                if !enabled {
+                    self.scroll.borrow_mut().stop();
+                }
+            },
+            ShellMsg::SetCompatFixes { svg_colors } => self.set_svg_fix(svg_colors),
+            ShellMsg::SetNetworkCapture { id } => self.options.borrow_mut().network_capture = id,
+            // Pas d'outils de développement intégrés : le shell a son inspecteur.
+            ShellMsg::OpenDevTools { .. } => {},
+            ShellMsg::PageMenuResult { action } => self.answer_page_menu(action),
+            ShellMsg::SelectResult { selected } => self.answer_select(selected),
+            ShellMsg::DialogResult { ok, value } => self.answer_dialog(ok, value),
+            ShellMsg::FilesResult { paths } => self.answer_files(paths),
             // Traité par `App::user_event`.
             ShellMsg::Shutdown => {},
         }
@@ -419,6 +506,37 @@ impl Engine {
                 self.window.request_redraw();
             }
         }
+    }
+
+    /// Ajoute ou retire le correctif des couleurs d'icônes SVG ; il
+    /// s'applique aux pages chargées ensuite.
+    fn set_svg_fix(&self, enabled: bool) {
+        let mut current = self.svg_fix.borrow_mut();
+        match (enabled, current.take()) {
+            (true, None) => {
+                let script = Rc::new(UserScript::new(compat::SVG_COLOR_FIX.to_owned(), None));
+                self.user_content.add_script(script.clone());
+                *current = Some(script);
+            },
+            (false, Some(script)) => self.user_content.remove_script(script),
+            (_, existing) => *current = existing,
+        }
+    }
+
+    /// Avance le défilement fluide d'une étape. Renvoie `true` s'il continue.
+    fn step_scroll(&self) -> bool {
+        let step = self.scroll.borrow_mut().step(Instant::now());
+        if let Some((x, y)) = step
+            && let Some(webview) = self.active_webview()
+        {
+            webview.notify_input_event(InputEvent::Wheel(WheelEvent::new(
+                WheelDelta { x, y, z: 0.0, mode: WheelMode::DeltaPixel },
+                self.scroll_point.get(),
+                servo::Modifiers::empty(),
+            )));
+            self.servo.spin_event_loop();
+        }
+        self.scroll.borrow().is_active()
     }
 
     fn install_filters(&self, filters: adblock::Engine, rules: u32, generation: u64) {
@@ -493,6 +611,11 @@ impl Engine {
             },
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
+                if pressed {
+                    // Les menus ouverts dans le shell se ferment.
+                    self.outbox.send(&EngineMsg::ContentPointerDown);
+                    self.scroll.borrow_mut().stop();
+                }
                 match button {
                     winit::event::MouseButton::Back => {
                         if pressed {
@@ -523,11 +646,13 @@ impl Engine {
                 }
             },
             WindowEvent::MouseWheel { delta, .. } => {
-                let (x, y) = match delta {
+                // Molette à crans : défilement fluide si l'option est active.
+                // Pavé tactile : déplacements déjà fins, transmis tels quels.
+                let (x, y, notched) = match delta {
                     MouseScrollDelta::LineDelta(x, y) => {
-                        (x as f64 * WHEEL_LINE_PIXELS, y as f64 * WHEEL_LINE_PIXELS)
+                        (x as f64 * WHEEL_LINE_PIXELS, y as f64 * WHEEL_LINE_PIXELS, true)
                     },
-                    MouseScrollDelta::PixelDelta(delta) => (delta.x, delta.y),
+                    MouseScrollDelta::PixelDelta(delta) => (delta.x, delta.y, false),
                 };
                 let modifiers = self.modifiers.get();
                 if modifiers.control_key() {
@@ -539,11 +664,20 @@ impl Engine {
                 } else if let Some(webview) = self.active_webview() {
                     let mut servo_modifiers = servo::Modifiers::empty();
                     servo_modifiers.set(servo::Modifiers::SHIFT, modifiers.shift_key());
-                    webview.notify_input_event(InputEvent::Wheel(WheelEvent::new(
+                    // Maj+molette : défilement horizontal (inversion faite ici).
+                    let event = WheelEvent::new(
                         WheelDelta { x, y, z: 0.0, mode: WheelMode::DeltaPixel },
                         self.cursor_point(),
                         servo_modifiers,
-                    )));
+                    );
+                    if notched && self.options.borrow().smooth_scrolling {
+                        self.scroll_point.set(self.cursor_point());
+                        self.scroll.borrow_mut().push(event.delta.x, event.delta.y, Instant::now());
+                        // Première étape tout de suite : pas de latence perçue.
+                        self.step_scroll();
+                    } else {
+                        webview.notify_input_event(InputEvent::Wheel(event));
+                    }
                 }
             },
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => {
@@ -588,13 +722,38 @@ impl WebViewDelegate for Engine {
                 if let Some(tab) = self.tabs.borrow_mut().get_mut(&id) {
                     tab.blocked = 0;
                 }
-                self.outbox.send(&EngineMsg::BlockedCount { id, count: 0 });
+                self.outbox.send(&EngineMsg::BlockedCount { id, count: 0, host: None });
                 LoadState::Started
             },
             LoadStatus::HeadParsed => LoadState::HeadParsed,
             LoadStatus::Complete | LoadStatus::Stopped => LoadState::Complete,
         };
         self.outbox.send(&EngineMsg::LoadStateChanged { id, state });
+    }
+
+    fn notify_favicon_changed(&self, webview: WebView) {
+        let Some(id) = self.tab_id(&webview) else { return };
+        let png = webview.favicon().and_then(|image| favicon_png(&image));
+        self.outbox.send(&EngineMsg::Favicon { id, png });
+    }
+
+    fn show_console_message(&self, webview: WebView, level: ConsoleLogLevel, message: String) {
+        if let Some(id) = self.tab_id(&webview) {
+            let level = format!("{level:?}").to_lowercase();
+            self.outbox.send(&EngineMsg::Console { id, level, message });
+        }
+    }
+
+    fn show_embedder_control(&self, webview: WebView, control: EmbedderControl) {
+        if let Some(id) = self.tab_id(&webview) {
+            self.show_control(id, control);
+        }
+    }
+
+    fn hide_embedder_control(&self, webview: WebView, control_id: EmbedderControlId) {
+        if let Some(id) = self.tab_id(&webview) {
+            self.hide_control(id, control_id);
+        }
     }
 
     fn notify_cursor_changed(&self, webview: WebView, cursor: servo::Cursor) {
@@ -649,6 +808,7 @@ impl WebViewDelegate for Engine {
         let webview = request
             .builder(self.rendering_context.clone())
             .hidpi_scale_factor(self.scale())
+            .user_content_manager(self.user_content.clone())
             .delegate(parent.delegate())
             .build();
         webview.notify_theme_change(self.theme());
@@ -660,36 +820,46 @@ impl WebViewDelegate for Engine {
 
     fn load_web_resource(&self, webview: WebView, load: WebResourceLoad) {
         let request = load.request();
+        let id = self.tab_id(&webview);
+        let kind = blocker::request_type(&format!("{:?}", request.destination));
         // La page demandée par l'utilisateur n'est jamais bloquée, seulement
-        // ce qu'elle charge ensuite.
-        if request.is_for_main_frame || !self.blocker.borrow().enabled() {
-            return;
-        }
+        // ce qu'elle charge ensuite ; ni rien sur un site en exception.
         let source = webview
             .url()
             .map(String::from)
             .or_else(|| request.referrer_url.as_ref().map(|url| url.as_str().to_owned()))
             .unwrap_or_default();
-        let kind = blocker::request_type(&format!("{:?}", request.destination));
-        let blocked = self.blocker.borrow().should_block(
-            request.url.as_str(),
-            &source,
-            kind,
-            request.method.as_str(),
-        );
+        let blocked = !request.is_for_main_frame && {
+            let blocker = self.blocker.borrow();
+            blocker.enabled()
+                && !blocker.is_excepted(&source)
+                && blocker.should_block(request.url.as_str(), &source, kind, request.method.as_str())
+        };
+
+        if id.is_some() && self.options.borrow().network_capture == id {
+            self.outbox.send(&EngineMsg::Request {
+                id: id.unwrap_or_default(),
+                url: request.url.as_str().to_owned(),
+                method: request.method.as_str().to_owned(),
+                kind: kind.to_owned(),
+                main_frame: request.is_for_main_frame,
+                blocked,
+            });
+        }
         if !blocked {
             return;
         }
+        let host = request.url.host_str().map(str::to_owned);
         let url = request.url.clone().into_url();
         load.intercept(WebResourceResponse::new(url)).cancel();
 
-        if let Some(id) = self.tab_id(&webview) {
+        if let Some(id) = id {
             let count = self.tabs.borrow_mut().get_mut(&id).map(|tab| {
                 tab.blocked += 1;
                 tab.blocked
             });
             if let Some(count) = count {
-                self.outbox.send(&EngineMsg::BlockedCount { id, count });
+                self.outbox.send(&EngineMsg::BlockedCount { id, count, host });
             }
         }
     }
@@ -713,6 +883,46 @@ fn json_from_js(value: &servo::JSValue) -> serde_json::Value {
             Value::Object(map.iter().map(|(k, v)| (k.clone(), json_from_js(v))).collect())
         },
     }
+}
+
+/// Icône du site en PNG 32×32 (au plus), encodée en base64.
+fn favicon_png(image: &servo::Image) -> Option<String> {
+    use servo::PixelFormat;
+    let (width, height) = (image.width, image.height);
+    if width == 0 || height == 0 || width > 1024 || height > 1024 {
+        return None;
+    }
+    let data = image.data();
+    let pixels = (width * height) as usize;
+    let mut rgba = Vec::with_capacity(pixels * 4);
+    match image.format {
+        PixelFormat::RGBA8 => rgba.extend_from_slice(data.get(..pixels * 4)?),
+        PixelFormat::BGRA8 => {
+            for px in data.get(..pixels * 4)?.as_chunks::<4>().0 {
+                rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+            }
+        },
+        PixelFormat::RGB8 => {
+            for px in data.get(..pixels * 3)?.as_chunks::<3>().0 {
+                rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+            }
+        },
+        PixelFormat::K8 => {
+            for &k in data.get(..pixels)? {
+                rgba.extend_from_slice(&[k, k, k, 255]);
+            }
+        },
+        PixelFormat::KA8 => {
+            for px in data.get(..pixels * 2)?.as_chunks::<2>().0 {
+                rgba.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
+            }
+        },
+    }
+    let mut buffer = image::RgbaImage::from_raw(width, height, rgba)?;
+    if width > 32 || height > 32 {
+        buffer = image::imageops::resize(&buffer, 32, 32, image::imageops::FilterType::Triangle);
+    }
+    encode_png(&buffer).ok()
 }
 
 /// Image PNG encodée en base64.

@@ -6,20 +6,21 @@
 //! peuvent pas être liés dans le même exécutable (versions d'ICU4X
 //! incompatibles) ; au passage, un plantage du moteur ne ferme pas la fenêtre.
 
+// Jamais de console : le moteur est lancé par le shell, ses messages vont
+// dans le journal du profil.
+#![windows_subsystem = "windows"]
+
 mod app;
 mod blocker;
+mod compat;
 mod input;
-mod ipc;
-mod platform;
+mod scroll;
 
-use std::net::TcpStream;
-use std::path::PathBuf;
 use std::process::ExitCode;
 
-use titanfox_ipc::{
-    ENV_CACHE_SIZE_MB, ENV_DATABASE, ENV_PARENT_WINDOW, ENV_PORT, ENV_PROFILE_DIR, ENV_TOKEN,
-    EngineMsg, ShellMsg,
-};
+use titanfox_host::config::Config;
+use titanfox_host::ipc;
+use titanfox_ipc::ShellMsg;
 use winit::event_loop::EventLoop;
 
 /// Événements postés dans la boucle winit depuis d'autres threads.
@@ -45,36 +46,6 @@ impl std::fmt::Debug for UserEvent {
     }
 }
 
-pub struct Config {
-    port: u16,
-    token: String,
-    /// Identifiant natif de la fenêtre du shell (HWND sous Windows).
-    parent_window: isize,
-    profile_dir: PathBuf,
-    /// Base partagée avec le shell ; absente, le cache HTTP reste en mémoire.
-    database: Option<PathBuf>,
-    cache_size_mb: u64,
-}
-
-impl Config {
-    fn from_env() -> Result<Self, String> {
-        let var = |name: &str| std::env::var(name).map_err(|_| format!("variable {name} absente"));
-        Ok(Self {
-            port: var(ENV_PORT)?.parse().map_err(|_| format!("{ENV_PORT} invalide"))?,
-            token: var(ENV_TOKEN)?,
-            parent_window: var(ENV_PARENT_WINDOW)?
-                .parse()
-                .map_err(|_| format!("{ENV_PARENT_WINDOW} invalide"))?,
-            profile_dir: PathBuf::from(var(ENV_PROFILE_DIR)?),
-            database: std::env::var_os(ENV_DATABASE).filter(|v| !v.is_empty()).map(PathBuf::from),
-            cache_size_mb: std::env::var(ENV_CACHE_SIZE_MB)
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(100),
-        })
-    }
-}
-
 fn run() -> Result<(), String> {
     let config = Config::from_env()
         .map_err(|e| format!("{e}. Ce programme est lancé par titanfox, pas directement."))?;
@@ -83,16 +54,21 @@ fn run() -> Result<(), String> {
         .install_default()
         .map_err(|_| "fournisseur TLS déjà installé".to_string())?;
 
-    let stream = TcpStream::connect(("127.0.0.1", config.port))
-        .map_err(|e| format!("connexion au shell impossible : {e}"))?;
-    let _ = stream.set_nodelay(true);
-    let outbox = ipc::Outbox::new(stream.try_clone().map_err(|e| e.to_string())?);
-    outbox.send(&EngineMsg::Hello { token: config.token.clone(), pid: std::process::id() });
+    let (stream, outbox) =
+        ipc::connect(config.port, &config.token).map_err(|e| format!("connexion au shell impossible : {e}"))?;
 
     let event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
         .map_err(|e| format!("boucle d'événements : {e}"))?;
-    ipc::spawn_reader(stream, event_loop.create_proxy()).map_err(|e| e.to_string())?;
+    let proxy = event_loop.create_proxy();
+    ipc::spawn_reader(stream, move |msg| {
+        let event = match msg {
+            Some(msg) => UserEvent::Shell(msg),
+            None => UserEvent::ShellGone,
+        };
+        proxy.send_event(event).is_ok()
+    })
+    .map_err(|e| e.to_string())?;
 
     let mut app = app::App::new(config, event_loop.create_proxy(), outbox);
     event_loop.run_app(&mut app).map_err(|e| e.to_string())?;

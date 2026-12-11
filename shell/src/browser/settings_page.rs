@@ -3,13 +3,19 @@
 
 use gpui::{AnyElement, ClickEvent, Context, Div, Hsla, SharedString, Stateful, Window, div, prelude::*, px, rgb};
 
-use super::{Browser, UpdateStatus};
+use super::{Browser, EngineState, UpdateStatus};
 use crate::assets::Icon;
 use crate::omnibox::InternalPage;
 use crate::platform::{self, GpuPreference};
-use crate::settings::{SearchEngine, TabLayout};
-use crate::theme::{ColorSource, Contrast, SEED_PRESETS, Theme, ThemeMode, ThemeStyle, Typography, shape};
+use crate::settings::{BarVisibility, EngineKind, SearchEngine, TabLayout};
+use crate::theme::{
+    ColorSource, Contrast, Density, SEED_PRESETS, Theme, ThemeMode, ThemeStyle, Typography, shape,
+};
 use crate::ui::{card, chip, divider, filled_button, icon, segmented, setting_row, switch, text_button};
+
+/// Index des catégories ouvertes depuis d'autres écrans.
+pub(super) const PRIVACY_CATEGORY: usize = 5;
+pub(super) const BOOKMARKS_CATEGORY: usize = 6;
 
 /// Un réglage : libellé, description et commande.
 struct Row {
@@ -139,6 +145,8 @@ impl Browser {
         vec![
             Category { title: "Apparence", icon: Icon::Palette, blocks: vec![self.appearance_block(&theme, cx)] },
             Category { title: "Onglets", icon: Icon::Tab, blocks: vec![self.tabs_block(&theme, cx)] },
+            Category { title: "Navigation", icon: Icon::SwipeVertical, blocks: vec![self.navigation_block(&theme, cx)] },
+            Category { title: "Moteur de rendu", icon: Icon::Web, blocks: vec![self.engine_block(&theme, cx)] },
             Category {
                 title: "Recherche",
                 icon: Icon::Search,
@@ -157,15 +165,36 @@ impl Browser {
                     Block {
                         id: "search",
                         title: "Recherche",
-                        rows: vec![Row::new("Moteur de recherche", "Utilisé depuis la barre d'adresse.")
-                            .keywords("duckduckgo qwant google bing brave")
-                            .wide(engines)],
-                        advanced: vec![],
+                        rows: vec![
+                            Row::new("Moteur de recherche", "Utilisé depuis la barre d'adresse.")
+                                .keywords("duckduckgo qwant google bing brave")
+                                .wide(engines),
+                            Row::new(
+                                "Suggestions de recherche",
+                                "Le moteur de recherche propose des requêtes pendant la frappe (la saisie lui est envoyée).",
+                            )
+                            .keywords("autocompletion suggestion")
+                            .control(switch("search-suggestions", settings.search_suggestions, &theme).on_click(cx.listener(
+                                |this, _: &ClickEvent, _, cx| this.update_settings(cx, |s| s.search_suggestions = !s.search_suggestions),
+                            ))),
+                        ],
+                        advanced: vec![Row::new(
+                            "Compléter l'adresse pendant la frappe",
+                            "« you » devient « youtube.com » si vous avez déjà visité ce site.",
+                        )
+                        .keywords("autocompletion inline")
+                        .control(switch("inline-autocomplete", settings.inline_autocomplete, &theme).on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| this.update_settings(cx, |s| s.inline_autocomplete = !s.inline_autocomplete),
+                        )))],
                     }
                 }],
             },
             Category { title: "Confidentialité", icon: Icon::ShieldFill, blocks: vec![self.blocker_block(&theme, cx)] },
-            Category { title: "Marque-pages", icon: Icon::Bookmarks, blocks: vec![self.bookmarks_block(&theme, cx)] },
+            Category {
+                title: "Marque-pages",
+                icon: Icon::Bookmarks,
+                blocks: vec![self.bookmarks_bar_block(&theme, cx), self.bookmarks_block(&theme, cx)],
+            },
             Category { title: "Données et cache", icon: Icon::Database, blocks: vec![self.data_block(&theme, cx)] },
             Category { title: "Applications", icon: Icon::Apps, blocks: vec![self.apps_block(&theme, cx)] },
             Category { title: "Démarrage", icon: Icon::Rocket, blocks: vec![self.startup_block(&theme, cx)] },
@@ -229,11 +258,24 @@ impl Browser {
                 this.apply_theme(window, cx);
             }),
         );
+        let density = segmented(
+            "density",
+            &Density::ALL,
+            settings.density,
+            theme,
+            Self::setter(cx, |this, density, window, cx| {
+                this.update_settings(cx, |settings| settings.density = density);
+                this.apply_theme(window, cx);
+            }),
+        );
         Block {
             id: "appearance",
             title: "Thème",
             rows: vec![
                 Row::new("Thème", "Clair, sombre, ou comme le système.").keywords("mode nuit dark light").control(mode),
+                Row::new("Densité", "Espacements et tailles de l'interface.")
+                    .keywords("compact large taille espacement ultra")
+                    .wide(density),
                 Row::new("Couleur", "« Système » reprend la couleur d'accentuation du système.")
                     .keywords("accent dynamique material you")
                     .wide(swatches),
@@ -288,6 +330,147 @@ impl Browser {
         }
     }
 
+    fn engine_block(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Block {
+        let settings = self.settings().clone();
+        let status = match (&self.engine_state, &self.engine_name) {
+            (EngineState::Ready, Some(name)) => format!("En service : {name}."),
+            (EngineState::Ready, None) | (EngineState::Starting, _) => "Démarrage du moteur…".to_owned(),
+            (EngineState::Failed(reason), _) => format!("Le moteur s'est arrêté : {reason}"),
+        };
+        let choice = segmented(
+            "engine-kind",
+            &EngineKind::ALL,
+            settings.engine,
+            theme,
+            Self::setter(cx, |this, kind, window, cx| this.switch_engine(kind, window, cx)),
+        );
+        let card = |title: &'static str, lines: [&'static str; 4], selected: bool| {
+            let mut card = div()
+                .flex_1()
+                .min_w(px(220.))
+                .p(px(14.))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .rounded(shape::MEDIUM)
+                .border_1()
+                .border_color(if selected { theme.primary } else { theme.outline_variant })
+                .child(div().title_small().text_color(if selected { theme.primary } else { theme.on_surface }).child(title));
+            for line in lines {
+                card = card.child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .body_small()
+                        .text_color(theme.on_surface_variant)
+                        .child(div().mt(px(6.)).size(px(4.)).flex_none().rounded_full().bg(theme.outline))
+                        .child(div().flex_1().child(line)),
+                );
+            }
+            card
+        };
+        let comparison = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(12.))
+            .child(card(
+                "Servo",
+                [
+                    "Moteur libre en Rust, embarqué avec TitanFox.",
+                    "Léger, rapide à démarrer, indépendant du système.",
+                    "Encore jeune : certains sites s'affichent mal.",
+                    "Menus, listes et inspecteur dessinés par TitanFox.",
+                ],
+                settings.engine == EngineKind::Servo,
+            ))
+            .child(card(
+                "WebView du système",
+                [
+                    "WebView2 : le moteur Chromium d'Edge, fourni par Windows.",
+                    "Compatible avec quasiment tous les sites (vidéo, visio…).",
+                    "Plus gourmand en mémoire ; mis à jour par Windows.",
+                    "Outils de développement d'Edge (F12), extensions possibles.",
+                ],
+                settings.engine == EngineKind::System,
+            ));
+        let extensions_dir = self.profile.data_dir.join("extensions");
+        let folder = extensions_dir.clone();
+        Block {
+            id: "engine",
+            title: "Moteur de rendu",
+            rows: vec![
+                Row::new("Moteur des pages", status)
+                    .keywords("servo webview webview2 edge chromium compatibilite moteur rendu")
+                    .wide(choice),
+                Row::new("Différences", "Le changement est immédiat : les onglets ouverts se rechargent dans le nouveau moteur.")
+                    .keywords("comparaison")
+                    .wide(comparison),
+            ],
+            advanced: vec![
+                Row::new(
+                    "Extensions (WebView du système, expérimental)",
+                    "Charge les extensions décompressées au format Chrome / Edge (un dossier par extension, avec son \
+                     manifest.json). Les blocages et scripts de page fonctionnent ; les boutons et fenêtres \
+                     d'extension ne sont pas encore affichés.",
+                )
+                .keywords("extension chrome edge ublock module")
+                .control(switch("webview-extensions", settings.webview_extensions, theme).on_click(cx.listener(
+                    |this, _: &ClickEvent, window, cx| {
+                        this.update_settings(cx, |s| s.webview_extensions = !s.webview_extensions);
+                        if this.settings().engine == EngineKind::System {
+                            this.restart_engine(window, cx);
+                        }
+                    },
+                ))),
+                Row::new("Dossier des extensions", extensions_dir.display().to_string()).control(
+                    text_button("open-extensions", "Ouvrir", theme.primary).on_click(move |_, _, _| {
+                        let _ = std::fs::create_dir_all(&folder);
+                        crate::platform::open_folder(&folder);
+                    }),
+                ),
+                Row::new(
+                    "Données des sites",
+                    "Chaque moteur garde ses propres cookies, connexions et stockage : après un changement, \
+                     il faut se reconnecter aux sites. Marque-pages, historique et session sont communs.",
+                )
+                .keywords("cookies connexion session"),
+            ],
+        }
+    }
+
+    fn navigation_block(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Block {
+        let settings = self.settings().clone();
+        Block {
+            id: "navigation",
+            title: "Défilement et affichage des pages",
+            rows: vec![Row::new(
+                "Défilement fluide",
+                "Un cran de molette fait glisser la page au lieu de la faire sauter.",
+            )
+            .keywords("smooth scroll molette defilement")
+            .control(switch("smooth-scrolling", settings.smooth_scrolling, theme).on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| {
+                    this.update_settings(cx, |s| s.smooth_scrolling = !s.smooth_scrolling);
+                    let enabled = this.settings().smooth_scrolling;
+                    this.send(titanfox_ipc::ShellMsg::SetSmoothScrolling { enabled });
+                },
+            )))],
+            advanced: vec![Row::new(
+                "Corriger la couleur des icônes des sites",
+                "Servo dessine les icônes SVG sans les styles de la page : elles peuvent sortir noires \
+                 (invisibles sur un thème sombre). Ce correctif recopie leurs couleurs ; il s'applique aux pages ouvertes ensuite.",
+            )
+            .keywords("svg icone couleur compatibilite youtube")
+            .control(switch("svg-color-fix", settings.svg_color_fix, theme).on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| {
+                    this.update_settings(cx, |s| s.svg_color_fix = !s.svg_color_fix);
+                    let svg_colors = this.settings().svg_color_fix;
+                    this.send(titanfox_ipc::ShellMsg::SetCompatFixes { svg_colors });
+                },
+            )))],
+        }
+    }
+
     fn blocker_block(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Block {
         let settings = self.settings().clone();
         let status: SharedString = if !settings.adblock_enabled {
@@ -302,6 +485,25 @@ impl Browser {
         for url in &settings.filter_lists {
             lists = lists.child(div().truncate().body_small().text_color(theme.on_surface_variant).child(url.clone()));
         }
+        let mut exceptions = div().flex().flex_col().gap(px(4.));
+        if settings.adblock_exceptions.is_empty() {
+            exceptions = exceptions.child(div().body_small().text_color(theme.on_surface_variant).child(
+                "Aucune. Le panneau du bouclier, dans la barre d'outils, désactive le bloqueur sur le site affiché.",
+            ));
+        }
+        for (index, host) in settings.adblock_exceptions.iter().enumerate() {
+            let host_owned = host.clone();
+            exceptions = exceptions.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().flex_1().body_medium().child(host.clone()))
+                    .child(text_button(("adblock-exception", index), "Retirer", theme.error).on_click(cx.listener(
+                        move |this, _, _, cx| this.toggle_adblock_exception(&host_owned, cx),
+                    ))),
+            );
+        }
         Block {
             id: "blocker",
             title: "Bloqueur de publicités",
@@ -311,9 +513,68 @@ impl Browser {
                     this.send_adblock_settings();
                 })),
             )],
-            advanced: vec![Row::new("Listes de filtres", "Mises à jour tous les quatre jours, conservées dans titanfox.db.")
-                .keywords("easylist easyprivacy")
-                .wide(lists)],
+            advanced: vec![
+                Row::new("Sites autorisés", "Le bloqueur ne bloque rien sur ces sites.")
+                    .keywords("exception liste blanche autoriser")
+                    .wide(exceptions),
+                Row::new("Listes de filtres", "Mises à jour tous les quatre jours, conservées dans titanfox.db.")
+                    .keywords("easylist easyprivacy")
+                    .wide(lists),
+            ],
+        }
+    }
+
+    fn bookmarks_bar_block(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Block {
+        let settings = self.settings().clone();
+        let visibility = segmented(
+            "bar-visibility",
+            &BarVisibility::ALL,
+            settings.bookmarks_bar,
+            theme,
+            Self::setter(cx, |this, visibility, _, cx| this.update_settings(cx, |s| s.bookmarks_bar = visibility)),
+        );
+        let folders = super::bookmarks_bar::top_folders(&self.bar.bookmarks);
+        let current = settings.bookmarks_bar_folder.clone();
+        let effective = self.bar_folder();
+        let pick = Self::setter(cx, |this, folder: Option<String>, _, cx| this.update_settings(cx, |s| s.bookmarks_bar_folder = folder));
+        let mut choices = div().flex().flex_wrap().gap(px(8.));
+        let auto_label = if effective.is_empty() { "Automatique (racine)".to_owned() } else { format!("Automatique ({effective})") };
+        {
+            let pick = pick.clone();
+            choices = choices.child(chip(("bar-folder", 0usize), auto_label, current.is_none(), theme).on_click(move |_, window, cx| pick(None, window, cx)));
+        }
+        {
+            let pick = pick.clone();
+            choices = choices.child(
+                chip(("bar-folder", 1usize), "Racine des marque-pages", current.as_deref() == Some(""), theme)
+                    .on_click(move |_, window, cx| pick(Some(String::new()), window, cx)),
+            );
+        }
+        for (index, folder) in folders.into_iter().enumerate() {
+            let pick = pick.clone();
+            let selected = current.as_deref() == Some(folder.as_str());
+            let value = folder.clone();
+            choices = choices.child(
+                chip(("bar-folder", index + 2), folder, selected, theme).on_click(move |_, window, cx| pick(Some(value.clone()), window, cx)),
+            );
+        }
+        Block {
+            id: "bookmarks-bar",
+            title: "Barre de favoris",
+            rows: vec![
+                Row::new("Afficher la barre de favoris", "Sous la barre d'adresse (Ctrl+Maj+B).").keywords("barre favoris toolbar").wide(visibility),
+                Row::new("Afficher les noms", "Sinon, seules les icônes des sites apparaissent.").keywords("icone label nom").control(
+                    switch("bar-labels", settings.bookmarks_bar_labels, theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.update_settings(cx, |s| s.bookmarks_bar_labels = !s.bookmarks_bar_labels)
+                    })),
+                ),
+            ],
+            advanced: vec![Row::new(
+                "Dossier affiché",
+                "Les favoris ajoutés avec l'étoile y sont rangés. « Automatique » choisit la barre importée de Chrome ou de Firefox.",
+            )
+            .keywords("dossier folder")
+            .wide(choices)],
         }
     }
 
@@ -491,7 +752,11 @@ impl Browser {
             .map(|specs| specs.device_name)
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| "non communiqué".into());
-        let pages_gpu = self.engine_gpu.clone().unwrap_or_else(|| "moteur non démarré".into());
+        let pages_gpu = match (&self.engine_gpu, &self.engine_state) {
+            (Some(gpu), _) => gpu.clone(),
+            (None, EngineState::Ready) => "choisi par le moteur (WebView2 suit la préférence ci-dessus)".into(),
+            (None, _) => "moteur non démarré".into(),
+        };
         let detected = if self.gpu_names.is_empty() { "aucun GPU détecté".to_owned() } else { self.gpu_names.join(" · ") };
         Block {
             id: "graphics",
@@ -568,15 +833,30 @@ impl Browser {
                     this.update_settings(cx, |s| s.mcp_enabled = !s.mcp_enabled)
                 })),
             )],
-            advanced: vec![Row::new(
-                "Connexion",
-                format!(
-                    "Port {} · en-tête Authorization: Bearer <jeton>, jeton dans {}",
-                    settings.mcp_port,
-                    self.profile.data_dir.join("mcp-token").display()
-                ),
-            )
-            .keywords("port jeton token")],
+            advanced: vec![
+                Row::new(
+                    "Connexion",
+                    format!(
+                        "Port {} · en-tête Authorization: Bearer <jeton>, jeton dans {}",
+                        settings.mcp_port,
+                        self.profile.data_dir.join("mcp-token").display()
+                    ),
+                )
+                .keywords("port jeton token"),
+                Row::new(
+                    "Débogage distant (outils de Firefox)",
+                    format!(
+                        "Ouvre le serveur de débogage de Servo sur 127.0.0.1:{} : dans Firefox, about:debugging › Configurer, \
+                         ajoutez cette adresse pour profiter de tous les outils de développement (débogueur, profilage…). \
+                         Pris en compte au prochain démarrage du moteur.",
+                        settings.remote_devtools_port
+                    ),
+                )
+                .keywords("devtools firefox remote debugging inspecteur debogueur")
+                .control(switch("remote-devtools", settings.remote_devtools, theme).on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| this.update_settings(cx, |s| s.remote_devtools = !s.remote_devtools),
+                ))),
+            ],
         }
     }
 
@@ -584,7 +864,14 @@ impl Browser {
         Block {
             id: "about",
             title: "TitanFox",
-            rows: vec![Row::new("Version", format!("TitanFox {} — GPUI 0.3, Servo 0.9", env!("CARGO_PKG_VERSION")))
+            rows: vec![Row::new(
+                "Version",
+                format!(
+                    "TitanFox {} — interface GPUI 0.3, pages : {}",
+                    env!("CARGO_PKG_VERSION"),
+                    self.engine_name.clone().unwrap_or_else(|| "moteur non démarré".into())
+                ),
+            )
                 .keywords("a propos version")
                 .control(
                     text_button("whats-new", "Nouveautés", theme.primary)

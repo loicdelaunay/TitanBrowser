@@ -41,4 +41,12 @@ pub fn init(logs_dir: &Path) {
     if log::set_boxed_logger(Box::new(logger)).is_ok() {
         log::set_max_level(LevelFilter::Info);
     }
+    // Sans console, un plantage ne laisserait aucune trace : il est écrit
+    // dans le journal, avec la pile d'appels.
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        log::error!("plantage : {info}\n{backtrace}");
+        previous(info);
+    }));
 }

@@ -13,7 +13,7 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// Version du schéma, dans `PRAGMA user_version`.
-const SCHEMA_VERSION: i32 = 2;
+const SCHEMA_VERSION: i32 = 3;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct HistoryEntry {
@@ -156,6 +156,18 @@ impl Store {
                  COMMIT;",
             )?;
         }
+        if version < 3 {
+            conn.execute_batch(
+                "BEGIN;
+                 CREATE TABLE favicons (
+                     host TEXT PRIMARY KEY,
+                     png BLOB NOT NULL,
+                     updated INTEGER NOT NULL
+                 );
+                 PRAGMA user_version = 3;
+                 COMMIT;",
+            )?;
+        }
         Ok(Self { conn })
     }
 
@@ -199,6 +211,26 @@ impl Store {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    // --- Icônes des sites -----------------------------------------------
+
+    pub fn set_favicon(&self, host: &str, png: &[u8], now: i64) -> Result<()> {
+        self.conn
+            .prepare_cached(
+                "INSERT INTO favicons (host, png, updated) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(host) DO UPDATE SET png = excluded.png, updated = excluded.updated",
+            )?
+            .execute(params![host, png, now])?;
+        Ok(())
+    }
+
+    pub fn favicon(&self, host: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT png FROM favicons WHERE host = ?1")?
+            .query_row(params![host], |row| row.get(0))
+            .optional()?)
     }
 
     // --- Valeurs diverses ------------------------------------------------
@@ -334,14 +366,41 @@ impl Store {
         Ok(())
     }
 
-    /// Ajoute un marque-page, ou met à jour son titre s'il existe déjà.
-    pub fn add_bookmark(&self, url: &str, title: &str, now: i64) -> Result<()> {
+    /// Ajoute un marque-page dans `folder`, ou met à jour son titre s'il
+    /// existe déjà (il garde alors son dossier).
+    pub fn add_bookmark(&self, url: &str, title: &str, folder: &str, now: i64) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO bookmarks (url, title, created) VALUES (?1, ?2, ?3)
+            "INSERT INTO bookmarks (url, title, folder, created) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(url) DO UPDATE SET title = excluded.title",
-            params![url, title, now],
+            params![url, title, folder, now],
         )?;
         Ok(())
+    }
+
+    pub fn remove_bookmark_id(&self, id: i64) -> Result<()> {
+        self.conn.execute("DELETE FROM bookmarks WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Tous les marque-pages dans leur ordre d'ajout, qui est aussi celui
+    /// des navigateurs dont ils ont été importés.
+    pub fn all_bookmarks(&self) -> Result<Vec<Bookmark>> {
+        let mut statement =
+            self.conn.prepare_cached("SELECT id, url, title, folder, created FROM bookmarks ORDER BY id")?;
+        let rows = statement.query_map([], bookmark_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Pages de l'historique qui correspondent à la saisie, les plus visitées
+    /// d'abord (candidates de l'autocomplétion).
+    pub fn history_matches(&self, query: &str, limit: usize) -> Result<Vec<HistoryEntry>> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT id, url, title, last_visit, visit_count FROM history
+             WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\'
+             ORDER BY visit_count DESC, last_visit DESC LIMIT ?2",
+        )?;
+        let rows = statement.query_map(params![like_pattern(query), limit as i64], history_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn remove_bookmark(&self, url: &str) -> Result<()> {
@@ -367,15 +426,7 @@ impl Store {
                 OR folder LIKE ?1 ESCAPE '\\'
              ORDER BY folder <> '', folder COLLATE NOCASE, created DESC, id DESC LIMIT ?2",
         )?;
-        let rows = statement.query_map(params![like_pattern(query), limit as i64], |row| {
-            Ok(Bookmark {
-                id: row.get(0)?,
-                url: row.get(1)?,
-                title: row.get(2)?,
-                folder: row.get(3)?,
-                created: row.get(4)?,
-            })
-        })?;
+        let rows = statement.query_map(params![like_pattern(query), limit as i64], bookmark_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -400,6 +451,16 @@ impl Store {
         tx.commit()?;
         Ok(added)
     }
+}
+
+fn bookmark_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bookmark> {
+    Ok(Bookmark {
+        id: row.get(0)?,
+        url: row.get(1)?,
+        title: row.get(2)?,
+        folder: row.get(3)?,
+        created: row.get(4)?,
+    })
 }
 
 fn gpu_to_str(gpu: crate::platform::GpuPreference) -> &'static str {
@@ -539,9 +600,9 @@ mod tests {
     fn bookmarks_add_update_remove() {
         let s = store();
         assert!(!s.is_bookmarked("https://a.test/").unwrap());
-        s.add_bookmark("https://a.test/", "A", 10).unwrap();
-        s.add_bookmark("https://b.test/", "B", 20).unwrap();
-        s.add_bookmark("https://a.test/", "A renommé", 30).unwrap();
+        s.add_bookmark("https://a.test/", "A", "", 10).unwrap();
+        s.add_bookmark("https://b.test/", "B", "", 20).unwrap();
+        s.add_bookmark("https://a.test/", "A renommé", "Ailleurs", 30).unwrap();
         assert!(s.is_bookmarked("https://a.test/").unwrap());
 
         let all = s.bookmarks("", 10).unwrap();
@@ -558,7 +619,7 @@ mod tests {
     #[test]
     fn bookmarks_are_grouped_by_folder_and_imports_skip_duplicates() {
         let mut s = store();
-        s.add_bookmark("https://root.test/", "Racine", 5).unwrap();
+        s.add_bookmark("https://root.test/", "Racine", "", 5).unwrap();
         let imported = vec![
             NewBookmark { url: "https://root.test/".into(), title: "Doublon".into(), folder: "Barre".into(), created: 1 },
             NewBookmark { url: "https://b.test/".into(), title: "B".into(), folder: "Barre/Dev".into(), created: 2 },
@@ -571,6 +632,41 @@ mod tests {
         let order: Vec<_> = all.iter().map(|b| (b.folder.as_str(), b.title.as_str())).collect();
         assert_eq!(order, [("", "Racine"), ("Barre", "A"), ("Barre/Dev", "B")]);
         assert_eq!(s.bookmarks("dev", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn bookmarks_keep_insertion_order_and_folder_on_update() {
+        let s = store();
+        s.add_bookmark("https://b.test/", "B", "Barre de favoris", 20).unwrap();
+        s.add_bookmark("https://a.test/", "A", "Barre de favoris", 10).unwrap();
+        s.add_bookmark("https://b.test/", "B2", "", 30).unwrap();
+        let all = s.all_bookmarks().unwrap();
+        let order: Vec<_> = all.iter().map(|b| (b.title.as_str(), b.folder.as_str())).collect();
+        assert_eq!(order, [("B2", "Barre de favoris"), ("A", "Barre de favoris")]);
+        s.remove_bookmark_id(all[0].id).unwrap();
+        assert_eq!(s.all_bookmarks().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn history_matches_rank_by_visits() {
+        let s = store();
+        s.record_visit("https://youtube.com/", "YouTube", 1).unwrap();
+        for t in 0..3 {
+            s.record_visit("https://www.youtube.com/watch", "Vidéo", t).unwrap();
+        }
+        s.record_visit("https://example.org/", "Exemple", 5).unwrap();
+        let found = s.history_matches("you", 10).unwrap();
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].url, "https://www.youtube.com/watch");
+    }
+
+    #[test]
+    fn favicons_are_stored_per_host() {
+        let s = store();
+        assert_eq!(s.favicon("a.test").unwrap(), None);
+        s.set_favicon("a.test", &[1, 2], 1).unwrap();
+        s.set_favicon("a.test", &[3], 2).unwrap();
+        assert_eq!(s.favicon("a.test").unwrap(), Some(vec![3]));
     }
 
     #[test]
@@ -651,7 +747,7 @@ mod tests {
         let path = dir.join("titanfox.db");
         {
             let s = Store::open(&path).unwrap();
-            s.add_bookmark("https://a.test/", "A", 1).unwrap();
+            s.add_bookmark("https://a.test/", "A", "", 1).unwrap();
         }
         {
             let s = Store::open(&path).unwrap();

@@ -97,6 +97,15 @@ mod imp {
         Ok(())
     }
 
+    /// Préférence enregistrée pour un exécutable (Auto si aucune).
+    pub fn gpu_preference_of(executable: &Path) -> GpuPreference {
+        let value = CURRENT_USER
+            .open(GPU_PREFERENCES_KEY)
+            .and_then(|key| key.get_string(&*executable.to_string_lossy()))
+            .unwrap_or_default();
+        parse_gpu_preference(&value)
+    }
+
     pub fn show_window(id: isize, visible: bool) {
         use windows::Win32::UI::WindowsAndMessaging::{
             IsIconic, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
@@ -188,6 +197,10 @@ mod imp {
         Vec::new()
     }
 
+    pub fn gpu_preference_of(_: &Path) -> GpuPreference {
+        GpuPreference::Auto
+    }
+
     pub fn apply_gpu_preference(_: GpuPreference, _: &[PathBuf]) -> anyhow::Result<()> {
         anyhow::bail!("le choix du GPU n'est pas encore disponible sur ce système")
     }
@@ -256,6 +269,24 @@ pub fn create_shortcut(path: &Path, target: &Path, arguments: &str, icon: &Path,
     imp::create_shortcut(path, target, arguments, icon, description)
 }
 
+/// Lit une valeur « GpuPreference=N; » du registre de Windows.
+fn parse_gpu_preference(value: &str) -> GpuPreference {
+    let number = value
+        .split(';')
+        .find_map(|part| part.trim().strip_prefix("GpuPreference="))
+        .and_then(|n| n.trim().parse::<u32>().ok());
+    match number {
+        Some(1) => GpuPreference::PowerSaving,
+        Some(2) => GpuPreference::HighPerformance,
+        _ => GpuPreference::Auto,
+    }
+}
+
+/// Préférence de GPU enregistrée dans le système pour un exécutable.
+pub fn gpu_preference_of(executable: &Path) -> GpuPreference {
+    imp::gpu_preference_of(executable)
+}
+
 /// Exécutable du moteur à lancer pour un GPU donné.
 ///
 /// Windows retient le GPU par chemin d'exécutable : pour qu'une application
@@ -292,5 +323,32 @@ pub fn engine_for_gpu(engine: &Path, data_dir: &Path, gpu: GpuPreference) -> Pat
             log::warn!("moteur dédié au GPU indisponible : {error:#}");
             engine.to_path_buf()
         },
+    }
+}
+
+/// Ouvre un dossier dans le gestionnaire de fichiers du système.
+pub fn open_folder(path: &Path) {
+    let program = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    if let Err(error) = std::process::Command::new(program).arg(path).spawn() {
+        log::warn!("ouverture de {} : {error}", path.display());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registry_values_are_parsed() {
+        assert_eq!(parse_gpu_preference("GpuPreference=1;"), GpuPreference::PowerSaving);
+        assert_eq!(parse_gpu_preference("SwapEffectUpgradeEnable=1;GpuPreference=2;"), GpuPreference::HighPerformance);
+        assert_eq!(parse_gpu_preference("GpuPreference=0;"), GpuPreference::Auto);
+        assert_eq!(parse_gpu_preference(""), GpuPreference::Auto);
     }
 }

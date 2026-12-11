@@ -59,14 +59,14 @@ jobs:
 
       - name: Build
         run: |
-          cargo build --release -p titanfox
+          cargo build --release -p titanfox -p titanfox-webview
           cargo build --release --manifest-path engine/Cargo.toml
 
       - name: Archive
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist/TitanFox | Out-Null
-          Copy-Item target/release/titanfox.exe, target/release/titanfox-engine.exe, README.md, CHANGELOG.md dist/TitanFox/
+          Copy-Item target/release/titanfox.exe, target/release/titanfox-engine.exe, target/release/titanfox-webview.exe, README.md, CHANGELOG.md dist/TitanFox/
           Compress-Archive -Path dist/TitanFox -DestinationPath TitanFox-windows-x64.zip
 
       - uses: softprops/action-gh-release@v2

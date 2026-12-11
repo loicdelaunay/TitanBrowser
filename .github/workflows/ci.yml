@@ -34,23 +34,23 @@ jobs:
             . -> target
             engine -> ../target
 
-      - name: Tests du shell et du protocole
+      - name: Tests du shell, du moteur WebView et du code partagé
         run: cargo test --workspace --release
 
       - name: Tests du moteur
         run: cargo test --release --manifest-path engine/Cargo.toml
 
-      - name: Build du shell
-        run: cargo build --release -p titanfox
+      - name: Build du shell et du moteur WebView
+        run: cargo build --release -p titanfox -p titanfox-webview
 
-      - name: Build du moteur
+      - name: Build du moteur Servo
         run: cargo build --release --manifest-path engine/Cargo.toml
 
       - name: Assemblage
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist/TitanFox | Out-Null
-          Copy-Item target/release/titanfox.exe, target/release/titanfox-engine.exe dist/TitanFox/
+          Copy-Item target/release/titanfox.exe, target/release/titanfox-engine.exe, target/release/titanfox-webview.exe dist/TitanFox/
           Copy-Item README.md, CHANGELOG.md dist/TitanFox/
 
       - uses: actions/upload-artifact@v4

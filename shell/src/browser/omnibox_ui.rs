@@ -1,0 +1,248 @@
+//! Autocomplétion de la barre d'adresse : liste de suggestions sous la barre
+//! et complétion de l'adresse pendant la frappe.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use gpui::{
+    AnyElement, Bounds, Context, Pixels, Task, Window, anchored, deferred, div, img, point, prelude::*,
+    px,
+};
+
+use super::{Browser, Mode};
+use crate::assets::Icon;
+use crate::suggest::{self, Kind, Sources, Suggestion};
+use crate::theme::{Theme, Typography, ic, sp};
+use crate::ui::icon;
+
+/// Attente avant de demander des suggestions au moteur de recherche.
+const REMOTE_DELAY: Duration = Duration::from_millis(150);
+
+#[derive(Default)]
+pub(super) struct SuggestState {
+    pub open: bool,
+    pub rows: Vec<Suggestion>,
+    pub selected: Option<usize>,
+    /// Texte tapé par l'utilisateur, sans la complétion.
+    pub typed: String,
+    /// Complétion affichée : suite sélectionnée et adresse complète.
+    pub completion: Option<(String, String)>,
+    pub remote: Vec<String>,
+    pub remote_task: Option<Task<()>>,
+    /// Place de la barre d'adresse, mesurée à chaque image.
+    pub bar_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+impl Browser {
+    /// L'utilisateur a modifié le texte de la barre d'adresse.
+    pub(super) fn on_address_typed(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let previous = std::mem::take(&mut self.suggest.typed);
+        let appended = text.len() > previous.len() && text.starts_with(previous.as_str());
+        self.suggest.typed = text.clone();
+        self.suggest.selected = None;
+        self.suggest.completion = None;
+
+        let history = self
+            .store
+            .as_ref()
+            .and_then(|store| store.history_matches(text.trim(), 40).ok())
+            .unwrap_or_default();
+        // Complétion seulement quand on ajoute du texte en fin de saisie :
+        // effacer la complétion ne doit pas la faire revenir.
+        let at_end = self.address.read(cx).cursor_at_end();
+        if self.settings().inline_autocomplete
+            && appended
+            && at_end
+            && let Some((suffix, url)) = suggest::inline_completion(&text, &history)
+        {
+            self.address.update(cx, |input, cx| input.set_text_with_completion(&text, &suffix, cx));
+            self.suggest.completion = Some((suffix, url));
+        }
+        self.suggest.remote.clear();
+        self.rebuild_suggestions(&history, cx);
+        self.schedule_remote_suggestions(window, cx);
+    }
+
+    fn rebuild_suggestions(&mut self, history: &[crate::store::HistoryEntry], cx: &mut Context<Self>) {
+        let typed = self.suggest.typed.clone();
+        let bookmarks = self.store.as_ref().and_then(|s| s.bookmarks(typed.trim(), 10).ok()).unwrap_or_default();
+        let tabs: Vec<_> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(index, tab)| *index != self.active && tab.is_web())
+            .map(|(_, tab)| (tab.id, tab.display_title(), tab.url.clone()))
+            .collect();
+        let completed = self.suggest.completion.as_ref().map(|(suffix, url)| (format!("{typed}{suffix}"), url.clone()));
+        self.suggest.rows = suggest::build(
+            &typed,
+            completed.as_ref().map(|(fill, url)| (fill.as_str(), url.as_str())),
+            self.settings().search_engine,
+            Sources { history, bookmarks: &bookmarks, tabs: &tabs, remote: &self.suggest.remote },
+        );
+        self.suggest.open = !self.suggest.rows.is_empty() && self.mode == Mode::Main;
+        if !self.suggest.open {
+            self.suggest_rect.set(None);
+            self.sync_occlusion();
+        }
+        cx.notify();
+    }
+
+    /// Demande des suggestions au moteur de recherche, après une courte
+    /// pause dans la frappe.
+    fn schedule_remote_suggestions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.suggest.typed.trim().to_owned();
+        let looks_like_url = !query.contains(' ') && query.contains(['.', '/', ':']);
+        if !self.settings().search_suggestions || query.is_empty() || looks_like_url {
+            self.suggest.remote_task = None;
+            return;
+        }
+        let engine = self.settings().search_engine;
+        let executor = cx.background_executor().clone();
+        self.suggest.remote_task = Some(cx.spawn_in(window, async move |this, cx| {
+            executor.timer(REMOTE_DELAY).await;
+            let fetch_query = query.clone();
+            let result = executor.spawn(async move { suggest::fetch_remote(engine, &fetch_query) }).await;
+            let _ = this.update(cx, |this, cx| {
+                // Réponse périmée : l'utilisateur a continué à taper.
+                if this.suggest.typed.trim() != query || !this.suggest.open {
+                    return;
+                }
+                match result {
+                    Ok(remote) => {
+                        this.suggest.remote = remote;
+                        let history = this
+                            .store
+                            .as_ref()
+                            .and_then(|store| store.history_matches(query.trim(), 40).ok())
+                            .unwrap_or_default();
+                        this.rebuild_suggestions(&history, cx);
+                    },
+                    Err(error) => log::debug!("suggestions : {error:#}"),
+                }
+            });
+        }));
+    }
+
+    pub(super) fn close_suggestions(&mut self, cx: &mut Context<Self>) {
+        self.suggest.open = false;
+        self.suggest.selected = None;
+        self.suggest.remote_task = None;
+        self.suggest.typed.clear();
+        self.suggest.completion = None;
+        self.suggest_rect.set(None);
+        self.sync_occlusion();
+        cx.notify();
+    }
+
+    /// Flèches haut et bas : la ligne choisie s'affiche dans la barre.
+    pub(super) fn move_suggestion(&mut self, down: bool, cx: &mut Context<Self>) {
+        if !self.suggest.open || self.suggest.rows.is_empty() {
+            return;
+        }
+        let count = self.suggest.rows.len();
+        self.suggest.selected = match (self.suggest.selected, down) {
+            (None, true) => Some(0),
+            (None, false) => Some(count - 1),
+            (Some(i), true) if i + 1 < count => Some(i + 1),
+            (Some(_), true) => None,
+            (Some(0), false) => None,
+            (Some(i), false) => Some(i - 1),
+        };
+        let text = match self.suggest.selected {
+            Some(i) => self.suggest.rows[i].fill.clone(),
+            None => self.suggest.typed.clone(),
+        };
+        self.address.update(cx, |input, cx| input.set_text(text, cx));
+        cx.notify();
+    }
+
+    /// Entrée dans la barre d'adresse.
+    pub(super) fn submit_address(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = self.suggest.selected.and_then(|i| self.suggest.rows.get(i).cloned());
+        let completed = self.suggest.completion.clone().filter(|(suffix, _)| text == format!("{}{suffix}", self.suggest.typed));
+        self.close_suggestions(cx);
+        match (chosen, completed) {
+            (Some(row), _) => self.open_suggestion(row, window, cx),
+            (None, Some((_, url))) => self.navigate_input(&url, window, cx),
+            (None, None) => self.navigate_input(&text, window, cx),
+        }
+    }
+
+    fn open_suggestion(&mut self, row: Suggestion, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_suggestions(cx);
+        match row.kind {
+            Kind::Tab(id) => self.activate_id(id, window, cx),
+            _ => self.navigate_input(&row.url, window, cx),
+        }
+    }
+
+    pub(super) fn render_suggestions(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.suggest.open || self.suggest.rows.is_empty() {
+            return None;
+        }
+        let bounds = self.suggest.bar_bounds.get()?;
+        let theme = Theme::get(cx);
+        let engine = self.settings().search_engine.name();
+        let mut list = div().w(bounds.size.width).py(sp(6.)).flex().flex_col();
+        let rows = self.suggest.rows.clone();
+        for (index, row) in rows.into_iter().enumerate() {
+            let selected = self.suggest.selected == Some(index);
+            let favicon = matches!(row.kind, Kind::History | Kind::Bookmark).then(|| self.favicon_for(&row.url)).flatten();
+            let glyph = match row.kind {
+                Kind::Url => Icon::Public,
+                Kind::Search => Icon::Search,
+                Kind::History => Icon::History,
+                Kind::Bookmark => Icon::StarFill,
+                Kind::Tab(_) => Icon::Tab,
+            };
+            let detail: Option<String> = match row.kind {
+                Kind::Search => Some(format!("Rechercher avec {engine}")),
+                Kind::Tab(_) => Some("Basculer vers cet onglet".into()),
+                Kind::Url => None,
+                Kind::History | Kind::Bookmark => (row.title != row.url).then(|| row.url.clone()),
+            };
+            let hover = theme.hover(theme.on_surface);
+            let lead = match favicon {
+                Some(image) => img(image).size(ic(16.)).into_any_element(),
+                None => icon(glyph, ic(18.), if row.kind == Kind::Bookmark { theme.primary } else { theme.on_surface_variant })
+                    .into_any_element(),
+            };
+            let row_clone = row.clone();
+            let mut element = div()
+                .id(("suggestion", index))
+                .h(sp(36.))
+                .px(sp(16.))
+                .flex()
+                .items_center()
+                .gap(sp(12.))
+                .body_medium()
+                .hover(move |s| s.bg(hover))
+                // Au clic (bouton enfoncé) : la barre d'adresse garde le focus
+                // jusque-là, sinon la liste se fermerait avant le clic.
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.open_suggestion(row_clone.clone(), window, cx);
+                    }),
+                )
+                .child(div().w(ic(18.)).flex().justify_center().child(lead))
+                .child(div().min_w_0().truncate().text_color(theme.on_surface).child(row.title.clone()))
+                .children(detail.map(|d| {
+                    div().flex_1().min_w_0().truncate().body_small().text_color(theme.on_surface_variant).child(format!("— {d}"))
+                }));
+            if selected {
+                element = element.bg(theme.secondary_container);
+            }
+            list = list.child(element);
+        }
+        let panel = self.floating(list, self.suggest_rect.clone(), window, cx).rounded(px(16.));
+        Some(
+            deferred(anchored().position(point(bounds.left(), bounds.bottom() + sp(4.))).snap_to_window_with_margin(px(8.)).child(panel))
+                .with_priority(1)
+                .into_any_element(),
+        )
+    }
+}

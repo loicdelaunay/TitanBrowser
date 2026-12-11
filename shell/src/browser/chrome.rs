@@ -1,30 +1,75 @@
 //! Le cadre de la fenêtre : onglets (en haut ou dans un rail), barre
-//! d'outils, boutons de la fenêtre et zone de page.
+//! d'outils, barre de favoris, boutons de la fenêtre, zone de page et
+//! inspecteur.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, Bounds, ClickEvent, Context, Div, MouseButton,
-    Pixels, Stateful, Transformation, Window, WindowControlArea, canvas, div, percentage,
-    prelude::*, px, rgb,
+    Anchor, Animation, AnimationExt, AnyElement, App, Bounds, ClickEvent, Context, Div, DragMoveEvent,
+    Image, MouseButton, MouseDownEvent, Pixels, SharedString, Stateful, Transformation, Window,
+    WindowControlArea, canvas, div, img, percentage, point, prelude::*, px, rgb,
 };
 use titanfox_ipc::Rect;
 
+use super::overlay::OverlayKind;
 use super::{Browser, EngineState, Mode, Tab, TabContent, UpdateStatus, is_web_url};
+
+/// Où un onglet est dessiné.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TabPlace {
+    /// Barre du haut ; `fill_height` : la zone cliquable remplit la barre.
+    Strip { fill_height: bool },
+    /// Rail latéral.
+    Rail,
+    /// Rail latéral réduit aux icônes.
+    RailCompact,
+}
+
+/// Onglet en cours de glisser-déposer.
+#[derive(Clone)]
+pub(super) struct DraggedTab {
+    id: titanfox_ipc::TabId,
+    title: SharedString,
+    favicon: Option<Arc<Image>>,
+    vertical: bool,
+}
+
+/// Image de l'onglet qui suit la souris.
+struct TabDragPreview(DraggedTab);
+
+impl Render for TabDragPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx);
+        let tab = &self.0;
+        div()
+            .w(if tab.vertical { sp(220.) } else { sp(200.) })
+            .h(sp(32.))
+            .px(sp(10.))
+            .flex()
+            .items_center()
+            .gap(sp(8.))
+            .rounded(shape::MEDIUM)
+            .bg(theme.secondary_container)
+            .text_color(theme.on_secondary_container)
+            .shadow_lg()
+            .opacity(0.92)
+            .child(match &tab.favicon {
+                Some(image) => img(image.clone()).size(ic(16.)).flex_none().into_any_element(),
+                None => icon(Icon::Public, ic(16.), theme.on_secondary_container).into_any_element(),
+            })
+            .child(div().flex_1().min_w_0().truncate().label_large().child(tab.title.clone()))
+    }
+}
 use crate::assets::Icon;
 use crate::omnibox::InternalPage;
 use crate::settings::TabLayout;
-use crate::theme::{Theme, Typography, shape};
+use crate::theme::{Theme, Typography, ic, shape, sp};
 use crate::ui::{filled_button, icon, icon_button, icon_button_disabled};
-
-/// Marge entre la zone de page et le bord de la fenêtre.
-const CONTENT_INSET: Pixels = px(6.);
-const RAIL_WIDTH: Pixels = px(248.);
-const RAIL_WIDTH_COLLAPSED: Pixels = px(56.);
 
 /// Convertit un rectangle en pixels logiques (repère de la fenêtre) en
 /// pixels physiques, l'unité du moteur.
-fn to_physical(bounds: Bounds<Pixels>, scale: f32) -> Rect {
+pub(super) fn to_physical(bounds: Bounds<Pixels>, scale: f32) -> Rect {
     let left = (f32::from(bounds.origin.x) * scale).round();
     let top = (f32::from(bounds.origin.y) * scale).round();
     let right = (f32::from(bounds.origin.x + bounds.size.width) * scale).round();
@@ -48,22 +93,29 @@ impl Browser {
             .bg(theme.surface_container)
             .text_color(theme.on_surface)
             .body_medium();
-        // Dessinée en dernier, la boîte de dialogue recouvre le reste.
-        let overlay = self.render_install_dialog(window, cx);
+        // Dessinés après le reste : panneaux flottants et dialogues.
+        let mut layers: Vec<AnyElement> = Vec::new();
+        layers.extend(self.render_suggestions(window, cx));
+        layers.extend(self.render_overlay(window, cx));
+        layers.extend(self.render_page_dialog(cx).map(IntoElement::into_any_element));
+        layers.extend(self.render_install_dialog(window, cx).map(IntoElement::into_any_element));
+
         if let Mode::App(_) = &self.mode {
             let strip = (self.tabs.len() > 1).then(|| self.render_tab_strip_compact(cx));
             return root
                 .child(self.render_app_bar(window, cx))
                 .children(strip)
                 .child(self.render_content(false, window, cx))
-                .children(overlay);
+                .children(layers);
         }
+        let bar = self.bar_visible().then(|| self.render_bookmarks_bar(window, cx));
         let root = match self.settings().tab_layout {
             TabLayout::Horizontal => root
                 .child(self.render_tab_strip(window, cx))
                 .child(self.render_toolbar(false, window, cx))
+                .children(bar)
                 .child(self.render_content(false, window, cx)),
-            TabLayout::Vertical => root.child(self.render_toolbar(true, window, cx)).child(
+            TabLayout::Vertical => root.child(self.render_toolbar(true, window, cx)).children(bar).child(
                 div()
                     .flex_1()
                     .min_h_0()
@@ -72,21 +124,26 @@ impl Browser {
                     .child(self.render_content(true, window, cx)),
             ),
         };
-        root.children(overlay)
+        root.children(layers)
     }
 
     // --- Onglets ---------------------------------------------------------
 
     fn tab_icon(tab: &Tab, theme: &Theme, active: bool) -> AnyElement {
         let color = if active { theme.on_secondary_container } else { theme.on_surface_variant };
+        let size = ic(16.);
         if tab.loading {
-            return icon(Icon::Progress, px(16.), theme.primary)
+            return icon(Icon::Progress, size, theme.primary)
                 .with_animation(
                     ("tab-spinner", tab.id),
                     Animation::new(Duration::from_millis(900)).repeat(),
                     |svg, delta| svg.with_transformation(Transformation::rotate(percentage(delta))),
                 )
                 .into_any_element();
+        }
+        if let (TabContent::Web, Some(favicon), None) = (&tab.content, &tab.favicon, &tab.crashed) {
+            let image = img(favicon.clone()).size(size).flex_none();
+            return if tab.hibernated && !active { image.opacity(0.6).into_any_element() } else { image.into_any_element() };
         }
         let glyph = match &tab.content {
             TabContent::Page(InternalPage::NewTab) => Icon::Tab,
@@ -98,11 +155,14 @@ impl Browser {
             TabContent::Web if tab.hibernated => Icon::Bedtime,
             TabContent::Web => Icon::Public,
         };
-        icon(glyph, px(16.), color).into_any_element()
+        icon(glyph, size, color).into_any_element()
     }
 
-    /// Un onglet ; `compact` : réduit à son icône (rail replié).
-    fn render_tab(&self, index: usize, compact: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// Un onglet. Son élément extérieur reçoit clics et glisser-déposer ;
+    /// la pastille visible est à l'intérieur. Fenêtre agrandie ou plein
+    /// écran, l'élément extérieur monte jusqu'au bord de l'écran : la souris
+    /// plaquée en haut survole et clique l'onglet (comme dans Chrome).
+    fn render_tab(&self, index: usize, place: TabPlace, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = Theme::get(cx);
         let tab = &self.tabs[index];
         let id = tab.id;
@@ -111,60 +171,141 @@ impl Browser {
         // Un onglet en veille est estompé.
         let content = if tab.hibernated && !active { content.opacity(0.6) } else { content };
         let hover = theme.hover(content);
+        let group = SharedString::from(format!("tab-{id}"));
+        let compact = place == TabPlace::RailCompact;
+        let vertical = matches!(place, TabPlace::Rail | TabPlace::RailCompact);
 
-        let mut element = div()
-            .id(("tab", id))
-            .occlude()
-            .h(px(32.))
+        let mut pill = div()
+            .w_full()
+            .h(sp(32.))
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(sp(8.))
             .rounded(shape::MEDIUM)
             .text_color(content)
+            .child(Self::tab_icon(tab, &theme, active));
+        pill = if active {
+            pill.bg(theme.secondary_container)
+        } else {
+            pill.group_hover(group.clone(), move |style| style.bg(hover))
+        };
+        if compact {
+            pill = pill.justify_center();
+        } else {
+            let close_hover = theme.pressed(content);
+            pill = pill
+                .px(sp(10.))
+                .child(div().flex_1().min_w_0().truncate().label_large().child(tab.display_title()))
+                .child(
+                    div()
+                        .id(("tab-close", id))
+                        .size(sp(20.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .hover(move |style| style.bg(close_hover))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.close_tab_id(id, window, cx);
+                        }))
+                        .child(icon(Icon::Close, ic(14.), content)),
+                );
+        }
+
+        let dragged = DraggedTab {
+            id,
+            title: tab.display_title().into(),
+            favicon: tab.favicon.clone(),
+            vertical,
+        };
+        let outer = div()
+            .id(("tab", id))
+            .group(group)
+            .occlude()
+            .flex()
+            .items_center()
+            .tooltip(crate::ui::tooltip(tab.display_title()))
             .on_click(cx.listener(move |this, _, window, cx| this.activate_id(id, window, cx)))
             .on_mouse_down(
                 MouseButton::Middle,
                 cx.listener(move |this, _, window, cx| this.close_tab_id(id, window, cx)),
             )
-            .child(Self::tab_icon(tab, &theme, active));
-        element = if active {
-            element.bg(theme.secondary_container)
-        } else {
-            element.hover(move |style| style.bg(hover))
-        };
-        if compact {
-            return element.w(px(40.)).justify_center();
-        }
-
-        let close_hover = theme.pressed(content);
-        element
-            .px(px(10.))
-            .child(div().flex_1().min_w_0().truncate().label_large().child(tab.display_title()))
-            .child(
-                div()
-                    .id(("tab-close", id))
-                    .size(px(20.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .hover(move |style| style.bg(close_hover))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.close_tab_id(id, window, cx);
-                    }))
-                    .child(icon(Icon::Close, px(14.), content)),
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    this.open_overlay(OverlayKind::Tab(id), event.position, Anchor::TopLeft, cx);
+                }),
             )
+            // Glisser-déposer : l'onglet suit la souris et prend la place de
+            // ceux qu'il dépasse de plus de la moitié.
+            .on_drag(dragged, |tab: &DraggedTab, _, _, cx| cx.new(|_| TabDragPreview(tab.clone())))
+            .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<DraggedTab>, window, cx| {
+                let position = event.event.position;
+                if !event.bounds.contains(&position) {
+                    return;
+                }
+                let dragged = event.drag(cx).id;
+                let (Some(from), Some(to)) = (this.index_of(dragged), this.index_of(id)) else { return };
+                let center = event.bounds.center();
+                let past_half = match (vertical, from < to) {
+                    (false, true) => position.x > center.x,
+                    (false, false) => position.x < center.x,
+                    (true, true) => position.y > center.y,
+                    (true, false) => position.y < center.y,
+                };
+                if from != to && past_half {
+                    this.move_tab(from, to, window, cx);
+                }
+            }))
+            .child(pill);
+        match place {
+            TabPlace::Strip { fill_height } => {
+                let outer = outer.flex_1().min_w(sp(40.)).max_w(sp(232.));
+                if fill_height { outer.h_full() } else { outer.h(sp(32.)) }
+            },
+            TabPlace::Rail => outer.w_full().h(sp(40.)).flex_none(),
+            TabPlace::RailCompact => outer.w(sp(40.)).h(sp(40.)).flex_none(),
+        }
+    }
+
+    /// Fenêtre agrandie ou en plein écran : la barre d'onglets touche le
+    /// haut de l'écran.
+    fn touches_screen_top(window: &Window) -> bool {
+        window.is_maximized() || window.is_fullscreen()
     }
 
     fn render_tab_strip(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let theme = Theme::get(cx);
-        let tabs: Vec<_> = (0..self.tabs.len())
-            .map(|index| self.render_tab(index, false, cx).flex_1().min_w(px(40.)).max_w(px(232.)))
-            .collect();
+        let fill_height = Self::touches_screen_top(window);
+        let tabs: Vec<_> =
+            (0..self.tabs.len()).map(|index| self.render_tab(index, TabPlace::Strip { fill_height }, cx)).collect();
+        let hover = theme.hover(theme.on_surface_variant);
+        let new_tab = div()
+            .id("new-tab")
+            .group("new-tab")
+            .occlude()
+            .w(sp(36.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .tooltip(crate::ui::tooltip("Nouvel onglet (Ctrl+T)"))
+            .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx)))
+            .child(
+                div()
+                    .size(sp(32.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .group_hover("new-tab", move |style| style.bg(hover))
+                    .child(icon(Icon::Add, ic(20.), theme.on_surface_variant)),
+            );
+        let new_tab = if fill_height { new_tab.h_full() } else { new_tab.h(sp(32.)) };
         div()
-            .h(px(44.))
+            .h(sp(44.))
             .w_full()
             .flex_none()
             .flex()
@@ -172,31 +313,27 @@ impl Browser {
             .window_control_area(WindowControlArea::Drag)
             .child(
                 div()
+                    .h_full()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(px(4.))
-                    .pl(px(8.))
+                    .gap(sp(4.))
+                    .pl(sp(8.))
                     .children(tabs)
-                    .child(
-                        icon_button("new-tab", Icon::Add, &theme)
-                            .occlude()
-                            .size(px(32.))
-                            .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
-                    ),
+                    .child(new_tab),
             )
             // Toujours un peu de place pour attraper la fenêtre.
-            .child(div().w(px(40.)).flex_none())
+            .child(div().w(sp(40.)).flex_none())
             .child(Self::window_controls(&theme, window))
     }
 
     /// Onglets d'une application web, quand elle en ouvre plusieurs.
     fn render_tab_strip_compact(&mut self, cx: &mut Context<Self>) -> Div {
         let tabs: Vec<_> = (0..self.tabs.len())
-            .map(|index| self.render_tab(index, false, cx).flex_1().min_w(px(40.)).max_w(px(200.)))
+            .map(|index| self.render_tab(index, TabPlace::Strip { fill_height: false }, cx).max_w(sp(200.)))
             .collect();
-        div().h(px(40.)).w_full().flex_none().flex().items_center().gap(px(4.)).px(px(8.)).children(tabs)
+        div().h(sp(40.)).w_full().flex_none().flex().items_center().gap(sp(4.)).px(sp(8.)).children(tabs)
     }
 
     /// Barre de titre d'une application web : icône, titre, navigation.
@@ -208,83 +345,77 @@ impl Browser {
         let (can_back, can_reload) = (tab.can_go_back, tab.is_web());
         let icon_image = crate::ui::png_image(&app.icon_png);
         div()
-            .h(px(40.))
+            .h(sp(40.))
             .w_full()
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(4.))
-            .pl(px(10.))
+            .gap(sp(4.))
+            .pl(sp(10.))
             .window_control_area(WindowControlArea::Drag)
             .child(match icon_image {
-                Some(image) => gpui::img(image).size(px(20.)).flex_none().into_any_element(),
-                None => icon(Icon::Web, px(20.), theme.primary).into_any_element(),
+                Some(image) => img(image).size(ic(20.)).flex_none().into_any_element(),
+                None => icon(Icon::Web, ic(20.), theme.primary).into_any_element(),
             })
-            .child(Self::nav_button(
-                &theme,
-                "back",
-                Icon::ArrowBack,
-                can_back,
-                cx.listener(|this, _, _, cx| this.go_back(cx)),
-            ))
-            .child(Self::nav_button(
-                &theme,
-                "reload",
-                Icon::Refresh,
-                can_reload,
-                cx.listener(|this, _, _, cx| this.reload(cx)),
-            ))
+            .child(Self::nav_button(&theme, "back", Icon::ArrowBack, can_back, cx.listener(|this, _, _, cx| this.go_back(cx))))
+            .child(Self::nav_button(&theme, "reload", Icon::Refresh, can_reload, cx.listener(|this, _, _, cx| this.reload(cx))))
             .child(div().flex_1().min_w_0().truncate().title_small().text_color(theme.on_surface).child(title))
             .child(
-                icon_button("open-in-browser", Icon::OpenInNew, &theme).occlude().on_click(cx.listener(
-                    |this, _, _, cx| {
+                icon_button("app-tools", Icon::Code, &theme)
+                    .occlude()
+                    .tooltip(crate::ui::tooltip("Outils de développement (F12)"))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_inspector(window, cx))),
+            )
+            .child(
+                icon_button("open-in-browser", Icon::OpenInNew, &theme)
+                    .occlude()
+                    .tooltip(crate::ui::tooltip("Ouvrir dans TitanFox"))
+                    .on_click(cx.listener(|this, _, _, cx| {
                         let url = this.tabs[this.active].url.clone();
                         crate::open_in_main_window(url, cx);
-                    },
-                )),
+                    })),
             )
-            .child(div().w(px(24.)).flex_none())
+            .child(div().w(sp(24.)).flex_none())
             .child(Self::window_controls(&theme, window))
     }
 
     fn render_rail(&mut self, cx: &mut Context<Self>) -> Div {
         let theme = Theme::get(cx);
         let collapsed = self.settings().rail_collapsed;
-        let tabs: Vec<_> = (0..self.tabs.len())
-            .map(|index| self.render_tab(index, collapsed, cx).h(px(40.)).flex_none())
-            .collect();
+        let place = if collapsed { TabPlace::RailCompact } else { TabPlace::Rail };
+        let tabs: Vec<_> = (0..self.tabs.len()).map(|index| self.render_tab(index, place, cx)).collect();
 
         let new_tab = if collapsed {
-            icon_button("new-tab", Icon::Add, &theme).size(px(40.))
+            icon_button("new-tab", Icon::Add, &theme).size(sp(40.))
         } else {
             let hover = theme.hover(theme.on_surface_variant);
             div()
                 .id("new-tab")
-                .h(px(40.))
+                .h(sp(40.))
                 .w_full()
-                .px(px(10.))
+                .px(sp(10.))
                 .flex_none()
                 .flex()
                 .items_center()
-                .gap(px(8.))
+                .gap(sp(8.))
                 .rounded(shape::MEDIUM)
                 .text_color(theme.on_surface_variant)
                 .label_large()
                 .hover(move |style| style.bg(hover))
-                .child(icon(Icon::Add, px(18.), theme.on_surface_variant))
+                .child(icon(Icon::Add, ic(18.), theme.on_surface_variant))
                 .child("Nouvel onglet")
         }
         .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx)));
 
         div()
-            .w(if collapsed { RAIL_WIDTH_COLLAPSED } else { RAIL_WIDTH })
+            .w(if collapsed { sp(56.) } else { sp(248.) })
             .h_full()
             .flex_none()
             .flex()
             .flex_col()
-            .gap(px(4.))
-            .px(px(8.))
-            .pb(px(8.))
+            .gap(sp(4.))
+            .px(sp(8.))
+            .pb(sp(8.))
             .child(
                 div()
                     .id("rail-tabs")
@@ -293,7 +424,7 @@ impl Browser {
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
+                    .gap(sp(2.))
                     .children(tabs),
             )
             .child(new_tab)
@@ -307,7 +438,7 @@ impl Browser {
         let (can_back, can_forward) = (tab.is_web() && tab.can_go_back, tab.is_web() && tab.can_go_forward);
         let can_reload = tab.is_web();
 
-        let mut bar = div().h(px(48.)).w_full().flex_none().flex().items_center().gap(px(2.)).pl(px(8.));
+        let mut bar = div().h(sp(48.)).w_full().flex_none().flex().items_center().gap(sp(2.)).pl(sp(8.));
         if is_title_bar {
             bar = bar.window_control_area(WindowControlArea::Drag).child(
                 icon_button(
@@ -323,13 +454,7 @@ impl Browser {
         }
 
         bar = bar
-            .child(Self::nav_button(
-                &theme,
-                "back",
-                Icon::ArrowBack,
-                can_back,
-                cx.listener(|this, _, _, cx| this.go_back(cx)),
-            ))
+            .child(Self::nav_button(&theme, "back", Icon::ArrowBack, can_back, cx.listener(|this, _, _, cx| this.go_back(cx))))
             .child(Self::nav_button(
                 &theme,
                 "forward",
@@ -337,36 +462,41 @@ impl Browser {
                 can_forward,
                 cx.listener(|this, _, _, cx| this.go_forward(cx)),
             ))
-            .child(Self::nav_button(
-                &theme,
-                "reload",
-                Icon::Refresh,
-                can_reload,
-                cx.listener(|this, _, _, cx| this.reload(cx)),
-            ))
+            .child(Self::nav_button(&theme, "reload", Icon::Refresh, can_reload, cx.listener(|this, _, _, cx| this.reload(cx))))
             .child(self.render_address_bar(window, cx))
             .children(self.render_update_chip(cx))
             .child(self.render_shield(cx))
             .child(
-                icon_button("bookmarks", Icon::Bookmarks, &theme).occlude().on_click(cx.listener(
-                    |this, _, window, cx| this.show_page(InternalPage::Bookmarks, window, cx),
-                )),
+                icon_button("bookmarks", Icon::Bookmarks, &theme)
+                    .occlude()
+                    .tooltip(crate::ui::tooltip("Marque-pages (Ctrl+Maj+O)"))
+                    .on_click(cx.listener(|this, _, window, cx| this.show_page(InternalPage::Bookmarks, window, cx))),
             )
             .child(
-                icon_button("history", Icon::History, &theme).occlude().on_click(cx.listener(
-                    |this, _, window, cx| this.show_page(InternalPage::History, window, cx),
-                )),
+                icon_button("history", Icon::History, &theme)
+                    .occlude()
+                    .tooltip(crate::ui::tooltip("Historique (Ctrl+H)"))
+                    .on_click(cx.listener(|this, _, window, cx| this.show_page(InternalPage::History, window, cx))),
             )
             .child(
-                icon_button("settings", Icon::Settings, &theme).occlude().on_click(cx.listener(
-                    |this, _, window, cx| this.show_page(InternalPage::Settings, window, cx),
-                )),
+                icon_button("settings", Icon::Settings, &theme)
+                    .occlude()
+                    .tooltip(crate::ui::tooltip("Menu"))
+                    .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                        let position = event.position();
+                        this.toggle_overlay(
+                            OverlayKind::AppMenu,
+                            point(position.x + sp(18.), position.y + sp(20.)),
+                            Anchor::TopRight,
+                            cx,
+                        );
+                    })),
             );
 
         if is_title_bar {
-            bar.child(div().w(px(40.)).flex_none()).child(Self::window_controls(&theme, window))
+            bar.child(div().w(sp(40.)).flex_none()).child(Self::window_controls(&theme, window))
         } else {
-            bar.pr(px(8.))
+            bar.pr(sp(8.))
         }
     }
 
@@ -397,34 +527,43 @@ impl Browser {
         };
         let lead_color = if lead == Icon::NoEncryption { theme.error } else { theme.on_surface_variant };
 
+        let measured = self.suggest.bar_bounds.clone();
         let mut bar = div()
             .occlude()
+            .relative()
             .flex_1()
             .min_w_0()
-            .h(px(36.))
-            .mx(px(4.))
-            .pl(px(12.))
-            .pr(px(4.))
+            .h(sp(36.))
+            .mx(sp(4.))
+            .pl(sp(12.))
+            .pr(sp(4.))
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(sp(8.))
             .rounded_full()
             .border_2()
             .body_medium()
-            .text_color(theme.on_surface);
+            .text_color(theme.on_surface)
+            .child(
+                canvas(move |bounds, _, _| measured.set(Some(bounds)), |_, _, _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            );
         bar = if focused {
             bar.bg(theme.surface).border_color(theme.primary)
         } else {
             bar.bg(theme.surface_container_highest).border_color(theme.surface_container_highest)
         };
-        bar = bar.child(icon(lead, px(18.), lead_color)).child(self.address.clone());
+        bar = bar.child(icon(lead, ic(18.), lead_color)).child(self.address.clone());
 
         if tab.is_web() && (tab.zoom - 1.0).abs() > 0.001 {
             bar = bar.child(
                 div()
                     .id("zoom")
-                    .h(px(24.))
-                    .px(px(8.))
+                    .h(sp(24.))
+                    .px(sp(8.))
                     .flex_none()
                     .flex()
                     .items_center()
@@ -432,24 +571,29 @@ impl Browser {
                     .bg(theme.secondary_container)
                     .text_color(theme.on_secondary_container)
                     .label_medium()
+                    .tooltip(crate::ui::tooltip("Revenir à 100 %"))
                     .on_click(cx.listener(|this, _, _, cx| this.zoom(None, cx)))
                     .child(format!("{} %", (tab.zoom * 100.0).round() as i32)),
             );
         }
-        if tab.is_web() && is_web_url(&tab.url) && !tab.hibernated {
-            let hover = theme.hover(theme.on_surface_variant);
+        let small_button = |id: &'static str, glyph: Icon, color, tip: &'static str| {
+            let hover = theme.hover(color);
+            div()
+                .id(id)
+                .size(sp(28.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .hover(move |style| style.bg(hover))
+                .tooltip(crate::ui::tooltip(tip))
+                .child(icon(glyph, ic(20.), color))
+        };
+        if tab.is_web() && is_web_url(&tab.url) && !tab.hibernated && self.mode == Mode::Main {
             bar = bar.child(
-                div()
-                    .id("install-app")
-                    .size(px(28.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .hover(move |style| style.bg(hover))
-                    .on_click(cx.listener(|this, _, window, cx| this.start_install(window, cx)))
-                    .child(icon(Icon::Install, px(20.), theme.on_surface_variant)),
+                small_button("install-app", Icon::Install, theme.on_surface_variant, "Installer l'application")
+                    .on_click(cx.listener(|this, _, window, cx| this.start_install(window, cx))),
             );
         }
         if tab.is_web() && is_web_url(&tab.url) {
@@ -458,19 +602,9 @@ impl Browser {
             } else {
                 (Icon::Star, theme.on_surface_variant)
             };
-            let hover = theme.hover(color);
             bar = bar.child(
-                div()
-                    .id("bookmark")
-                    .size(px(28.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .hover(move |style| style.bg(hover))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_bookmark(cx)))
-                    .child(icon(glyph, px(20.), color)),
+                small_button("bookmark", glyph, color, "Ajouter aux favoris (Ctrl+D)")
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_bookmark(cx))),
             );
         }
         bar
@@ -486,56 +620,62 @@ impl Browser {
             div()
                 .id("update-chip")
                 .occlude()
-                .h(px(32.))
-                .px(px(12.))
-                .mx(px(4.))
+                .h(sp(32.))
+                .px(sp(12.))
+                .mx(sp(4.))
                 .flex_none()
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(sp(6.))
                 .rounded_full()
                 .bg(theme.tertiary)
                 .text_color(theme.surface)
                 .label_medium()
                 .hover(move |style| style.bg(hover))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.show_page(InternalPage::Updates, window, cx)
-                }))
-                .child(icon(Icon::Update, px(18.), theme.surface))
+                .on_click(cx.listener(|this, _, window, cx| this.show_page(InternalPage::Updates, window, cx)))
+                .child(icon(Icon::Update, ic(18.), theme.surface))
                 .child(format!("Version {version}")),
         )
     }
 
-    /// Bouclier du bloqueur, avec le nombre de requêtes bloquées sur la page.
+    /// Bouclier du bloqueur, avec le nombre de requêtes bloquées sur la page ;
+    /// il ouvre le panneau du bloqueur.
     fn render_shield(&mut self, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = Theme::get(cx);
-        let enabled = self.settings().adblock_enabled;
-        let blocked = self.tabs[self.active].blocked;
-        let open_settings = cx.listener(|this: &mut Self, _: &ClickEvent, window, cx| {
-            this.show_page(InternalPage::Settings, window, cx)
+        let tab = &self.tabs[self.active];
+        let excepted = super::host_of(&tab.url).is_some_and(|h| self.settings().adblock_exceptions.contains(&h));
+        let enabled = self.settings().adblock_enabled && !excepted;
+        let blocked = tab.blocked;
+        let open_panel = cx.listener(|this: &mut Self, event: &ClickEvent, _, cx| {
+            let position = event.position();
+            this.toggle_overlay(OverlayKind::Adblock, point(position.x + sp(40.), position.y + sp(20.)), Anchor::TopRight, cx);
         });
         if !enabled || blocked == 0 {
             let glyph = if enabled { Icon::ShieldFill } else { Icon::Shield };
-            return icon_button("shield", glyph, &theme).occlude().on_click(open_settings);
+            return icon_button("shield", glyph, &theme)
+                .occlude()
+                .tooltip(crate::ui::tooltip("Bloqueur de publicités"))
+                .on_click(open_panel);
         }
         let hover = theme.hovered(theme.primary_container, theme.on_primary_container);
         div()
             .id("shield")
             .occlude()
-            .h(px(32.))
-            .pl(px(8.))
-            .pr(px(10.))
+            .h(sp(32.))
+            .pl(sp(8.))
+            .pr(sp(10.))
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(4.))
+            .gap(sp(4.))
             .rounded_full()
             .bg(theme.primary_container)
             .text_color(theme.on_primary_container)
             .label_medium()
             .hover(move |style| style.bg(hover))
-            .on_click(open_settings)
-            .child(icon(Icon::ShieldFill, px(18.), theme.on_primary_container))
+            .tooltip(crate::ui::tooltip("Bloqueur de publicités"))
+            .on_click(open_panel)
+            .child(icon(Icon::ShieldFill, ic(18.), theme.on_primary_container))
             .child(if blocked > 999 { "999+".to_owned() } else { blocked.to_string() })
     }
 
@@ -592,14 +732,17 @@ impl Browser {
 
     fn render_content(&mut self, beside_rail: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let theme = Theme::get(cx);
-        let tab = &self.tabs[self.active];
+        let (content, crashed) = {
+            let tab = &self.tabs[self.active];
+            (tab.content.clone(), tab.crashed.clone())
+        };
         let panel = div().size_full().rounded(shape::SMALL).bg(theme.surface).overflow_hidden();
 
-        let inner = match (&tab.content, &self.engine_state) {
+        let inner = match (&content, &self.engine_state.clone()) {
             (TabContent::Page(page), _) => panel.child(self.render_page(*page, window, cx)),
-            // La boîte de dialogue d'installation recouvre la page : le
-            // moteur, dessiné au-dessus de la fenêtre, est masqué pendant ce temps.
-            (TabContent::Web, _) if self.install.is_some() => panel,
+            // Un dialogue recouvre la page : le moteur, dessiné au-dessus de
+            // la fenêtre, est masqué pendant ce temps.
+            (TabContent::Web, _) if self.install.is_some() || self.page_dialog.is_some() => panel,
             (TabContent::Web, EngineState::Failed(reason)) => panel.child(Self::message_panel(
                 &theme,
                 Icon::Error,
@@ -608,11 +751,11 @@ impl Browser {
                 filled_button("restart-engine", "Relancer le moteur", &theme)
                     .on_click(cx.listener(|this, _, window, cx| this.spawn_engine(window, cx))),
             )),
-            (TabContent::Web, _) if tab.crashed.is_some() => panel.child(Self::message_panel(
+            (TabContent::Web, _) if crashed.is_some() => panel.child(Self::message_panel(
                 &theme,
                 Icon::Error,
                 "Cette page a planté",
-                tab.crashed.clone().unwrap_or_default(),
+                crashed.clone().unwrap_or_default(),
                 filled_button("reload-crashed", "Recharger la page", &theme)
                     .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
             )),
@@ -640,14 +783,30 @@ impl Browser {
             },
         };
 
+        // Zone de page et inspecteur, l'un sous l'autre.
+        let area = self.content_area.clone();
+        let area_height = area.get().map_or(px(600.), |b| b.size.height);
+        let inspector = if content == TabContent::Web { self.render_inspector(area_height, window, cx) } else { None };
+        let inset = sp(6.);
         div()
+            .relative()
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .pr(CONTENT_INSET)
-            .pb(CONTENT_INSET)
-            .pl(if beside_rail { px(0.) } else { CONTENT_INSET })
-            .child(inner)
+            .flex()
+            .flex_col()
+            .pr(inset)
+            .pb(inset)
+            .pl(if beside_rail { px(0.) } else { inset })
+            .child(
+                canvas(move |bounds, _, _| area.set(Some(bounds)), |_, _, _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
+            .child(div().flex_1().min_h_0().child(inner))
+            .children(inspector)
     }
 
     fn message_panel(
@@ -660,21 +819,15 @@ impl Browser {
         div().size_full().flex().items_center().justify_center().child(
             div()
                 .max_w(px(480.))
-                .p(px(24.))
+                .p(sp(24.))
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(px(12.))
-                .child(icon(glyph, px(40.), theme.error))
+                .gap(sp(12.))
+                .child(icon(glyph, ic(40.), theme.error))
                 .child(div().title_large().text_color(theme.on_surface).child(title))
-                .child(
-                    div()
-                        .body_medium()
-                        .text_center()
-                        .text_color(theme.on_surface_variant)
-                        .child(detail),
-                )
-                .child(div().pt(px(8.)).child(action)),
+                .child(div().body_medium().text_center().text_color(theme.on_surface_variant).child(detail))
+                .child(div().pt(sp(8.)).child(action)),
         )
     }
 }

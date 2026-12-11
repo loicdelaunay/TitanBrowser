@@ -1,0 +1,902 @@
+//! Moteur WebView2 : une fenêtre sans bordure posée sur la zone de page du
+//! shell (comme le moteur Servo), et une WebView2 enfant par onglet.
+//!
+//! Les événements de WebView2 arrivent dans des rappels COM, sur le thread
+//! principal, qui ne peuvent pas emprunter l'état du moteur : ils écrivent
+//! directement au shell (état partagé [`Shared`]) ou postent un
+//! [`UserEvent`] quand il faut modifier la liste des onglets.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use base64::Engine as _;
+use titanfox_host::blocker::{self, Blocker, Engine as Filters};
+use titanfox_host::config::Config;
+use titanfox_host::ipc::{self, Outbox};
+use titanfox_host::{platform, shortcuts};
+use titanfox_ipc::{ENGINE_TAB_ID_BASE, EngineMsg, LoadState, Rect, ShellMsg, Shortcut, TabId};
+use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use webview2_com::{
+    AcceleratorKeyPressedEventHandler, CapturePreviewCompletedHandler,
+    ClearBrowsingDataCompletedHandler, FaviconChangedEventHandler, FocusChangedEventHandler,
+    GetFaviconCompletedHandler, HistoryChangedEventHandler, SourceChangedEventHandler,
+    WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler, take_pwstr,
+};
+use windows::Win32::System::Com::{IStream, STREAM_SEEK_SET};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+use windows::Win32::UI::Shell::SHCreateMemStream;
+use windows::core::{BOOL, HSTRING, Interface, PWSTR};
+use winit::application::ApplicationHandler;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
+use winit::event::WindowEvent;
+use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::window::{Window, WindowId};
+use wry::{
+    NewWindowResponse, PageLoadEvent, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
+    WebViewExtWindows,
+};
+
+use crate::lists::ListCache;
+
+/// Événements postés dans la boucle winit.
+pub enum UserEvent {
+    Shell(ShellMsg),
+    ShellGone,
+    Filters { filters: Box<Filters>, rules: u32, generation: u64 },
+    /// Une page demande une nouvelle fenêtre : elle devient un onglet.
+    OpenTab { opener: TabId, url: String },
+    /// La page a demandé sa fermeture (`window.close`).
+    CloseTab { id: TabId },
+    /// Résultat d'un script (le rappel de wry doit pouvoir changer de thread).
+    Eval { request: u64, result: String },
+}
+
+pub fn run() -> Result<(), String> {
+    let config = Config::from_env()
+        .map_err(|e| format!("{e}. Ce programme est lancé par titanfox, pas directement."))?;
+    let (stream, outbox) =
+        ipc::connect(config.port, &config.token).map_err(|e| format!("connexion au shell impossible : {e}"))?;
+
+    // Sans le runtime WebView2 (installé avec Windows 10 et 11, mais
+    // désinstallable), le moteur ne peut rien faire : le shell l'affiche.
+    let version = match wry::webview_version() {
+        Ok(version) => version,
+        Err(error) => {
+            let reason = format!("le runtime WebView2 de Microsoft est introuvable ({error})");
+            outbox.send(&EngineMsg::Failed { reason: reason.clone() });
+            return Err(reason);
+        },
+    };
+
+    let event_loop =
+        EventLoop::<UserEvent>::with_user_event().build().map_err(|e| format!("boucle d'événements : {e}"))?;
+    let proxy = event_loop.create_proxy();
+    ipc::spawn_reader(stream, move |msg| {
+        let event = match msg {
+            Some(msg) => UserEvent::Shell(msg),
+            None => UserEvent::ShellGone,
+        };
+        proxy.send_event(event).is_ok()
+    })
+    .map_err(|e| e.to_string())?;
+
+    let mut app = App {
+        start: Some((config, outbox, version)),
+        proxy: event_loop.create_proxy(),
+        engine: None,
+        pending: Vec::new(),
+        error: None,
+    };
+    event_loop.run_app(&mut app).map_err(|e| e.to_string())?;
+    app.error.map_or(Ok(()), Err)
+}
+
+struct App {
+    start: Option<(Config, Outbox, String)>,
+    proxy: EventLoopProxy<UserEvent>,
+    engine: Option<Engine>,
+    /// Messages reçus avant que la fenêtre existe.
+    pending: Vec<ShellMsg>,
+    error: Option<String>,
+}
+
+impl ApplicationHandler<UserEvent> for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        let Some((config, outbox, version)) = self.start.take() else { return };
+        match Engine::new(event_loop, config, outbox, version, self.proxy.clone()) {
+            Ok(mut engine) => {
+                for msg in self.pending.drain(..) {
+                    engine.handle_shell(msg);
+                }
+                self.engine = Some(engine);
+            },
+            Err(error) => {
+                self.error = Some(error);
+                event_loop.exit();
+            },
+        }
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        match event {
+            UserEvent::Shell(ShellMsg::Shutdown) | UserEvent::ShellGone => event_loop.exit(),
+            UserEvent::Shell(msg) => match self.engine.as_mut() {
+                Some(engine) => engine.handle_shell(msg),
+                None => self.pending.push(msg),
+            },
+            other => {
+                if let Some(engine) = self.engine.as_mut() {
+                    engine.handle_event(other);
+                }
+            },
+        }
+    }
+
+    fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if let Some(engine) = self.engine.as_mut() {
+            engine.handle_window_event(event);
+        }
+    }
+
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        // Les WebView sont fermées avant la fenêtre qui les contient.
+        if let Some(engine) = self.engine.as_mut() {
+            engine.tabs.clear();
+        }
+    }
+}
+
+/// État lu par les rappels de WebView2.
+struct Shared {
+    outbox: Outbox,
+    blocker: RefCell<Blocker>,
+    network_capture: Cell<Option<TabId>>,
+    /// Requêtes bloquées sur la page, par onglet.
+    blocked: RefCell<HashMap<TabId, u32>>,
+    /// Adresse de la page en cours de chargement, par onglet : jamais bloquée.
+    documents: RefCell<HashMap<TabId, String>>,
+    environment: RefCell<Option<ICoreWebView2Environment>>,
+}
+
+impl Shared {
+    fn send(&self, msg: &EngineMsg) {
+        self.outbox.send(msg);
+    }
+
+    /// Nouvelle navigation : le compteur du bloqueur repart de zéro.
+    fn navigation_started(&self, id: TabId, url: String) {
+        self.documents.borrow_mut().insert(id, url);
+        self.blocked.borrow_mut().insert(id, 0);
+        self.send(&EngineMsg::BlockedCount { id, count: 0, host: None });
+        self.send(&EngineMsg::LoadStateChanged { id, state: LoadState::Started });
+    }
+
+    /// Requête d'une page : bloquée si le bloqueur le demande.
+    fn on_request(&self, id: TabId, core: &ICoreWebView2, args: &ICoreWebView2WebResourceRequestedEventArgs) {
+        // SAFETY: appels COM sur des objets valides pendant le rappel.
+        let (url, method, context) = unsafe {
+            let Ok(request) = args.Request() else { return };
+            let mut uri = PWSTR::null();
+            let mut verb = PWSTR::null();
+            let _ = request.Uri(&mut uri);
+            let _ = request.Method(&mut verb);
+            let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
+            let _ = args.ResourceContext(&mut context);
+            (take_pwstr(uri), take_pwstr(verb), context)
+        };
+        let page = source(core);
+        let main_frame = context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT
+            && (self.documents.borrow().get(&id).is_some_and(|document| *document == url) || page == url);
+        let kind = request_type(context);
+        let blocked = !main_frame && {
+            let blocker = self.blocker.borrow();
+            blocker.enabled() && !blocker.is_excepted(&page) && blocker.should_block(&url, &page, kind, &method)
+        };
+        if self.network_capture.get() == Some(id) {
+            self.send(&EngineMsg::Request {
+                id,
+                url: url.clone(),
+                method,
+                kind: kind.to_owned(),
+                main_frame,
+                blocked,
+            });
+        }
+        if !blocked {
+            return;
+        }
+        if let Some(environment) = self.environment.borrow().as_ref() {
+            // SAFETY: idem ; la réponse vide remplace la ressource bloquée.
+            unsafe {
+                if let Ok(response) = environment.CreateWebResourceResponse(
+                    None::<&IStream>,
+                    403,
+                    &HSTRING::from("Blocked"),
+                    &HSTRING::new(),
+                ) {
+                    let _ = args.SetResponse(&response);
+                }
+            }
+        }
+        let count = {
+            let mut blocked = self.blocked.borrow_mut();
+            let count = blocked.entry(id).or_default();
+            *count += 1;
+            *count
+        };
+        let host = url::Url::parse(&url).ok().and_then(|u| u.host_str().map(str::to_owned));
+        self.send(&EngineMsg::BlockedCount { id, count, host });
+    }
+}
+
+/// Type de ressource au sens des listes de filtres.
+fn request_type(context: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> &'static str {
+    match context {
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT => "subdocument",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET => "stylesheet",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE => "image",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_TEXT_TRACK => "media",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT => "font",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT => "script",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST
+        | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH
+        | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_EVENT_SOURCE => "xmlhttprequest",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET => "websocket",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING => "ping",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_CSP_VIOLATION_REPORT => "csp_report",
+        _ => "other",
+    }
+}
+
+/// Adresse de la page affichée.
+fn source(core: &ICoreWebView2) -> String {
+    let mut uri = PWSTR::null();
+    // SAFETY: `uri` reçoit une chaîne allouée par WebView2, libérée par `take_pwstr`.
+    unsafe {
+        let _ = core.Source(&mut uri);
+        take_pwstr(uri)
+    }
+}
+
+/// Titre du document affiché.
+fn document_title(core: &ICoreWebView2) -> String {
+    let mut title = PWSTR::null();
+    // SAFETY: idem.
+    unsafe {
+        let _ = core.DocumentTitle(&mut title);
+        take_pwstr(title)
+    }
+}
+
+/// Contenu complet d'un flux COM.
+fn read_stream(stream: &IStream) -> windows::core::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    // SAFETY: lecture dans un tampon dont la taille est passée au flux.
+    unsafe {
+        stream.Seek(0, STREAM_SEEK_SET, None)?;
+        loop {
+            let mut read = 0u32;
+            stream.Read(buffer.as_mut_ptr().cast(), buffer.len() as u32, Some(&mut read)).ok()?;
+            if read == 0 {
+                break;
+            }
+            out.extend_from_slice(&buffer[..read as usize]);
+        }
+    }
+    Ok(out)
+}
+
+/// Icône du site ramenée à 32×32 au plus, en PNG base64.
+fn favicon_png(bytes: &[u8]) -> Option<String> {
+    let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?;
+    let image = if image.width() > 32 || image.height() > 32 {
+        image.resize(32, 32, image::imageops::FilterType::Triangle)
+    } else {
+        image
+    };
+    let mut out = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut out, image::ImageFormat::Png).ok()?;
+    Some(base64::engine::general_purpose::STANDARD.encode(out.into_inner()))
+}
+
+/// Options de lancement de WebView2 : elles sont fixées à la création de
+/// l'environnement, donc au premier onglet.
+fn browser_args(gpu: &str, smooth_scrolling: bool) -> String {
+    // Options par défaut de wry (voir `with_additional_browser_args`).
+    let mut args = vec!["--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"];
+    match gpu {
+        "high_performance" => args.push("--force_high_performance_gpu"),
+        "power_saving" => args.push("--force_low_power_gpu"),
+        _ => {},
+    }
+    if !smooth_scrolling {
+        args.push("--disable-smooth-scrolling");
+    }
+    args.join(" ")
+}
+
+/// Dossier de données de WebView2. Deux environnements aux options
+/// différentes ne peuvent pas partager un dossier : une application web sur
+/// un autre GPU a le sien.
+fn data_folder(gpu: &str, smooth_scrolling: bool) -> String {
+    let mut name = "webview2".to_owned();
+    match gpu {
+        "high_performance" => name.push_str("-hp"),
+        "power_saving" => name.push_str("-lp"),
+        _ => {},
+    }
+    if !smooth_scrolling {
+        name.push_str("-noss");
+    }
+    name
+}
+
+struct Tab {
+    webview: WebView,
+    core: ICoreWebView2,
+}
+
+struct Engine {
+    config: Config,
+    window: Window,
+    shared: Rc<Shared>,
+    proxy: EventLoopProxy<UserEvent>,
+    /// Créé au premier onglet, quand les options sont connues.
+    context: Option<WebContext>,
+    tabs: HashMap<TabId, Tab>,
+    active: Option<TabId>,
+    next_tab_id: TabId,
+    visible: bool,
+    dark: bool,
+    smooth_scrolling: bool,
+}
+
+impl Engine {
+    fn new(
+        event_loop: &ActiveEventLoop,
+        config: Config,
+        outbox: Outbox,
+        version: String,
+        proxy: EventLoopProxy<UserEvent>,
+    ) -> Result<Self, String> {
+        let attributes = Window::default_attributes()
+            .with_title("TitanFox — contenu")
+            .with_decorations(false)
+            .with_visible(false)
+            .with_active(false)
+            .with_inner_size(PhysicalSize::new(800u32, 600u32));
+        let attributes = platform::configure(attributes, config.parent_window);
+        let window = event_loop.create_window(attributes).map_err(|e| format!("création de la fenêtre de rendu : {e}"))?;
+        platform::attach(&window, config.parent_window);
+
+        let shared = Rc::new(Shared {
+            outbox,
+            blocker: RefCell::default(),
+            network_capture: Cell::new(None),
+            blocked: RefCell::default(),
+            documents: RefCell::default(),
+            environment: RefCell::default(),
+        });
+        shared.send(&EngineMsg::Ready { gpu: String::new(), engine: format!("WebView2 {version}"), native_ui: true });
+        Ok(Self {
+            config,
+            window,
+            shared,
+            proxy,
+            context: None,
+            tabs: HashMap::new(),
+            active: None,
+            next_tab_id: ENGINE_TAB_ID_BASE,
+            visible: false,
+            dark: false,
+            smooth_scrolling: true,
+        })
+    }
+
+    fn full_bounds(&self) -> wry::Rect {
+        let size = self.window.inner_size();
+        wry::Rect {
+            position: PhysicalPosition::new(0, 0).into(),
+            size: PhysicalSize::new(size.width.max(1), size.height.max(1)).into(),
+        }
+    }
+
+    fn create_tab(&mut self, id: TabId, url: &str, background: bool) -> Result<(), String> {
+        if self.tabs.contains_key(&id) {
+            return Ok(());
+        }
+        let args = browser_args(&self.config.gpu, self.smooth_scrolling);
+        if self.context.is_none() {
+            let folder = self.config.profile_dir.join(data_folder(&self.config.gpu, self.smooth_scrolling));
+            self.context = Some(WebContext::new(Some(folder)));
+        }
+        let bounds = self.full_bounds();
+        let (title_shared, nav_shared, load_shared) = (self.shared.clone(), self.shared.clone(), self.shared.clone());
+        let proxy = self.proxy.clone();
+        let theme = if self.dark { wry::Theme::Dark } else { wry::Theme::Light };
+        let extensions = self.extensions_dir();
+        let visible = !background && self.visible;
+
+        let Some(context) = self.context.as_mut() else { return Err("contexte WebView2 absent".into()) };
+        let mut builder = WebViewBuilder::new_with_web_context(context)
+            .with_url(url)
+            .with_bounds(bounds)
+            .with_visible(visible)
+            .with_focused(false)
+            .with_devtools(true)
+            // Le zoom est celui du shell (barre d'adresse, raccourcis).
+            .with_hotkeys_zoom(false)
+            .with_document_title_changed_handler(move |title| {
+                title_shared.send(&EngineMsg::TitleChanged { id, title: Some(title) })
+            })
+            .with_navigation_handler(move |url| {
+                nav_shared.navigation_started(id, url);
+                true
+            })
+            .with_on_page_load_handler(move |event, _url| {
+                let state = match event {
+                    PageLoadEvent::Started => LoadState::HeadParsed,
+                    PageLoadEvent::Finished => LoadState::Complete,
+                };
+                load_shared.send(&EngineMsg::LoadStateChanged { id, state });
+            })
+            .with_new_window_req_handler(move |url, _features| {
+                let _ = proxy.send_event(UserEvent::OpenTab { opener: id, url });
+                NewWindowResponse::Deny
+            })
+            .with_theme(theme)
+            .with_additional_browser_args(args)
+            .with_browser_accelerator_keys(true)
+            .with_default_context_menus(true);
+        if let Some(folder) = extensions {
+            builder = builder.with_browser_extensions_enabled(true).with_extensions_path(folder);
+        }
+        let webview = builder.build_as_child(&self.window).map_err(|e| format!("création de la WebView : {e}"))?;
+        let core = webview.webview();
+        let controller = webview.controller();
+        self.shared.environment.borrow_mut().get_or_insert_with(|| webview.environment());
+        if let Err(error) = self.attach_events(id, &core, &controller) {
+            eprintln!("titanfox-webview : événements de l'onglet {id} : {error}");
+        }
+        self.tabs.insert(id, Tab { webview, core });
+        if !background {
+            self.activate(id);
+        }
+        Ok(())
+    }
+
+    /// Dossier des extensions, s'il est demandé et non vide.
+    fn extensions_dir(&self) -> Option<PathBuf> {
+        if !self.config.extensions {
+            return None;
+        }
+        let folder = self.config.profile_dir.join("extensions");
+        let has_any = std::fs::read_dir(&folder).is_ok_and(|mut entries| entries.any(|e| e.is_ok_and(|e| e.path().is_dir())));
+        has_any.then_some(folder)
+    }
+
+    /// Événements de WebView2 que wry ne transmet pas.
+    fn attach_events(
+        &self,
+        id: TabId,
+        core: &ICoreWebView2,
+        controller: &ICoreWebView2Controller,
+    ) -> windows::core::Result<()> {
+        let mut token = Default::default();
+        // SAFETY: inscriptions COM sur des objets vivants ; les rappels sont
+        // appelés sur ce thread tant que la WebView existe.
+        unsafe {
+            let shared = self.shared.clone();
+            core.add_SourceChanged(
+                &SourceChangedEventHandler::create(Box::new(move |sender, _| {
+                    if let Some(core) = sender {
+                        shared.send(&EngineMsg::UrlChanged { id, url: source(&core) });
+                        // Le shell efface le titre quand l'adresse change ; WebView2
+                        // a pu l'annoncer juste avant : il est renvoyé.
+                        let title = document_title(&core);
+                        if !title.is_empty() {
+                            shared.send(&EngineMsg::TitleChanged { id, title: Some(title) });
+                        }
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+
+            let shared = self.shared.clone();
+            core.add_HistoryChanged(
+                &HistoryChangedEventHandler::create(Box::new(move |sender, _| {
+                    if let Some(core) = sender {
+                        let (mut back, mut forward) = (BOOL::default(), BOOL::default());
+                        core.CanGoBack(&mut back)?;
+                        core.CanGoForward(&mut forward)?;
+                        shared.send(&EngineMsg::HistoryChanged {
+                            id,
+                            can_go_back: back.as_bool(),
+                            can_go_forward: forward.as_bool(),
+                        });
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+
+            let proxy = self.proxy.clone();
+            core.add_WindowCloseRequested(
+                &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+                    let _ = proxy.send_event(UserEvent::CloseTab { id });
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+
+            if let Ok(core15) = core.cast::<ICoreWebView2_15>() {
+                let shared = self.shared.clone();
+                core15.add_FaviconChanged(
+                    &FaviconChangedEventHandler::create(Box::new(move |sender, _| {
+                        let Some(core) = sender else { return Ok(()) };
+                        let shared = shared.clone();
+                        core.cast::<ICoreWebView2_15>()?.GetFavicon(
+                            COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
+                            &GetFaviconCompletedHandler::create(Box::new(move |result, stream| {
+                                let png = result
+                                    .ok()
+                                    .and(stream)
+                                    .and_then(|stream| read_stream(&stream).ok())
+                                    .and_then(|bytes| favicon_png(&bytes));
+                                shared.send(&EngineMsg::Favicon { id, png });
+                                Ok(())
+                            })),
+                        )
+                    })),
+                    &mut token,
+                )?;
+            }
+
+            let shared = self.shared.clone();
+            controller.add_GotFocus(
+                &FocusChangedEventHandler::create(Box::new(move |_, _| {
+                    // Un clic dans la page : les menus du shell se ferment.
+                    shared.send(&EngineMsg::ContentFocused);
+                    shared.send(&EngineMsg::ContentPointerDown);
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+
+            let shared = self.shared.clone();
+            controller.add_AcceleratorKeyPressed(
+                &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+                    args.KeyEventKind(&mut kind)?;
+                    if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN {
+                        return Ok(());
+                    }
+                    let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+                    args.PhysicalKeyStatus(&mut status)?;
+                    let mut key = 0u32;
+                    args.VirtualKey(&mut key)?;
+                    let down = |vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY| GetKeyState(vk.0 as i32) < 0;
+                    let Some(shortcut) = shortcuts::from_virtual_key(key, down(VK_CONTROL), down(VK_SHIFT), down(VK_MENU))
+                    else {
+                        return Ok(());
+                    };
+                    args.SetHandled(true)?;
+                    // Une touche maintenue ne répète pas l'action.
+                    if status.WasKeyDown.as_bool() {
+                        return Ok(());
+                    }
+                    if matches!(shortcut, Shortcut::FocusAddressBar | Shortcut::NewTab) {
+                        platform::focus_shell();
+                    }
+                    shared.send(&EngineMsg::Shortcut { shortcut });
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+
+            // Toutes les requêtes passent par le bloqueur, y compris celles
+            // des cadres et des workers quand WebView2 le permet.
+            let filter = HSTRING::from("*");
+            match core.cast::<ICoreWebView2_22>() {
+                Ok(core22) => core22.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                    &filter,
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+                )?,
+                Err(_) => core.AddWebResourceRequestedFilter(&filter, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?,
+            }
+            let shared = self.shared.clone();
+            core.add_WebResourceRequested(
+                &WebResourceRequestedEventHandler::create(Box::new(move |sender, args| {
+                    if let (Some(core), Some(args)) = (sender, args) {
+                        shared.on_request(id, &core, &args);
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn activate(&mut self, id: TabId) {
+        if !self.tabs.contains_key(&id) {
+            return;
+        }
+        if let Some(previous) = self.active.replace(id).filter(|previous| *previous != id)
+            && let Some(tab) = self.tabs.get(&previous)
+        {
+            let _ = tab.webview.set_visible(false);
+        }
+        let bounds = self.full_bounds();
+        if let Some(tab) = self.tabs.get(&id) {
+            let _ = tab.webview.set_bounds(bounds);
+            let _ = tab.webview.set_visible(self.visible);
+        }
+    }
+
+    fn remove(&mut self, id: TabId) {
+        self.tabs.remove(&id);
+        self.shared.blocked.borrow_mut().remove(&id);
+        self.shared.documents.borrow_mut().remove(&id);
+        if self.active == Some(id) {
+            self.active = None;
+        }
+        if self.shared.network_capture.get() == Some(id) {
+            self.shared.network_capture.set(None);
+        }
+    }
+
+    fn set_bounds(&mut self, rect: Rect, visible: bool) {
+        let visible = visible && rect.width > 0 && rect.height > 0;
+        if visible {
+            platform::place(&self.window, rect);
+        }
+        if self.visible != visible {
+            self.visible = visible;
+            platform::show(&self.window, visible);
+            if let Some(tab) = self.active.and_then(|id| self.tabs.get(&id)) {
+                let _ = tab.webview.set_visible(visible);
+            }
+        }
+    }
+
+    fn handle_shell(&mut self, msg: ShellMsg) {
+        match msg {
+            ShellMsg::CreateTab { id, url, background } => {
+                if let Err(error) = self.create_tab(id, &url, background) {
+                    eprintln!("titanfox-webview : onglet {id} : {error}");
+                    self.shared.send(&EngineMsg::Crashed { id, reason: error });
+                }
+            },
+            ShellMsg::CloseTab { id } => self.remove(id),
+            ShellMsg::ActivateTab { id } => self.activate(id),
+            ShellMsg::Navigate { id, url } => {
+                if let Some(tab) = self.tabs.get(&id) {
+                    let _ = tab.webview.load_url(&url);
+                }
+            },
+            // SAFETY (trois branches) : appels COM sur une WebView vivante.
+            ShellMsg::GoBack { id } => {
+                if let Some(tab) = self.tabs.get(&id) {
+                    let _ = unsafe { tab.core.GoBack() };
+                }
+            },
+            ShellMsg::GoForward { id } => {
+                if let Some(tab) = self.tabs.get(&id) {
+                    let _ = unsafe { tab.core.GoForward() };
+                }
+            },
+            ShellMsg::Reload { id } => {
+                if let Some(tab) = self.tabs.get(&id) {
+                    let _ = unsafe { tab.core.Reload() };
+                }
+            },
+            ShellMsg::SetBounds { rect, visible } => self.set_bounds(rect, visible),
+            ShellMsg::SetZoom { id, zoom } => {
+                if let Some(tab) = self.tabs.get(&id) {
+                    let _ = tab.webview.zoom(f64::from(zoom.clamp(0.25, 5.0)));
+                }
+            },
+            ShellMsg::SetColorScheme { dark } => {
+                self.dark = dark;
+                let theme = if dark { wry::Theme::Dark } else { wry::Theme::Light };
+                for tab in self.tabs.values() {
+                    let _ = tab.webview.set_theme(theme);
+                }
+            },
+            ShellMsg::SetAdblock { enabled, lists } => {
+                let generation = self.shared.blocker.borrow_mut().configure(enabled);
+                if enabled {
+                    let database = self.config.database.clone();
+                    let proxy = self.proxy.clone();
+                    blocker::spawn_loader(
+                        move || {
+                            database.and_then(|path| {
+                                ListCache::open(&path)
+                                    .inspect_err(|e| eprintln!("titanfox-webview : cache des listes indisponible : {e}"))
+                                    .ok()
+                            })
+                        },
+                        lists,
+                        move |filters, rules| {
+                            let _ = proxy.send_event(UserEvent::Filters { filters: Box::new(filters), rules, generation });
+                        },
+                    );
+                } else {
+                    self.shared.send(&EngineMsg::AdblockStatus { enabled: false, rules: 0 });
+                }
+            },
+            ShellMsg::SetAdblockExceptions { hosts } => self.shared.blocker.borrow_mut().set_exceptions(hosts),
+            // Pris en compte à la création de l'environnement (premier onglet).
+            ShellMsg::SetSmoothScrolling { enabled } => self.smooth_scrolling = enabled,
+            ShellMsg::SetNetworkCapture { id } => self.shared.network_capture.set(id),
+            ShellMsg::SetOcclusion { rects } => platform::set_holes(rects),
+            ShellMsg::FocusContent => {
+                platform::focus(&self.window);
+                if let Some(tab) = self.active.and_then(|id| self.tabs.get(&id)) {
+                    let _ = tab.webview.focus();
+                }
+            },
+            ShellMsg::ClearCache => {
+                if let Some(tab) = self.tabs.values().next() {
+                    // SAFETY: appels COM sur une WebView vivante.
+                    let result = unsafe {
+                        tab.core
+                            .cast::<ICoreWebView2_13>()
+                            .and_then(|core| core.Profile())
+                            .and_then(|profile| profile.cast::<ICoreWebView2Profile2>())
+                            .and_then(|profile| {
+                                profile.ClearBrowsingData(
+                                    COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE,
+                                    &ClearBrowsingDataCompletedHandler::create(Box::new(|_| Ok(()))),
+                                )
+                            })
+                    };
+                    if let Err(error) = result {
+                        eprintln!("titanfox-webview : cache non vidé : {error}");
+                    }
+                }
+            },
+            ShellMsg::EvalJs { id, request, script } => match self.tabs.get(&id) {
+                Some(tab) => {
+                    let proxy = self.proxy.clone();
+                    let started = tab.webview.evaluate_script_with_callback(&script, move |result| {
+                        let _ = proxy.send_event(UserEvent::Eval { request, result });
+                    });
+                    if let Err(error) = started {
+                        self.shared.send(&EngineMsg::EvalResult { request, result: Err(error.to_string()) });
+                    }
+                },
+                None => {
+                    let result = Err(format!("onglet {id} absent du moteur"));
+                    self.shared.send(&EngineMsg::EvalResult { request, result });
+                },
+            },
+            ShellMsg::Screenshot { id, request } => {
+                let result = match self.tabs.get(&id) {
+                    Some(tab) => self.capture(&tab.core, request),
+                    None => Err(format!("onglet {id} absent du moteur")),
+                };
+                if let Err(error) = result {
+                    self.shared.send(&EngineMsg::ScreenshotResult { request, result: Err(error) });
+                }
+            },
+            ShellMsg::OpenDevTools { id } => {
+                if let Some(tab) = self.tabs.get(&id) {
+                    tab.webview.open_devtools();
+                }
+            },
+            // Le WebView affiche lui-même menus, listes et dialogues, et
+            // dessine les SVG correctement : rien à faire.
+            ShellMsg::SetCompatFixes { .. }
+            | ShellMsg::PageMenuResult { .. }
+            | ShellMsg::SelectResult { .. }
+            | ShellMsg::DialogResult { .. }
+            | ShellMsg::FilesResult { .. } => {},
+            ShellMsg::Shutdown => {},
+        }
+    }
+
+    /// Capture de la page en PNG ; la réponse part du rappel de WebView2.
+    fn capture(&self, core: &ICoreWebView2, request: u64) -> Result<(), String> {
+        // SAFETY: le flux mémoire vit jusqu'au rappel, qui en garde une copie.
+        unsafe {
+            let stream = SHCreateMemStream(None).ok_or("flux mémoire indisponible")?;
+            let kept = stream.clone();
+            let shared = self.shared.clone();
+            core.CapturePreview(
+                COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+                &stream,
+                &CapturePreviewCompletedHandler::create(Box::new(move |result| {
+                    let result = result
+                        .and_then(|()| read_stream(&kept))
+                        .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
+                        .map_err(|error| error.to_string());
+                    shared.send(&EngineMsg::ScreenshotResult { request, result });
+                    Ok(())
+                })),
+            )
+            .map_err(|error| error.to_string())
+        }
+    }
+
+    fn handle_event(&mut self, event: UserEvent) {
+        match event {
+            UserEvent::Filters { filters, rules, generation } => {
+                if self.shared.blocker.borrow_mut().install(*filters, generation) {
+                    self.shared.send(&EngineMsg::AdblockStatus { enabled: true, rules });
+                }
+            },
+            UserEvent::OpenTab { opener, url } => {
+                let id = self.next_tab_id;
+                self.next_tab_id += 1;
+                match self.create_tab(id, &url, true) {
+                    // Le shell choisit l'onglet affiché : il répondra par ActivateTab.
+                    Ok(()) => self.shared.send(&EngineMsg::TabOpened { id, opener }),
+                    Err(error) => eprintln!("titanfox-webview : nouvel onglet : {error}"),
+                }
+            },
+            UserEvent::CloseTab { id } => {
+                self.remove(id);
+                self.shared.send(&EngineMsg::TabClosed { id });
+            },
+            UserEvent::Eval { request, result } => {
+                self.shared.send(&EngineMsg::EvalResult { request, result: Ok(result) });
+            },
+            UserEvent::Shell(_) | UserEvent::ShellGone => {},
+        }
+    }
+
+    fn handle_window_event(&mut self, event: WindowEvent) {
+        match event {
+            WindowEvent::Resized(size) if size.width > 0 && size.height > 0 => {
+                let bounds = self.full_bounds();
+                for tab in self.tabs.values() {
+                    let _ = tab.webview.set_bounds(bounds);
+                }
+            },
+            WindowEvent::CloseRequested => self.shared.send(&EngineMsg::CloseRequested),
+            _ => {},
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn options_and_data_folders_follow_the_gpu_and_scrolling() {
+        assert_eq!(browser_args("auto", true), "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection");
+        assert!(browser_args("high_performance", true).ends_with("--force_high_performance_gpu"));
+        assert!(browser_args("power_saving", false).contains("--force_low_power_gpu --disable-smooth-scrolling"));
+        assert_eq!(data_folder("auto", true), "webview2");
+        assert_eq!(data_folder("high_performance", false), "webview2-hp-noss");
+    }
+
+    #[test]
+    fn resource_contexts_map_to_filter_types() {
+        assert_eq!(request_type(COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT), "script");
+        assert_eq!(request_type(COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH), "xmlhttprequest");
+        assert_eq!(request_type(COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT), "subdocument");
+        assert_eq!(request_type(COREWEBVIEW2_WEB_RESOURCE_CONTEXT_OTHER), "other");
+    }
+
+    #[test]
+    fn favicons_are_resized_to_32_pixels() {
+        let big = image::RgbaImage::from_pixel(64, 64, image::Rgba([10, 20, 30, 255]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(big).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let encoded = favicon_png(png.get_ref()).unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).unwrap();
+        let back = image::load_from_memory(&bytes).unwrap();
+        assert_eq!((back.width(), back.height()), (32, 32));
+        assert!(favicon_png(b"pas une image").is_none());
+    }
+}

@@ -1,17 +1,28 @@
 # TitanFox
 
+<p align="center"><img src="shell/assets/titanfox-256.png" width="160" alt="Logo de TitanFox"></p>
+
 Navigateur web léger : interface Material Design 3 dessinée avec [GPUI](https://gpui.rs),
-pages rendues par [Servo](https://servo.org). Écrit en Rust.
+pages rendues au choix par [Servo](https://servo.org) ou par le WebView du système
+(WebView2, le moteur Chromium d'Edge, sous Windows). Écrit en Rust.
 
 État : prototype fonctionnel sous Windows. L'architecture vise aussi Linux,
 macOS et Android, qui ne sont pas encore compilés ni testés.
 
 ## Ce qui fonctionne
 
-- Onglets (en haut ou dans un rail latéral repliable), navigation, barre d'adresse et recherche.
+- Deux moteurs de rendu au choix, bascule immédiate (Réglages › Moteur de rendu).
+- Onglets (en haut ou dans un rail latéral repliable) réorganisables par glisser-déposer,
+  navigation, barre d'adresse avec autocomplétion (historique, favoris, onglets,
+  suggestions du moteur de recherche).
+- Barre de favoris configurable, icônes des sites, menus contextuels.
+- Inspecteur de page (éléments, console, réseau, stockage, sources, performances) ;
+  avec le WebView du système, les outils de développement d'Edge.
+- Densité de l'interface (ultra compact à large), défilement fluide.
 - Thèmes Material 3 : clair, sombre ou système ; couleur dynamique (accentuation
   du système) ou choisie ; cinq styles de palette ; trois niveaux de contraste.
-- Bloqueur de publicités (adblock-rust, listes EasyList et EasyPrivacy).
+- Bloqueur de publicités (adblock-rust, listes EasyList et EasyPrivacy) pour les deux
+  moteurs, avec panneau de détail et désactivation par site.
 - Marque-pages (classés par dossier) et historique, avec recherche.
 - Import des marque-pages de Chrome, Edge, Brave, Vivaldi, Opera et Firefox.
 - Session restaurée au démarrage ; onglets inactifs mis en veille pour libérer la mémoire.
@@ -27,13 +38,18 @@ macOS et Android, qui ne sont pas encore compilés ni testés.
 
 ## Architecture
 
-Deux exécutables, installés côte à côte :
+Trois exécutables, installés côte à côte :
 
 | Dossier | Exécutable | Rôle |
 | --- | --- | --- |
 | `shell/` | `titanfox` | Fenêtres, onglets, réglages, stockage (GPUI) |
-| `engine/` | `titanfox-engine` | Rendu des pages et bloqueur (Servo) |
-| `shared/ipc/` | — | Messages échangés entre les deux |
+| `engine/` | `titanfox-engine` | Moteur Servo |
+| `webview/` | `titanfox-webview` | Moteur WebView du système (WebView2 via wry) |
+| `shared/ipc/` | — | Messages échangés entre le shell et les moteurs |
+| `shared/host/` | — | Code commun aux moteurs : fenêtre de rendu, bloqueur, raccourcis |
+
+Les deux moteurs parlent le même protocole : le shell lance celui que
+l'utilisateur a choisi, et le remplace à chaud quand il change de moteur.
 
 Servo et GPUI exigent des versions incompatibles d'ICU4X : ils ne peuvent pas
 partager un `Cargo.lock`, donc `engine/` est un workspace Cargo séparé. Le shell
@@ -64,7 +80,7 @@ Prérequis sous Windows : Rust (la version est épinglée par `rust-toolchain.to
 et Visual Studio avec les outils C++, le SDK Windows et ATL.
 
 ```powershell
-cargo build -p titanfox                          # shell
+cargo build -p titanfox -p titanfox-webview      # shell et moteur WebView
 cargo build --manifest-path engine/Cargo.toml    # moteur (≈ 15 min la première fois)
 target\debug\titanfox.exe
 ```
@@ -110,5 +126,6 @@ Outils : `get_state`, `list_tabs`, `open_tab`, `close_tab`, `activate_tab`,
 
 ## Crédits
 
-Icônes : Material Symbols (Google, Apache 2.0). Le champ de texte dérive de
+Logo : illustration fournie par l'auteur du projet (source : `shell/assets/logo.webp`,
+icônes produites par `tools/icongen`). Icônes de l'interface : Material Symbols (Google, Apache 2.0). Le champ de texte dérive de
 l'exemple `input.rs` de GPUI (Zed Industries, Apache 2.0).

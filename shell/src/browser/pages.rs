@@ -1,7 +1,9 @@
 //! Pages internes, dessinées par le shell : nouvel onglet, historique et
 //! marque-pages (les réglages et les mises à jour ont leur module).
 
-use gpui::{App, Context, Div, Stateful, Window, div, prelude::*, px};
+use std::sync::{Arc, OnceLock};
+
+use gpui::{App, Context, Div, Image, ImageFormat, Stateful, Window, div, img, prelude::*, px};
 use jiff::civil::Date;
 
 use super::Browser;
@@ -53,6 +55,15 @@ fn day_label(date: Date, today: Date) -> String {
 fn initial(title: &str, url: &str) -> String {
     let source = if title.trim().is_empty() { super::host_of(url).unwrap_or_default() } else { title.trim().to_owned() };
     source.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "•".into())
+}
+
+/// Logo de TitanFox (page « Nouvel onglet », À propos).
+pub(super) fn logo() -> Arc<Image> {
+    static LOGO: OnceLock<Arc<Image>> = OnceLock::new();
+    LOGO.get_or_init(|| {
+        Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../../assets/titanfox-256.png").to_vec()))
+    })
+    .clone()
 }
 
 /// Nombre avec séparateur de milliers (espace fine insécable).
@@ -176,6 +187,9 @@ impl Browser {
 
     fn render_new_tab(&mut self, cx: &mut Context<Self>) -> Div {
         let theme = Theme::get(cx);
+        let urls: Vec<String> = self.page_data.top_sites.iter().map(|site| site.url.clone()).collect();
+        let favicons: std::collections::HashMap<String, Option<Arc<Image>>> =
+            urls.into_iter().map(|url| (url.clone(), self.favicon_for(&url))).collect();
         let tiles: Vec<_> = self
             .page_data
             .top_sites
@@ -188,6 +202,7 @@ impl Browser {
                     site.title.clone()
                 };
                 let hover = theme.hover(theme.on_surface);
+                let favicon = favicons.get(&site.url).cloned().flatten();
                 div()
                     .id(("top-site", site.id as u64))
                     .w(px(120.))
@@ -211,7 +226,10 @@ impl Browser {
                             .bg(theme.primary_container)
                             .text_color(theme.on_primary_container)
                             .title_medium()
-                            .child(initial(&site.title, &site.url)),
+                            .child(match favicon {
+                                Some(image) => img(image).size(px(24.)).into_any_element(),
+                                None => initial(&site.title, &site.url).into_any_element(),
+                            }),
                     )
                     .child(
                         div()
@@ -281,7 +299,14 @@ impl Browser {
             .px(px(24.))
             .children(prompt)
             .child(div().flex_1().max_h(px(120.)))
-            .child(div().display_small().text_color(theme.primary).child("TitanFox"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(16.))
+                    .child(img(logo()).size(px(96.)))
+                    .child(div().display_small().text_color(theme.primary).child("TitanFox")),
+            )
             .child(
                 div()
                     .mt(px(28.))
@@ -355,7 +380,8 @@ impl Browser {
 
         let mut list = div().w_full().flex().flex_col().pb(px(24.));
         let mut current_day = None;
-        for entry in &self.page_data.history {
+        let history = self.page_data.history.clone();
+        for entry in &history {
             let (date, time) = local_date_time(entry.last_visit)
                 .map_or((None, String::new()), |(date, time)| (Some(date), time));
             if date != current_day {
@@ -373,12 +399,17 @@ impl Browser {
                 }
             }
             let (entry_id, url) = (entry.id, entry.url.clone());
+            let favicon = self.favicon_for(&entry.url);
             let lead = div()
-                .w(px(44.))
                 .flex_none()
-                .body_small()
-                .text_color(theme.on_surface_variant)
-                .child(time);
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(div().w(px(40.)).body_small().text_color(theme.on_surface_variant).child(time))
+                .child(match favicon {
+                    Some(image) => img(image).size(px(16.)).into_any_element(),
+                    None => icon(Icon::Public, px(16.), theme.on_surface_variant).into_any_element(),
+                });
             list = list.child(
                 Self::page_row(&theme, ("history", entry.id as u64), lead, entry.title.clone(), entry.url.clone())
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -416,10 +447,11 @@ impl Browser {
         if self.import.detected {
             list = list.child(self.render_import_panel(cx));
         }
-        let mut current_folder: Option<&str> = None;
-        for bookmark in &self.page_data.bookmarks {
-            if current_folder != Some(bookmark.folder.as_str()) {
-                current_folder = Some(bookmark.folder.as_str());
+        let mut current_folder: Option<String> = None;
+        let bookmarks = self.page_data.bookmarks.clone();
+        for bookmark in &bookmarks {
+            if current_folder.as_deref() != Some(bookmark.folder.as_str()) {
+                current_folder = Some(bookmark.folder.clone());
                 if !bookmark.folder.is_empty() {
                     list = list.child(
                         div()
@@ -437,7 +469,10 @@ impl Browser {
                 }
             }
             let (url, url_to_remove) = (bookmark.url.clone(), bookmark.url.clone());
-            let lead = div().flex_none().child(icon(Icon::StarFill, px(20.), theme.primary));
+            let lead = div().flex_none().child(match self.favicon_for(&bookmark.url) {
+                Some(image) => img(image).size(px(18.)).into_any_element(),
+                None => icon(Icon::StarFill, px(20.), theme.primary).into_any_element(),
+            });
             list = list.child(
                 Self::page_row(
                     &theme,
@@ -454,8 +489,7 @@ impl Browser {
                         cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.with_store(|store| store.remove_bookmark(&url_to_remove));
-                            this.refresh_page_data(cx);
-                            cx.notify();
+                            this.refresh_bar(cx);
                         }),
                     ),
                 ),
@@ -564,8 +598,7 @@ impl Browser {
             ),
             Err(error) => (false, format!("Import impossible : {error:#}")),
         });
-        self.refresh_page_data(cx);
-        cx.notify();
+        self.refresh_bar(cx);
     }
 
     /// Mise en page commune : colonne centrée, en-tête fixe, liste défilante.

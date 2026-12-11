@@ -1,0 +1,377 @@
+//! Menus et panneaux flottants (menu principal, menus contextuels, listes de
+//! favoris, bloqueur, listes `<select>`).
+//!
+//! La page web est dessinée par le moteur dans sa propre fenêtre, posée sur
+//! celle du shell : un menu dessiné par le shell serait caché par la page.
+//! Chaque panneau mesure donc sa place à chaque image, et le moteur découpe
+//! sa fenêtre à cet endroit (`ShellMsg::SetOcclusion`).
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AnyElement, Anchor, Bounds, Context, Div, Image, Pixels, Point, SharedString, Stateful, Window,
+    anchored, canvas, deferred, div, img, prelude::*, px,
+};
+use titanfox_ipc::{PageMenuEntry, PageOption, Rect, ShellMsg, TabId};
+
+use super::Browser;
+use super::chrome::to_physical;
+use crate::assets::Icon;
+use crate::theme::{Theme, Typography, ic, shape, sp};
+use crate::ui::icon;
+
+/// Action d'une entrée de menu.
+pub(super) type Handler = Rc<dyn Fn(&mut Browser, &mut Window, &mut Context<Browser>)>;
+
+pub(super) struct MenuItem {
+    label: SharedString,
+    icon: Option<Icon>,
+    image: Option<Arc<Image>>,
+    shortcut: Option<&'static str>,
+    enabled: bool,
+    checked: Option<bool>,
+    /// Ouvre un sous-niveau (flèche à droite, le menu reste ouvert).
+    submenu: bool,
+    action: Handler,
+}
+
+impl MenuItem {
+    pub fn new(
+        label: impl Into<SharedString>,
+        action: impl Fn(&mut Browser, &mut Window, &mut Context<Browser>) + 'static,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            icon: None,
+            image: None,
+            shortcut: None,
+            enabled: true,
+            checked: None,
+            submenu: false,
+            action: Rc::new(action),
+        }
+    }
+
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub fn image(mut self, image: Option<Arc<Image>>) -> Self {
+        self.image = image;
+        self
+    }
+
+    pub fn shortcut(mut self, shortcut: &'static str) -> Self {
+        self.shortcut = Some(shortcut);
+        self
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = Some(checked);
+        self
+    }
+
+    pub fn submenu(mut self) -> Self {
+        self.submenu = true;
+        self
+    }
+}
+
+pub(super) enum MenuEntry {
+    Item(MenuItem),
+    Separator,
+    Header(SharedString),
+    /// Ligne dessinée sur mesure (zoom, thème).
+    Custom(AnyElement),
+}
+
+impl From<MenuItem> for MenuEntry {
+    fn from(item: MenuItem) -> Self {
+        MenuEntry::Item(item)
+    }
+}
+
+/// Ce qu'affiche le panneau ouvert.
+pub(super) enum OverlayKind {
+    /// Menu du bouton Réglages.
+    AppMenu,
+    /// Bloqueur de publicités de l'onglet actif.
+    Adblock,
+    /// Menu contextuel d'un onglet.
+    Tab(TabId),
+    /// Menu contextuel d'un favori de la barre.
+    Bookmark(i64),
+    /// Menu contextuel du fond de la barre de favoris.
+    BarBackground,
+    /// Contenu d'un dossier de favoris (dossier affiché, dossier de départ).
+    Folder { path: String, root: String },
+    /// Favoris de la barre qui n'y tiennent pas.
+    Overflow { from: usize },
+    /// Menu contextuel d'une page web.
+    Page(PageMenu),
+    /// Liste `<select>` d'une page web.
+    Select(SelectPopup),
+}
+
+/// Famille de panneau : un second clic sur le bouton qui l'a ouvert le ferme.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Tag {
+    AppMenu,
+    Adblock,
+    Other,
+}
+
+impl OverlayKind {
+    fn tag(&self) -> Tag {
+        match self {
+            Self::AppMenu => Tag::AppMenu,
+            Self::Adblock => Tag::Adblock,
+            _ => Tag::Other,
+        }
+    }
+}
+
+pub(super) struct PageMenu {
+    pub tab: TabId,
+    pub items: Vec<PageMenuEntry>,
+    pub link_url: Option<String>,
+    pub image_url: Option<String>,
+    /// Point du clic, en pixels physiques dans la zone de page.
+    pub x: i32,
+    pub y: i32,
+}
+
+pub(super) struct SelectPopup {
+    pub options: Vec<PageOption>,
+    pub selected: Vec<usize>,
+    pub multiple: bool,
+    pub width: Pixels,
+}
+
+pub(super) struct Overlay {
+    pub kind: OverlayKind,
+    pub position: Point<Pixels>,
+    pub anchor: Anchor,
+}
+
+/// Délai pendant lequel un clic sur le bouton qui vient de fermer son menu
+/// ne le rouvre pas.
+const REOPEN_GUARD: Duration = Duration::from_millis(300);
+
+impl Browser {
+    pub(super) fn open_overlay(&mut self, kind: OverlayKind, position: Point<Pixels>, anchor: Anchor, cx: &mut Context<Self>) {
+        self.close_overlay(cx);
+        self.overlay = Some(Overlay { kind, position, anchor });
+        cx.notify();
+    }
+
+    /// Ouvre le panneau, ou le ferme s'il vient de l'être par ce même clic.
+    pub(super) fn toggle_overlay(&mut self, kind: OverlayKind, position: Point<Pixels>, anchor: Anchor, cx: &mut Context<Self>) {
+        let tag = kind.tag();
+        let open_same = self.overlay.as_ref().is_some_and(|o| o.kind.tag() == tag && tag != Tag::Other);
+        let just_closed = self.last_overlay_close.is_some_and(|(closed, at)| closed == tag && at.elapsed() < REOPEN_GUARD);
+        if open_same || just_closed {
+            self.close_overlay(cx);
+            self.last_overlay_close = None;
+            return;
+        }
+        self.open_overlay(kind, position, anchor, cx);
+    }
+
+    /// Ferme le panneau ouvert. Une liste ou un menu de page reçoit sa
+    /// réponse « fermé sans choix ».
+    pub(super) fn close_overlay(&mut self, cx: &mut Context<Self>) {
+        let Some(overlay) = self.overlay.take() else { return };
+        self.last_overlay_close = Some((overlay.kind.tag(), Instant::now()));
+        match overlay.kind {
+            OverlayKind::Page(_) => self.send(ShellMsg::PageMenuResult { action: None }),
+            OverlayKind::Select(select) => {
+                // Choix multiple : la sélection en cours est gardée.
+                let selected = select.multiple.then_some(select.selected);
+                self.send(ShellMsg::SelectResult { selected });
+            },
+            _ => {},
+        }
+        self.overlay_rect.set(None);
+        self.sync_occlusion();
+        cx.notify();
+    }
+
+    /// Transmet au moteur les zones à découper dans la page.
+    pub(super) fn sync_occlusion(&mut self) {
+        let rects: Vec<Rect> = [self.overlay_rect.get(), self.suggest_rect.get()].into_iter().flatten().collect();
+        if rects != self.sent_occlusion {
+            self.sent_occlusion = rects.clone();
+            self.send(ShellMsg::SetOcclusion { rects });
+        }
+    }
+
+    /// Enveloppe d'un panneau flottant : fond, ombre, mesure de sa place,
+    /// fermeture par un clic à l'extérieur.
+    pub(super) fn floating(
+        &self,
+        panel: Div,
+        slot: Rc<Cell<Option<Rect>>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = Theme::get(cx);
+        let scale = window.scale_factor();
+        let browser = cx.entity();
+        panel
+            .relative()
+            .occlude()
+            .rounded(shape::SMALL)
+            .bg(theme.surface_container)
+            .border_1()
+            .border_color(theme.outline_variant.opacity(0.5))
+            .shadow_lg()
+            .text_color(theme.on_surface)
+            .child(
+                canvas(
+                    move |bounds: Bounds<Pixels>, _window, cx| {
+                        // L'ombre déborde un peu : la découpe aussi.
+                        let margin = px(6.);
+                        let grown = Bounds::new(
+                            bounds.origin - Point::new(margin, margin),
+                            bounds.size + gpui::size(margin * 2., margin * 2.),
+                        );
+                        let rect = Some(to_physical(grown, scale));
+                        if slot.replace(rect) != rect {
+                            browser.update(cx, |this, _| this.sync_occlusion());
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+    }
+
+    /// Le panneau ouvert, prêt à être ajouté à la racine de la fenêtre.
+    pub(super) fn render_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let overlay = self.overlay.as_ref()?;
+        let (position, anchor) = (overlay.position, overlay.anchor);
+        let panel = match &overlay.kind {
+            OverlayKind::Adblock => self.render_adblock_panel(window, cx),
+            OverlayKind::Select(_) => self.render_select_popup(window, cx),
+            _ => {
+                let entries = self.menu_entries(window, cx);
+                Self::render_menu(entries, cx)
+            },
+        };
+        let panel = self
+            .floating(panel, self.overlay_rect.clone(), window, cx)
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_overlay(cx)));
+        Some(
+            deferred(anchored().position(position).anchor(anchor).snap_to_window_with_margin(px(8.)).child(panel))
+                .with_priority(2)
+                .into_any_element(),
+        )
+    }
+
+    /// Entrées du menu ouvert.
+    fn menu_entries(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<MenuEntry> {
+        let Some(overlay) = self.overlay.as_ref() else { return Vec::new() };
+        match &overlay.kind {
+            OverlayKind::AppMenu => self.app_menu(window, cx),
+            OverlayKind::Tab(id) => self.tab_menu(*id),
+            OverlayKind::Bookmark(id) => self.bookmark_menu(*id),
+            OverlayKind::BarBackground => self.bar_menu(),
+            OverlayKind::Folder { path, root } => self.folder_menu(&path.clone(), &root.clone()),
+            OverlayKind::Overflow { from } => self.overflow_menu(*from),
+            OverlayKind::Page(menu) => {
+                let (tab, items, link, image, x, y) =
+                    (menu.tab, menu.items.clone(), menu.link_url.clone(), menu.image_url.clone(), menu.x, menu.y);
+                self.page_menu(tab, items, link, image, x, y)
+            },
+            OverlayKind::Adblock | OverlayKind::Select(_) => Vec::new(),
+        }
+    }
+
+    /// Menu Material 3 : lignes avec icône, libellé et raccourci.
+    pub(super) fn render_menu(entries: Vec<MenuEntry>, cx: &mut Context<Self>) -> Div {
+        let theme = Theme::get(cx);
+        let mut list = div().id("menu-list").flex().flex_col().py(sp(6.)).max_h(px(640.)).overflow_y_scroll();
+        for (index, entry) in entries.into_iter().enumerate() {
+            list = list.child(match entry {
+                MenuEntry::Separator => {
+                    div().my(sp(4.)).h(px(1.)).w_full().bg(theme.outline_variant).into_any_element()
+                },
+                MenuEntry::Header(text) => div()
+                    .px(sp(14.))
+                    .pt(sp(8.))
+                    .pb(sp(4.))
+                    .label_medium()
+                    .text_color(theme.primary)
+                    .child(text)
+                    .into_any_element(),
+                MenuEntry::Custom(element) => element,
+                MenuEntry::Item(item) => Self::render_menu_item(index, item, &theme, cx).into_any_element(),
+            });
+        }
+        div().min_w(sp(232.)).max_w(px(420.)).child(list)
+    }
+
+    fn render_menu_item(index: usize, item: MenuItem, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let MenuItem { label, icon: glyph, image, shortcut, enabled, checked, submenu, action } = item;
+        let content = if enabled { theme.on_surface } else { theme.on_surface.opacity(0.38) };
+        let muted = if enabled { theme.on_surface_variant } else { theme.on_surface.opacity(0.38) };
+        let hover = theme.hover(theme.on_surface);
+        let lead: AnyElement = match (checked, image, glyph) {
+            (Some(true), _, _) => icon(Icon::Check, ic(18.), theme.primary).into_any_element(),
+            (Some(false), _, _) => div().size(ic(18.)).into_any_element(),
+            (None, Some(image), _) => img(image).size(ic(16.)).mx(px(1.)).into_any_element(),
+            (None, None, Some(glyph)) => icon(glyph, ic(18.), muted).into_any_element(),
+            (None, None, None) => div().size(ic(18.)).into_any_element(),
+        };
+        let mut row = div()
+            .id(("menu-item", index))
+            .h(sp(36.))
+            .px(sp(12.))
+            .flex()
+            .items_center()
+            .gap(sp(12.))
+            .text_color(content)
+            .body_medium()
+            .child(lead.into_any_element())
+            .child(div().flex_1().min_w_0().truncate().child(label))
+            .children(shortcut.map(|s| div().pl(sp(16.)).body_small().text_color(muted).child(s)))
+            .children(submenu.then(|| icon(Icon::ChevronRight, ic(18.), muted)));
+        if enabled {
+            row = row.hover(move |style| style.bg(hover)).on_click(cx.listener(move |this, _, window, cx| {
+                if !submenu {
+                    this.overlay_rect.set(None);
+                    // Le menu est fermé avant l'action : elle peut en ouvrir un autre.
+                    if let Some(overlay) = this.overlay.take() {
+                        // Une action de menu de page envoie elle-même sa réponse.
+                        this.last_overlay_close = Some((overlay.kind.tag(), Instant::now()));
+                    }
+                    this.sync_occlusion();
+                }
+                action(this, window, cx);
+                cx.notify();
+            }));
+        }
+        row
+    }
+
+    /// Point de la fenêtre (pixels logiques) correspondant à un point de la
+    /// zone de page (pixels physiques).
+    pub(super) fn content_point(&self, x: i32, y: i32, window: &Window) -> Point<Pixels> {
+        let scale = window.scale_factor();
+        let area = self.content_rect.get();
+        Point::new(px((area.x + x) as f32 / scale), px((area.y + y) as f32 / scale))
+    }
+}

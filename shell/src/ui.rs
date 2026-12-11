@@ -4,11 +4,11 @@ use std::sync::Arc;
 
 use gpui::{
     App, Div, ElementId, Hsla, Image, ImageFormat, Pixels, SharedString, Stateful, Svg, Window,
-    div, prelude::*, px, svg,
+    AnyView, div, prelude::*, px, svg,
 };
 
 use crate::assets::Icon;
-use crate::theme::{Theme, Typography, shape};
+use crate::theme::{Theme, Typography, ic, shape, sp};
 
 pub fn icon(icon: Icon, size: Pixels, color: Hsla) -> Svg {
     svg().path(icon.path()).size(size).flex_none().text_color(color)
@@ -20,7 +20,7 @@ pub fn icon_button(id: impl Into<ElementId>, glyph: Icon, theme: &Theme) -> Stat
     let (hover, pressed) = (theme.hover(content), theme.pressed(content));
     div()
         .id(id)
-        .size(px(36.))
+        .size(sp(36.))
         .flex_none()
         .flex()
         .items_center()
@@ -28,30 +28,30 @@ pub fn icon_button(id: impl Into<ElementId>, glyph: Icon, theme: &Theme) -> Stat
         .rounded_full()
         .hover(move |style| style.bg(hover))
         .active(move |style| style.bg(pressed))
-        .child(icon(glyph, px(20.), content))
+        .child(icon(glyph, ic(20.), content))
 }
 
 /// Bouton icône inactif : même encombrement, contenu atténué, sans réaction.
 pub fn icon_button_disabled(glyph: Icon, theme: &Theme) -> Div {
     div()
-        .size(px(36.))
+        .size(sp(36.))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .child(icon(glyph, px(20.), theme.on_surface.opacity(0.38)))
+        .child(icon(glyph, ic(20.), theme.on_surface.opacity(0.38)))
 }
 
 fn button_base(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     div()
         .id(id)
-        .h(px(40.))
-        .px(px(24.))
+        .h(sp(40.))
+        .px(sp(24.))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .gap(px(8.))
+        .gap(sp(8.))
         .rounded_full()
         .label_large()
         .child(label.into())
@@ -77,23 +77,23 @@ pub fn text_button(
     color: Hsla,
 ) -> Stateful<Div> {
     let hover = color.opacity(0.08);
-    button_base(id, label).px(px(12.)).text_color(color).hover(move |style| style.bg(hover))
+    button_base(id, label).px(sp(12.)).text_color(color).hover(move |style| style.bg(hover))
 }
 
 /// Interrupteur Material 3.
 pub fn switch(id: impl Into<ElementId>, on: bool, theme: &Theme) -> Stateful<Div> {
-    let track = div().id(id).w(px(52.)).h(px(32.)).flex_none().flex().items_center().rounded_full();
+    let track = div().id(id).w(sp(52.)).h(sp(32.)).flex_none().flex().items_center().rounded_full();
     if on {
-        track.bg(theme.primary).justify_end().px(px(4.)).child(
-            div().size(px(24.)).rounded_full().bg(theme.on_primary),
+        track.bg(theme.primary).justify_end().px(sp(4.)).child(
+            div().size(sp(24.)).rounded_full().bg(theme.on_primary),
         )
     } else {
         track
             .bg(theme.surface_container_highest)
             .border_2()
             .border_color(theme.outline)
-            .px(px(6.))
-            .child(div().size(px(16.)).rounded_full().bg(theme.outline))
+            .px(sp(6.))
+            .child(div().size(sp(16.)).rounded_full().bg(theme.outline))
     }
 }
 
@@ -109,7 +109,7 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
     let mut row = div()
         .flex()
         .flex_none()
-        .h(px(40.))
+        .h(sp(40.))
         .rounded_full()
         .border_1()
         .border_color(theme.outline)
@@ -122,17 +122,17 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
         let mut segment = div()
             .id((id, index))
             .h_full()
-            .px(px(16.))
+            .px(sp(16.))
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(sp(8.))
             .label_large()
             .text_color(content)
             .on_click(move |_, window, cx| on_select(value, window, cx));
         if is_selected {
             segment = segment
                 .bg(theme.secondary_container)
-                .child(icon(Icon::Check, px(18.), content));
+                .child(icon(Icon::Check, ic(18.), content));
         } else {
             segment = segment.hover(move |style| style.bg(hover));
         }
@@ -141,7 +141,9 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
         }
         row = row.child(segment.child(label));
     }
-    row
+    // Dans une ligne flexible, le groupe garde sa largeur naturelle au lieu
+    // de s'étirer sur toute la carte.
+    div().flex().child(row)
 }
 
 /// Puce de filtre : option activable dans un groupe.
@@ -155,17 +157,17 @@ pub fn chip(
     let hover = theme.hover(content);
     let mut chip = div()
         .id(id)
-        .h(px(32.))
-        .px(px(12.))
+        .h(sp(32.))
+        .px(sp(12.))
         .flex_none()
         .flex()
         .items_center()
-        .gap(px(6.))
+        .gap(sp(6.))
         .rounded(shape::SMALL)
         .label_large()
         .text_color(content);
     if selected {
-        chip = chip.bg(theme.secondary_container).child(icon(Icon::Check, px(18.), content));
+        chip = chip.bg(theme.secondary_container).child(icon(Icon::Check, ic(18.), content));
     } else {
         chip = chip.border_1().border_color(theme.outline_variant).hover(move |s| s.bg(hover));
     }
@@ -201,19 +203,43 @@ pub fn setting_row(
     }
     div()
         .w_full()
-        .min_h(px(56.))
-        .px(px(16.))
-        .py(px(10.))
+        .min_h(sp(56.))
+        .px(sp(16.))
+        .py(sp(10.))
         .flex()
         .flex_wrap()
         .items_center()
-        .gap(px(16.))
+        .gap(sp(16.))
         .child(text)
 }
 
 /// Séparateur horizontal entre deux lignes d'une carte.
 pub fn divider(theme: &Theme) -> Div {
     div().w_full().h(px(1.)).flex_none().bg(theme.outline_variant)
+}
+
+/// Infobulle : texte court affiché au survol (`.tooltip(tooltip("…"))`).
+pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text: SharedString = text.into();
+    move |_, cx| cx.new(|_| Tooltip(text.clone())).into()
+}
+
+struct Tooltip(SharedString);
+
+impl Render for Tooltip {
+    fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx);
+        // Infobulle Material 3 « simple » : fond inversé, texte court.
+        div()
+            .max_w(px(360.))
+            .px(sp(8.))
+            .py(sp(4.))
+            .rounded(px(4.))
+            .bg(theme.inverse_surface)
+            .text_color(theme.inverse_on_surface)
+            .body_small()
+            .child(self.0.clone())
+    }
 }
 
 /// Image PNG pour l'élément `img()` ; `None` si les octets sont vides.

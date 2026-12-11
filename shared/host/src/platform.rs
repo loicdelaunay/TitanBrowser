@@ -11,12 +11,31 @@
 use titanfox_ipc::Rect;
 use winit::window::{Window, WindowAttributes};
 
+/// Parties des zones `holes` (repère de la fenêtre du shell) qui tombent dans
+/// la zone de rendu `area`, dans le repère de la zone de rendu :
+/// `(gauche, haut, droite, bas)`.
+pub fn local_holes(area: Rect, holes: &[Rect]) -> Vec<(i32, i32, i32, i32)> {
+    let (w, h) = (area.width as i32, area.height as i32);
+    holes
+        .iter()
+        .filter_map(|hole| {
+            let left = (hole.x - area.x).max(0);
+            let top = (hole.y - area.y).max(0);
+            let right = (hole.x + hole.width as i32 - area.x).min(w);
+            let bottom = (hole.y + hole.height as i32 - area.y).min(h);
+            (left < right && top < bottom).then_some((left, top, right, bottom))
+        })
+        .collect()
+}
+
 #[cfg(windows)]
 mod imp {
     use std::sync::Mutex;
 
     use windows_sys::Win32::Foundation::{HWND, POINT};
-    use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+    use windows_sys::Win32::Graphics::Gdi::{
+        ClientToScreen, CombineRgn, CreateRectRgn, DeleteObject, RGN_DIFF, SetWindowRgn,
+    };
     use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EVENT_OBJECT_LOCATIONCHANGE, GetWindowThreadProcessId, OBJID_WINDOW, SW_HIDE,
@@ -33,6 +52,10 @@ mod imp {
         shell: HWND,
         /// Emplacement demandé, relatif à la zone cliente du shell.
         rect: Rect,
+        /// Zones du shell à laisser voir (menus ouverts au-dessus de la page).
+        holes: Vec<Rect>,
+        /// Découpe actuellement appliquée.
+        applied_holes: Vec<(i32, i32, i32, i32)>,
     }
 
     // Lu par le rappel du crochet système, qui ne reçoit aucun contexte.
@@ -60,7 +83,13 @@ mod imp {
         if shell == 0 {
             return;
         }
-        *PLACEMENT.lock().unwrap() = Some(Placement { window, shell, rect: Rect::default() });
+        *PLACEMENT.lock().unwrap() = Some(Placement {
+            window,
+            shell,
+            rect: Rect::default(),
+            holes: Vec::new(),
+            applied_holes: Vec::new(),
+        });
 
         // Suit les déplacements de la fenêtre du shell sans attendre un
         // message de sa part : pendant qu'on la fait glisser, la zone de
@@ -104,15 +133,37 @@ mod imp {
     }
 
     fn apply() {
-        let Some((window, shell, rect)) = PLACEMENT
-            .lock()
-            .ok()
-            .and_then(|p| p.as_ref().map(|p| (p.window, p.shell, p.rect)))
-        else {
+        let Some((window, shell, rect, holes, changed)) = PLACEMENT.lock().ok().and_then(|mut p| {
+            p.as_mut().map(|p| {
+                let holes = local_holes(p.rect, &p.holes);
+                let changed = holes != p.applied_holes;
+                p.applied_holes = holes.clone();
+                (p.window, p.shell, p.rect, holes, changed)
+            })
+        }) else {
             return;
         };
         if rect.width == 0 || rect.height == 0 {
             return;
+        }
+        if changed {
+            // SAFETY: les régions créées ici sont soit confiées au système
+            // par `SetWindowRgn` (qui les libère), soit supprimées.
+            unsafe {
+                if holes.is_empty() {
+                    SetWindowRgn(window, 0, 1);
+                } else {
+                    let region = CreateRectRgn(0, 0, rect.width as i32, rect.height as i32);
+                    for (left, top, right, bottom) in holes {
+                        let hole = CreateRectRgn(left, top, right, bottom);
+                        CombineRgn(region, region, hole, RGN_DIFF);
+                        DeleteObject(hole);
+                    }
+                    if SetWindowRgn(window, region, 1) == 0 {
+                        DeleteObject(region);
+                    }
+                }
+            }
         }
         // Le verrou est relâché : `SetWindowPos` rappelle la procédure de la
         // fenêtre de façon synchrone.
@@ -133,6 +184,15 @@ mod imp {
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
         }
+    }
+
+    pub fn set_holes(holes: Vec<Rect>) {
+        if let Ok(mut placement) = PLACEMENT.lock()
+            && let Some(placement) = placement.as_mut()
+        {
+            placement.holes = holes;
+        }
+        apply();
     }
 
     pub fn place(_window: &Window, rect: Rect) {
@@ -201,6 +261,8 @@ mod imp {
     }
 
     pub fn focus_shell() {}
+
+    pub fn set_holes(_holes: Vec<Rect>) {}
 }
 
 /// Prépare la fenêtre de rendu pour s'insérer dans celle du shell, désignée
@@ -232,4 +294,30 @@ pub fn focus(window: &Window) {
 /// Rend le focus clavier à la fenêtre du shell.
 pub fn focus_shell() {
     imp::focus_shell()
+}
+
+/// Laisse voir ces zones de la fenêtre du shell à travers la zone de rendu.
+pub fn set_holes(holes: Vec<Rect>) {
+    imp::set_holes(holes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: i32, y: i32, width: u32, height: u32) -> Rect {
+        Rect { x, y, width, height }
+    }
+
+    #[test]
+    fn holes_are_clipped_to_the_render_area() {
+        let area = rect(10, 100, 800, 600);
+        // Menu sous la barre d'outils, débordant au-dessus de la zone.
+        assert_eq!(local_holes(area, &[rect(500, 80, 200, 300)]), [(490, 0, 690, 280)]);
+        // Entièrement en dehors : ignoré.
+        assert!(local_holes(area, &[rect(0, 0, 100, 50)]).is_empty());
+        // Débordement à droite et en bas.
+        assert_eq!(local_holes(area, &[rect(700, 600, 300, 300)]), [(690, 500, 800, 600)]);
+        assert!(local_holes(area, &[]).is_empty());
+    }
 }

@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use titanfox_ipc::{
-    ENV_CACHE_SIZE_MB, ENV_DATABASE, ENV_PARENT_WINDOW, ENV_PORT, ENV_PROFILE_DIR, ENV_TOKEN,
-    EngineMsg, ShellMsg, read_msg, write_msg,
+    ENV_CACHE_SIZE_MB, ENV_DATABASE, ENV_DEVTOOLS_PORT, ENV_PARENT_WINDOW, ENV_PORT,
+    ENV_PROFILE_DIR, ENV_TOKEN, EngineMsg, ShellMsg, read_msg, write_msg,
 };
 
 use crate::profile::Profile;
@@ -48,6 +48,10 @@ impl Engine {
         cache_size_mb: u64,
         // Un journal par fenêtre : chaque application web a son moteur.
         log_name: &str,
+        // Port du serveur de débogage distant (outils de Firefox), s'il est demandé.
+        devtools_port: Option<u16>,
+        // Variables propres au moteur choisi (GPU, extensions).
+        extra_env: Vec<(&'static str, String)>,
     ) -> Result<(Self, UnboundedReceiver<EngineEvent>)> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).context("ouverture du port local")?;
         let port = listener.local_addr()?.port();
@@ -70,6 +74,11 @@ impl Engine {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(stderr);
+        match devtools_port {
+            Some(port) => command.env(ENV_DEVTOOLS_PORT, port.to_string()),
+            None => command.env_remove(ENV_DEVTOOLS_PORT),
+        };
+        command.envs(extra_env);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -108,25 +117,40 @@ impl Engine {
 }
 
 impl Drop for Engine {
+    /// Le moteur reçoit l'ordre de s'arrêter ; l'attente (et l'arrêt forcé
+    /// s'il traîne) se fait hors de l'interface, qui ne se fige pas pendant
+    /// qu'il range son cache.
     fn drop(&mut self) {
         self.send(ShellMsg::Shutdown);
-        let Ok(mut child) = self.child.lock() else { return };
-        let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
-        loop {
-            match child.try_wait() {
-                Ok(Some(_)) | Err(_) => return,
-                Ok(None) if Instant::now() >= deadline => break,
-                Ok(None) => thread::sleep(Duration::from_millis(20)),
+        let child = self.child.clone();
+        let _ = thread::Builder::new().name("titanfox-engine-stop".into()).spawn(move || {
+            let Ok(mut child) = child.lock() else { return };
+            let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) | Err(_) => return,
+                    Ok(None) if Instant::now() >= deadline => break,
+                    Ok(None) => thread::sleep(Duration::from_millis(20)),
+                }
             }
-        }
-        let _ = child.kill();
-        let _ = child.wait();
+            let _ = child.kill();
+            let _ = child.wait();
+        });
     }
 }
 
-/// Le moteur est installé à côté du shell.
+/// Le moteur Servo est installé à côté du shell.
 pub fn engine_executable() -> Result<PathBuf> {
-    let name = format!("titanfox-engine{}", std::env::consts::EXE_SUFFIX);
+    sibling_executable("titanfox-engine")
+}
+
+/// Le moteur basé sur le WebView du système, installé à côté du shell.
+pub fn webview_executable() -> Result<PathBuf> {
+    sibling_executable("titanfox-webview")
+}
+
+fn sibling_executable(stem: &str) -> Result<PathBuf> {
+    let name = format!("{stem}{}", std::env::consts::EXE_SUFFIX);
     let directory = std::env::current_exe()?
         .parent()
         .map(Path::to_path_buf)

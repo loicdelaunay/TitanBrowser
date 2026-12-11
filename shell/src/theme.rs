@@ -1,8 +1,10 @@
 //! Thème Material Design 3 : rôles de couleur calculés à partir d'une couleur
 //! source (algorithme « dynamic color » de Material You), échelle
-//! typographique et formes.
+//! typographique, formes et densité de l'interface.
 
-use gpui::{App, FontWeight, Global, Hsla, Rgba, Styled, px};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use gpui::{App, FontWeight, Global, Hsla, Pixels, Rgba, Styled, px};
 use material_colors::color::Rgb;
 use material_colors::dynamic_color::Variant;
 use material_colors::scheme::Scheme;
@@ -131,6 +133,8 @@ pub struct Theme {
     pub on_surface_variant: Hsla,
     pub outline: Hsla,
     pub outline_variant: Hsla,
+    pub inverse_surface: Hsla,
+    pub inverse_on_surface: Hsla,
 }
 
 impl Global for Theme {}
@@ -178,6 +182,8 @@ impl Theme {
             on_surface_variant: hsla(s.on_surface_variant),
             outline: hsla(s.outline),
             outline_variant: hsla(s.outline_variant),
+            inverse_surface: hsla(s.inverse_surface),
+            inverse_on_surface: hsla(s.inverse_on_surface),
         }
     }
 
@@ -201,6 +207,93 @@ impl Theme {
     }
 }
 
+/// Densité de l'interface : espacements, hauteurs et tailles de texte.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Density {
+    UltraCompact,
+    Compact,
+    #[default]
+    Default,
+    Large,
+}
+
+impl Density {
+    pub const ALL: [(Self, &'static str); 4] = [
+        (Self::UltraCompact, "Ultra compact"),
+        (Self::Compact, "Compact"),
+        (Self::Default, "Par défaut"),
+        (Self::Large, "Large"),
+    ];
+
+    /// Facteur des espacements et des hauteurs.
+    pub fn spacing(self) -> f32 {
+        match self {
+            Self::UltraCompact => 0.72,
+            Self::Compact => 0.86,
+            Self::Default => 1.0,
+            Self::Large => 1.18,
+        }
+    }
+
+    /// Facteur des icônes.
+    pub fn icons(self) -> f32 {
+        match self {
+            Self::UltraCompact => 0.86,
+            Self::Compact => 0.93,
+            Self::Default => 1.0,
+            Self::Large => 1.1,
+        }
+    }
+
+    /// Facteur des textes.
+    pub fn text(self) -> f32 {
+        match self {
+            Self::UltraCompact => 0.9,
+            Self::Compact => 0.95,
+            Self::Default => 1.0,
+            Self::Large => 1.1,
+        }
+    }
+}
+
+// La densité est lue par toutes les fonctions de dessin, sans contexte à
+// portée : elle est gardée ici, et changée seulement entre deux images.
+static SPACING: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+static ICONS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+static TEXT: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+
+pub fn set_density(density: Density) {
+    SPACING.store(density.spacing().to_bits(), Ordering::Relaxed);
+    ICONS.store(density.icons().to_bits(), Ordering::Relaxed);
+    TEXT.store(density.text().to_bits(), Ordering::Relaxed);
+}
+
+fn factor(value: &AtomicU32) -> f32 {
+    f32::from_bits(value.load(Ordering::Relaxed))
+}
+
+/// Espacement ou hauteur, ajusté à la densité (arrondi au pixel pour garder
+/// des bords nets).
+pub fn sp(value: f32) -> Pixels {
+    px((value * factor(&SPACING)).round())
+}
+
+/// Taille d'icône, ajustée à la densité.
+pub fn ic(value: f32) -> Pixels {
+    px((value * factor(&ICONS)).round())
+}
+
+/// Taille de texte, ajustée à la densité.
+fn tx(value: f32) -> Pixels {
+    px(value * factor(&TEXT))
+}
+
+/// Taille de texte en pixels, ajustée à la densité (mesure de texte).
+pub fn text_px(value: f32) -> Pixels {
+    tx(value)
+}
+
 /// Rayons des formes Material 3.
 pub mod shape {
     use gpui::{Pixels, px};
@@ -212,34 +305,43 @@ pub mod shape {
 /// Échelle typographique Material 3 (taille / interligne / graisse).
 pub trait Typography: Styled + Sized {
     fn display_small(self) -> Self {
-        self.text_size(px(36.)).line_height(px(44.))
+        self.text_size(tx(36.)).line_height(tx(44.))
     }
     fn headline_small(self) -> Self {
-        self.text_size(px(24.)).line_height(px(32.))
+        self.text_size(tx(24.)).line_height(tx(32.))
     }
     fn title_large(self) -> Self {
-        self.text_size(px(22.)).line_height(px(28.))
+        self.text_size(tx(22.)).line_height(tx(28.))
     }
     fn title_medium(self) -> Self {
-        self.text_size(px(16.)).line_height(px(24.)).font_weight(FontWeight::MEDIUM)
+        self.text_size(tx(16.)).line_height(tx(24.)).font_weight(FontWeight::MEDIUM)
     }
     fn title_small(self) -> Self {
-        self.text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM)
+        self.text_size(tx(14.)).line_height(tx(20.)).font_weight(FontWeight::MEDIUM)
     }
     fn body_large(self) -> Self {
-        self.text_size(px(16.)).line_height(px(24.))
+        self.text_size(tx(16.)).line_height(tx(24.))
     }
     fn body_medium(self) -> Self {
-        self.text_size(px(14.)).line_height(px(20.))
+        self.text_size(tx(14.)).line_height(tx(20.))
     }
     fn body_small(self) -> Self {
-        self.text_size(px(12.)).line_height(px(16.))
+        self.text_size(tx(12.)).line_height(tx(16.))
     }
     fn label_large(self) -> Self {
-        self.text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM)
+        self.text_size(tx(14.)).line_height(tx(20.)).font_weight(FontWeight::MEDIUM)
     }
     fn label_medium(self) -> Self {
-        self.text_size(px(12.)).line_height(px(16.)).font_weight(FontWeight::MEDIUM)
+        self.text_size(tx(12.)).line_height(tx(16.)).font_weight(FontWeight::MEDIUM)
+    }
+    fn label_small(self) -> Self {
+        self.text_size(tx(11.)).line_height(tx(16.)).font_weight(FontWeight::MEDIUM)
+    }
+    /// Texte à chasse fixe (inspecteur, code).
+    fn code(self) -> Self {
+        self.font_family(if cfg!(windows) { "Consolas" } else { "monospace" })
+            .text_size(tx(12.5))
+            .line_height(tx(18.))
     }
 }
 
@@ -306,6 +408,17 @@ mod tests {
             contrast(high.on_surface_variant, high.surface)
                 > contrast(standard.on_surface_variant, standard.surface)
         );
+    }
+
+    #[test]
+    fn density_scales_sizes() {
+        set_density(Density::Large);
+        assert_eq!(sp(40.), px(47.));
+        set_density(Density::UltraCompact);
+        assert_eq!(sp(40.), px(29.));
+        assert!(ic(20.) > sp(20.), "les icônes rétrécissent moins que les espacements");
+        set_density(Density::Default);
+        assert_eq!(sp(40.), px(40.));
     }
 
     #[test]

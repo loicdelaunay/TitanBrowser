@@ -7727,7 +7727,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "titanfox-engine"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "adblock",
  "base64 0.22.1",
@@ -7738,6 +7738,19 @@ dependencies = [
  "rustls",
  "serde_json",
  "servo",
+ "titanfox-host",
+ "titanfox-ipc",
+ "ureq",
+ "url",
+ "winit",
+]
+
+[[package]]
+name = "titanfox-host"
+version = "0.3.0"
+dependencies = [
+ "adblock",
+ "log",
  "titanfox-ipc",
  "ureq",
  "url",
@@ -7747,7 +7760,7 @@ dependencies = [
 
 [[package]]
 name = "titanfox-ipc"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",

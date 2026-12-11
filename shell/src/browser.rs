@@ -1,8 +1,15 @@
 //! Une fenêtre de TitanFox : le navigateur, ou une application web
 //! installée. Onglets, navigation, liaison avec le moteur.
 
+mod bookmarks_bar;
 mod chrome;
+mod dialogs;
+mod inspector;
+mod inspector_js;
 mod install;
+mod menus;
+mod omnibox_ui;
+mod overlay;
 mod pages;
 mod session;
 mod settings_page;
@@ -13,21 +20,23 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use base64::Engine as _;
 use futures::StreamExt;
 use gpui::{
-    Action, App, Context, Entity, FocusHandle, Focusable, KeyBinding, Subscription, Task, Window,
-    WindowAppearance, actions, prelude::*,
+    Action, App, Bounds, Context, Entity, FocusHandle, Focusable, Image, ImageFormat, KeyBinding,
+    Pixels, Subscription, Task, Window, WindowAppearance, actions, prelude::*,
 };
 use titanfox_ipc::{EngineMsg, LoadState, Rect, ShellMsg, Shortcut, TabId};
 
-use crate::engine::{Engine, EngineEvent, engine_executable};
+use crate::engine::{Engine, EngineEvent, engine_executable, webview_executable};
 use crate::import;
 use crate::omnibox::{self, Destination, InternalPage};
 use crate::platform::{self, GpuPreference};
 use crate::profile::Profile;
-use crate::settings::{Settings, SettingsFile};
+use crate::settings::{EngineKind, Settings, SettingsFile};
 use crate::store::{Bookmark, CacheUsage, HistoryEntry, InstalledApp, SessionTab, Store};
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::{BASELINE_SEED, ColorSource, Theme, ThemeMode, ThemeSpec};
@@ -63,6 +72,9 @@ actions!(
         SelectTab8,
         SelectLastTab,
         Quit,
+        ToggleBookmarksBar,
+        ToggleInspector,
+        DismissOverlay,
     ]
 );
 
@@ -71,7 +83,7 @@ actions!(
 /// [`EngineMsg::Shortcut`].
 pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
     // « secondary » : Commande sur macOS, Ctrl ailleurs.
-    let bindings: [(&str, Box<dyn Action>); 33] = [
+    let bindings: [(&str, Box<dyn Action>); 37] = [
         ("secondary-t", Box::new(NewTab)),
         ("secondary-w", Box::new(CloseTab)),
         ("secondary-f4", Box::new(CloseTab)),
@@ -105,6 +117,10 @@ pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
         ("secondary-8", Box::new(SelectTab8)),
         ("secondary-9", Box::new(SelectLastTab)),
         ("secondary-shift-q", Box::new(Quit)),
+        ("secondary-shift-b", Box::new(ToggleBookmarksBar)),
+        ("f12", Box::new(ToggleInspector)),
+        ("secondary-shift-i", Box::new(ToggleInspector)),
+        ("escape", Box::new(DismissOverlay)),
     ];
     bindings
         .into_iter()
@@ -117,6 +133,29 @@ const ZOOM_LEVELS: [f32; 13] =
     [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 /// Nombre d'onglets fermés qu'on peut rouvrir.
 const MAX_CLOSED_TABS: usize = 25;
+
+/// Nouvelle place de l'onglet qui était à `index` quand l'onglet `from` est
+/// déplacé en `to`.
+fn moved_index(index: usize, from: usize, to: usize) -> usize {
+    if index == from {
+        to
+    } else if from < index && index <= to {
+        index - 1
+    } else if to <= index && index < from {
+        index + 1
+    } else {
+        index
+    }
+}
+
+/// Nom du GPU dans les variables d'environnement des moteurs.
+fn gpu_name(gpu: GpuPreference) -> &'static str {
+    match gpu {
+        GpuPreference::Auto => "auto",
+        GpuPreference::PowerSaving => "power_saving",
+        GpuPreference::HighPerformance => "high_performance",
+    }
+}
 
 fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
@@ -177,6 +216,10 @@ struct Tab {
     /// Dernière fois que l'onglet était affiché.
     last_active: Instant,
     crashed: Option<String>,
+    /// Icône du site.
+    favicon: Option<Arc<Image>>,
+    /// Domaines bloqués sur la page, avec leur nombre de requêtes.
+    blocked_hosts: Vec<(String, u32)>,
 }
 
 impl Tab {
@@ -195,6 +238,8 @@ impl Tab {
             hibernated: false,
             last_active: Instant::now(),
             crashed: None,
+            favicon: None,
+            blocked_hosts: Vec::new(),
         }
     }
 
@@ -278,6 +323,13 @@ pub struct Browser {
     engine_state: EngineState,
     /// GPU qui dessine les pages, d'après le moteur.
     engine_gpu: Option<String>,
+    /// Nom et version du moteur démarré (« Servo 0.9.0 », « WebView2 … »).
+    engine_name: Option<String>,
+    /// Servo n'a pas démarré sur le GPU demandé : il est relancé sur le GPU
+    /// par défaut (voir `on_engine_event`).
+    servo_gpu_fallback: bool,
+    /// Le moteur affiche lui-même menus, dialogues et outils de développement.
+    native_ui: bool,
     engine_task: Option<Task<()>>,
     /// Règles chargées par le bloqueur, une fois les listes prêtes.
     adblock_rules: Option<u32>,
@@ -321,6 +373,28 @@ pub struct Browser {
     update: UpdateStatus,
     update_task: Option<Task<()>>,
     install: Option<install::InstallDialog>,
+
+    /// Menu ou panneau flottant ouvert.
+    overlay: Option<overlay::Overlay>,
+    overlay_rect: Rc<Cell<Option<Rect>>>,
+    last_overlay_close: Option<(overlay::Tag, Instant)>,
+    /// Liste de suggestions sous la barre d'adresse.
+    suggest: omnibox_ui::SuggestState,
+    suggest_rect: Rc<Cell<Option<Rect>>>,
+    /// Zones de page découpées pour laisser voir les panneaux du shell.
+    sent_occlusion: Vec<Rect>,
+    /// Icônes de sites déjà chargées, par nom d'hôte.
+    favicons: HashMap<String, Option<Arc<Image>>>,
+    bar: bookmarks_bar::BarState,
+    page_dialog: Option<dialogs::PageDialog>,
+    inspector: Option<inspector::Inspector>,
+    inspector_drag: bool,
+    /// Zone de page et inspecteur, mesurée à chaque image.
+    content_area: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Messages de console, par onglet.
+    console: HashMap<TabId, Vec<inspector::ConsoleLine>>,
+    /// Requêtes de l'onglet inspecté.
+    network: Vec<inspector::NetRow>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -381,6 +455,9 @@ impl Browser {
             engine: None,
             engine_state: EngineState::Starting,
             engine_gpu: None,
+            engine_name: None,
+            servo_gpu_fallback: false,
+            native_ui: false,
             engine_task: None,
             adblock_rules: None,
             tabs: vec![Tab::page(1, InternalPage::NewTab)],
@@ -409,8 +486,23 @@ impl Browser {
             update: UpdateStatus::Idle,
             update_task: None,
             install: None,
+            overlay: None,
+            overlay_rect: Rc::default(),
+            last_overlay_close: None,
+            suggest: omnibox_ui::SuggestState::default(),
+            suggest_rect: Rc::default(),
+            sent_occlusion: Vec::new(),
+            favicons: HashMap::new(),
+            bar: bookmarks_bar::BarState::default(),
+            page_dialog: None,
+            inspector: None,
+            inspector_drag: false,
+            content_area: Rc::default(),
+            console: HashMap::new(),
+            network: Vec::new(),
             _subscriptions: subscriptions,
         };
+        this.refresh_bar(cx);
         this.apply_theme(window, cx);
         match &this.mode {
             Mode::App(app) => {
@@ -559,6 +651,7 @@ impl Browser {
     }
 
     fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        crate::theme::set_density(self.settings().density);
         let theme = Theme::new(self.theme_spec(window));
         cx.set_global(theme);
         self.send(ShellMsg::SetColorScheme { dark: theme.dark });
@@ -581,15 +674,37 @@ impl Browser {
                 EngineState::Failed("identifiant de la fenêtre indisponible sur ce système".into());
             return;
         };
-        let (gpu, log_name) = match &self.mode {
-            Mode::Main => (GpuPreference::Auto, "engine.log".to_owned()),
-            Mode::App(app) => (app.gpu, format!("engine-app-{}.log", app.id)),
+        let (gpu, suffix) = match &self.mode {
+            Mode::Main => (GpuPreference::Auto, String::new()),
+            Mode::App(app) => (app.gpu, format!("-app-{}", app.id)),
         };
-        let spawned = engine_executable().and_then(|executable| {
-            // Une application web peut demander son propre GPU.
-            let executable = platform::engine_for_gpu(&executable, &self.profile.data_dir, gpu);
-            Engine::spawn(window_id, &executable, &self.profile, self.settings().cache_size_mb, &log_name)
-        });
+        let cache_size = self.settings().cache_size_mb;
+        let kind = self.settings().engine;
+        self.engine_name = None;
+        self.native_ui = false;
+        let spawned = match kind {
+            EngineKind::Servo => engine_executable().and_then(|executable| {
+                // Débogage distant : seulement pour la fenêtre principale (un port par moteur).
+                let devtools = (self.mode == Mode::Main && self.settings().remote_devtools)
+                    .then_some(self.settings().remote_devtools_port);
+                // Une application web peut demander son propre GPU (sauf après
+                // un échec de démarrage sur ce GPU).
+                let gpu = if self.servo_gpu_fallback { GpuPreference::Auto } else { gpu };
+                let executable = platform::engine_for_gpu(&executable, &self.profile.data_dir, gpu);
+                let log_name = format!("engine{suffix}.log");
+                Engine::spawn(window_id, &executable, &self.profile, cache_size, &log_name, devtools, Vec::new())
+            }),
+            EngineKind::System => webview_executable().and_then(|executable| {
+                // WebView2 choisit son GPU d'après une option de Chromium.
+                let gpu = if gpu == GpuPreference::Auto { self.settings().gpu } else { gpu };
+                let mut env = vec![(titanfox_ipc::ENV_GPU, gpu_name(gpu).to_owned())];
+                if self.settings().webview_extensions {
+                    env.push((titanfox_ipc::ENV_EXTENSIONS, "1".to_owned()));
+                }
+                let log_name = format!("webview{suffix}.log");
+                Engine::spawn(window_id, &executable, &self.profile, cache_size, &log_name, None, env)
+            }),
+        };
         match spawned {
             Ok((engine, mut events)) => {
                 self.engine = Some(engine);
@@ -652,10 +767,72 @@ impl Browser {
         }
     }
 
+    /// Servo s'est arrêté avant d'être prêt alors qu'un GPU particulier
+    /// était demandé : une seule relance sur le GPU par défaut est tentée.
+    fn should_retry_servo_on_default_gpu(&self) -> bool {
+        // Le choix enregistré dans Windows compte, pas seulement le réglage
+        // de ce profil : il vaut pour l'exécutable du moteur.
+        let requested = match &self.mode {
+            Mode::Main => engine_executable().map_or(GpuPreference::Auto, |exe| platform::gpu_preference_of(&exe)),
+            Mode::App(app) => app.gpu,
+        };
+        self.engine_state == EngineState::Starting
+            && self.settings().engine == EngineKind::Servo
+            && requested != GpuPreference::Auto
+            && !self.servo_gpu_fallback
+    }
+
+    /// Change de moteur de rendu : le moteur est relancé et les onglets
+    /// ouverts se rechargent dedans.
+    fn switch_engine(&mut self, kind: EngineKind, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings().engine == kind && self.engine.is_some() {
+            return;
+        }
+        self.update_settings(cx, |settings| settings.engine = kind);
+        self.restart_engine(window, cx);
+        self.notice = Some(
+            "Moteur changé : les pages ouvertes se rechargent. Cookies et connexions sont propres à chaque moteur."
+                .into(),
+        );
+    }
+
+    /// Relance le moteur (changement de moteur ou d'option de lancement).
+    fn restart_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_overlay(cx);
+        self.close_inspector(cx);
+        self.fail_pending("le moteur a été relancé", cx);
+        self.network.clear();
+        for tab in &mut self.tabs {
+            tab.loading = false;
+            tab.blocked = 0;
+            tab.blocked_hosts.clear();
+            tab.can_go_back = false;
+            tab.can_go_forward = false;
+        }
+        self.spawn_engine(window, cx);
+    }
+
+    /// Réglages du moteur qui ne dépendent pas d'un onglet.
+    fn send_engine_options(&mut self) {
+        let settings = self.settings();
+        let msgs = [
+            ShellMsg::SetAdblockExceptions { hosts: settings.adblock_exceptions.clone() },
+            ShellMsg::SetSmoothScrolling { enabled: settings.smooth_scrolling },
+            ShellMsg::SetCompatFixes { svg_colors: settings.svg_color_fix },
+        ];
+        for msg in msgs {
+            self.send(msg);
+        }
+        if let Some(tab) = self.inspector.as_ref().map(|i| i.tab) {
+            self.send(ShellMsg::SetNetworkCapture { id: Some(tab) });
+        }
+    }
+
     /// La zone de page du moteur est-elle ce qu'il faut montrer ?
     fn shows_web_content(&self) -> bool {
         self.visible
             && self.install.is_none()
+            && self.page_dialog.is_none()
             && self.engine_ready()
             && self.tabs.get(self.active).is_some_and(|tab| tab.is_web() && tab.crashed.is_none())
     }
@@ -672,11 +849,34 @@ impl Browser {
     fn on_engine_event(&mut self, event: EngineEvent, window: &mut Window, cx: &mut Context<Self>) {
         let msg = match event {
             EngineEvent::Msg(msg) => msg,
+            EngineEvent::Exited(reason) if self.should_retry_servo_on_default_gpu() => {
+                // Servo partage ses images entre OpenGL et Direct3D : si
+                // Windows place les deux sur des cartes différentes (écran
+                // branché sur une carte, GPU demandé sur l'autre), il
+                // s'arrête au démarrage. On le relance sur le GPU par défaut.
+                log::warn!("Servo n'a pas démarré sur le GPU demandé ({reason}) : relance sur le GPU par défaut");
+                self.servo_gpu_fallback = true;
+                if self.mode == Mode::Main
+                    && let Ok(engine) = engine_executable()
+                {
+                    let _ = platform::apply_gpu_preference(GpuPreference::Auto, &[engine]);
+                }
+                self.notice = Some(
+                    "Servo n'a pas pu démarrer sur le GPU choisi (l'écran est sans doute branché sur l'autre carte \
+                     graphique) : il utilise le GPU par défaut. Le WebView du système, lui, suit votre choix."
+                        .into(),
+                );
+                self.spawn_engine(window, cx);
+                return;
+            },
             EngineEvent::Exited(reason) => {
                 log::error!("moteur arrêté : {reason}");
                 self.engine = None;
                 self.engine_task = None;
-                self.engine_state = EngineState::Failed(reason);
+                // Un échec annoncé par le moteur est plus parlant que la fermeture qui suit.
+                if !matches!(self.engine_state, EngineState::Failed(_)) {
+                    self.engine_state = EngineState::Failed(reason);
+                }
                 self.sent_bounds = None;
                 for tab in &mut self.tabs {
                     tab.in_engine = false;
@@ -689,11 +889,24 @@ impl Browser {
         };
         match msg {
             EngineMsg::Hello { .. } => {},
-            EngineMsg::Ready { gpu } => {
+            EngineMsg::Failed { reason } => {
+                log::error!("le moteur n'a pas démarré : {reason}");
+                self.engine_state = EngineState::Failed(reason);
+            },
+            EngineMsg::Ready { gpu, engine, native_ui } => {
                 self.engine_state = EngineState::Ready;
-                self.engine_gpu = Some(gpu);
+                self.engine_gpu = (!gpu.is_empty()).then_some(gpu);
+                self.engine_name = (!engine.is_empty()).then_some(engine);
+                self.native_ui = native_ui;
+                if native_ui {
+                    // Les outils intégrés au moteur remplacent l'inspecteur.
+                    self.close_inspector(cx);
+                }
                 self.send(ShellMsg::SetColorScheme { dark: Theme::get(cx).dark });
+                self.send_engine_options();
                 self.send_adblock_settings();
+                self.sent_occlusion.clear();
+                self.sync_occlusion();
                 for index in 0..self.tabs.len() {
                     self.ensure_in_engine(index);
                 }
@@ -727,6 +940,9 @@ impl Browser {
             EngineMsg::LoadStateChanged { id, state } => {
                 if let Some(index) = self.index_of(id) {
                     self.tabs[index].loading = state != LoadState::Complete;
+                    if state == LoadState::Started {
+                        self.tabs[index].blocked_hosts.clear();
+                    }
                 }
             },
             EngineMsg::HistoryChanged { id, can_go_back, can_go_forward } => {
@@ -754,9 +970,17 @@ impl Browser {
                 }
             },
             EngineMsg::Shortcut { shortcut } => self.on_shortcut(shortcut, window, cx),
-            EngineMsg::BlockedCount { id, count } => {
+            EngineMsg::BlockedCount { id, count, host } => {
                 if let Some(index) = self.index_of(id) {
-                    self.tabs[index].blocked = count;
+                    let tab = &mut self.tabs[index];
+                    tab.blocked = count;
+                    match host {
+                        None => tab.blocked_hosts.clear(),
+                        Some(host) => match tab.blocked_hosts.iter_mut().find(|(h, _)| *h == host) {
+                            Some((_, n)) => *n += 1,
+                            None => tab.blocked_hosts.push((host, 1)),
+                        },
+                    }
                 }
             },
             EngineMsg::AdblockStatus { enabled, rules } => {
@@ -765,6 +989,58 @@ impl Browser {
             EngineMsg::ContentFocused => {
                 // La page a pris le clavier : la barre d'adresse le perd.
                 window.focus(&self.focus_handle, cx);
+                self.close_suggestions(cx);
+            },
+            EngineMsg::ContentPointerDown => {
+                self.close_overlay(cx);
+                self.close_suggestions(cx);
+            },
+            EngineMsg::Favicon { id, png } => self.on_favicon(id, png),
+            EngineMsg::PageMenu { id, x, y, items, link_url, image_url, .. } => {
+                if self.index_of(id) != Some(self.active) {
+                    self.send(ShellMsg::PageMenuResult { action: None });
+                    return;
+                }
+                let position = self.content_point(x, y, window);
+                let menu = overlay::PageMenu { tab: id, items, link_url, image_url, x, y };
+                self.open_overlay(overlay::OverlayKind::Page(menu), position, gpui::Anchor::TopLeft, cx);
+            },
+            EngineMsg::SelectPopup { id, rect, options, selected, multiple } => {
+                if self.index_of(id) != Some(self.active) {
+                    self.send(ShellMsg::SelectResult { selected: None });
+                    return;
+                }
+                let scale = window.scale_factor();
+                let position = self.content_point(rect.x, rect.y + rect.height as i32, window);
+                let width = gpui::px(rect.width as f32 / scale).max(gpui::px(160.));
+                let popup = overlay::SelectPopup { options, selected, multiple, width };
+                self.open_overlay(overlay::OverlayKind::Select(popup), position, gpui::Anchor::TopLeft, cx);
+            },
+            EngineMsg::Dialog { id, kind, message, default } => {
+                self.show_page_dialog(id, kind, message, default, window, cx);
+            },
+            EngineMsg::FilePicker { multiple, directory, .. } => self.pick_files(multiple, directory, cx),
+            EngineMsg::HideControl { .. } => {
+                // La page a retiré sa commande : on ferme sans répondre.
+                if matches!(
+                    self.overlay.as_ref().map(|o| &o.kind),
+                    Some(overlay::OverlayKind::Page(_) | overlay::OverlayKind::Select(_))
+                ) {
+                    self.overlay = None;
+                    self.overlay_rect.set(None);
+                    self.sync_occlusion();
+                }
+                if self.page_dialog.take().is_some() {
+                    self.sync_content();
+                }
+            },
+            EngineMsg::Console { id, level, message } => {
+                self.on_console_message(id, &level, message, cx);
+                return;
+            },
+            EngineMsg::Request { id, url, method, kind, main_frame, blocked } => {
+                self.on_network_request(id, inspector::NetRow { method, kind, url, blocked }, main_frame, cx);
+                return;
             },
             EngineMsg::CloseRequested => {
                 if self.should_close(window, cx) {
@@ -861,9 +1137,39 @@ impl Browser {
         if self.is_bookmarked(&url) {
             self.with_store(|store| store.remove_bookmark(&url));
         } else {
-            self.with_store(|store| store.add_bookmark(&url, &title, now()));
+            // Rangé dans le dossier de la barre : il y apparaît aussitôt.
+            let folder = self.bar_folder();
+            self.with_store(|store| store.add_bookmark(&url, &title, &folder, now()));
         }
-        cx.notify();
+        self.refresh_bar(cx);
+    }
+
+    // --- Icônes des sites --------------------------------------------------
+
+    fn on_favicon(&mut self, id: TabId, png: Option<String>) {
+        let Some(index) = self.index_of(id) else { return };
+        let bytes = png.and_then(|png| base64::engine::general_purpose::STANDARD.decode(png).ok());
+        let image = bytes.as_ref().map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes.clone())));
+        self.tabs[index].favicon = image.clone();
+        if let (Some(host), Some(bytes)) = (host_of(&self.tabs[index].url), bytes) {
+            self.with_store(|store| store.set_favicon(&host, &bytes, now()));
+            self.favicons.insert(host, image);
+        }
+    }
+
+    /// Icône connue pour une adresse (base, puis cache en mémoire).
+    fn favicon_for(&mut self, url: &str) -> Option<Arc<Image>> {
+        let host = host_of(url)?;
+        if let Some(cached) = self.favicons.get(&host) {
+            return cached.clone();
+        }
+        let image = self
+            .store
+            .as_ref()
+            .and_then(|store| store.favicon(&host).ok().flatten())
+            .map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
+        self.favicons.insert(host, image.clone());
+        image
     }
 
     // --- Onglets ---------------------------------------------------------
@@ -890,6 +1196,72 @@ impl Browser {
         self.activate(self.tabs.len() - 1, window, cx);
     }
 
+    /// Ouvre une adresse dans un onglet placé après l'onglet actif, sans l'afficher.
+    fn open_url_in_background_tab(&mut self, url: String, cx: &mut Context<Self>) {
+        let Some(Destination::Url(url)) = omnibox::resolve(&url, self.settings().search_engine) else { return };
+        let id = self.allocate_tab_id();
+        let at = (self.active + 1).min(self.tabs.len());
+        let mut tab = Tab::web(id, url);
+        tab.loading = false;
+        self.tabs.insert(at, tab);
+        self.ensure_in_engine(at);
+        cx.notify();
+    }
+
+    /// Déplace l'onglet `from` à la place `to` ; l'onglet affiché ne change pas.
+    fn move_tab(&mut self, from: usize, to: usize, _window: &mut Window, cx: &mut Context<Self>) {
+        if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
+            return;
+        }
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = moved_index(self.active, from, to);
+        cx.notify();
+    }
+
+    fn duplicate_tab(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of(id) else { return };
+        let (content, url, zoom) = {
+            let source = &self.tabs[index];
+            (source.content.clone(), source.url.clone(), source.zoom)
+        };
+        let new_id = self.allocate_tab_id();
+        let mut copy = match content {
+            TabContent::Web => Tab::web(new_id, url),
+            TabContent::Page(page) => Tab::page(new_id, page),
+        };
+        copy.zoom = zoom;
+        self.tabs.insert(index + 1, copy);
+        if index < self.active {
+            self.active += 1;
+        }
+        self.activate(index + 1, window, cx);
+    }
+
+    fn reload_tab(&mut self, id: TabId, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of(id) else { return };
+        if index == self.active {
+            self.reload(cx);
+        } else if self.tabs[index].in_engine {
+            self.send(ShellMsg::Reload { id });
+        }
+    }
+
+    fn close_other_tabs(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        let others: Vec<TabId> = self.tabs.iter().map(|t| t.id).filter(|t| *t != id).collect();
+        for other in others {
+            self.close_tab_id(other, window, cx);
+        }
+    }
+
+    fn close_tabs_right(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of(id) else { return };
+        let right: Vec<TabId> = self.tabs[index + 1..].iter().map(|t| t.id).collect();
+        for other in right {
+            self.close_tab_id(other, window, cx);
+        }
+    }
+
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index >= self.tabs.len() {
             return;
@@ -901,6 +1273,9 @@ impl Browser {
         self.tabs[index].last_active = Instant::now();
         self.confirm_clear_history = false;
         self.notice = None;
+        self.close_overlay(cx);
+        self.close_suggestions(cx);
+        self.retarget_inspector(window, cx);
         self.ensure_in_engine(index);
         let tab = &self.tabs[index];
         if tab.is_web() {
@@ -1129,17 +1504,27 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         match event {
-            TextInputEvent::Submit(text) => self.navigate_input(&text.clone(), window, cx),
+            TextInputEvent::Submit(text) => self.submit_address(text.clone(), window, cx),
             TextInputEvent::Cancel => {
+                if self.suggest.open {
+                    // Premier Échap : la liste se ferme et la saisie revient.
+                    let typed = self.suggest.typed.clone();
+                    self.close_suggestions(cx);
+                    self.address.update(cx, |input, cx| input.set_text(typed, cx));
+                    return;
+                }
                 let url = omnibox::display_url(&self.tabs[self.active].url).to_owned();
                 self.address.update(cx, |input, cx| input.set_text(url, cx));
                 self.focus_content(window, cx);
             },
             TextInputEvent::Blurred => {
+                self.close_suggestions(cx);
                 let url = omnibox::display_url(&self.tabs[self.active].url).to_owned();
                 self.address.update(cx, |input, cx| input.set_text(url, cx));
             },
-            TextInputEvent::Changed(_) => {},
+            TextInputEvent::Changed(text) => self.on_address_typed(text.clone(), window, cx),
+            TextInputEvent::Up => self.move_suggestion(false, cx),
+            TextInputEvent::Down => self.move_suggestion(true, cx),
         }
     }
 
@@ -1227,6 +1612,25 @@ impl Render for Browser {
                 this.select_tab(usize::MAX, window, cx)
             }))
             .on_action(cx.listener(|this, _: &Quit, _, cx| this.quit(cx)))
+            .on_action(cx.listener(|this, _: &ToggleBookmarksBar, _, cx| this.toggle_bookmarks_bar(cx)))
+            .on_action(cx.listener(|this, _: &ToggleInspector, window, cx| this.toggle_inspector(window, cx)))
+            .on_action(cx.listener(|this, _: &DismissOverlay, _, cx| {
+                this.close_overlay(cx);
+                if let Some(inspector) = this.inspector.as_mut() {
+                    inspector.picking = false;
+                }
+            }))
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| this.drag_inspector(event, cx)))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.inspector_drag {
+                        this.inspector_drag = false;
+                        this.settings.save();
+                        cx.notify();
+                    }
+                }),
+            )
     }
 }
 
@@ -1269,6 +1673,19 @@ mod tests {
         assert_eq!((tab.title.as_str(), tab.zoom), ("A", 1.5));
         let page = Tab::restored(8, &SessionTab { url: "titanfox://history".into(), ..saved });
         assert_eq!(page.content, TabContent::Page(InternalPage::History));
+    }
+
+    #[test]
+    fn moving_a_tab_keeps_the_others_in_order() {
+        // Simulation sur une liste : chaque index suit son onglet.
+        for (from, to) in [(0, 3), (3, 0), (1, 2), (2, 1), (4, 4)] {
+            let mut tabs: Vec<usize> = (0..5).collect();
+            let moved = tabs.remove(from);
+            tabs.insert(to, moved);
+            for original in 0..5 {
+                assert_eq!(tabs[moved_index(original, from, to)], original, "{from}->{to}, onglet {original}");
+            }
+        }
     }
 
     #[test]

@@ -42,6 +42,8 @@ actions!(
         Copy,
         Submit,
         Cancel,
+        MoveUp,
+        MoveDown,
     ]
 );
 
@@ -52,7 +54,7 @@ pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
     // Déplacement par mot : Option sur macOS, Ctrl ailleurs. « secondary » :
     // Commande sur macOS, Ctrl ailleurs.
     let word = if cfg!(target_os = "macos") { "alt" } else { "ctrl" };
-    let bindings: [(String, Box<dyn Action>); 22] = [
+    let bindings: [(String, Box<dyn Action>); 24] = [
         ("backspace".into(), Box::new(Backspace)),
         ("delete".into(), Box::new(Delete)),
         (format!("{word}-backspace"), Box::new(DeleteWordLeft)),
@@ -75,6 +77,8 @@ pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
         ("secondary-x".into(), Box::new(Cut)),
         ("enter".into(), Box::new(Submit)),
         ("escape".into(), Box::new(Cancel)),
+        ("up".into(), Box::new(MoveUp)),
+        ("down".into(), Box::new(MoveDown)),
     ];
     bindings
         .into_iter()
@@ -93,6 +97,9 @@ pub enum TextInputEvent {
     /// Échap.
     Cancel,
     Blurred,
+    /// Flèches haut et bas (navigation dans une liste de suggestions).
+    Up,
+    Down,
 }
 
 pub struct TextInput {
@@ -172,6 +179,23 @@ impl TextInput {
         self.marked_range = None;
         self.scroll_x = px(0.);
         cx.notify();
+    }
+
+    /// Affiche `typed` suivi de `completion`, cette suite étant sélectionnée :
+    /// la frappe suivante la remplace, Entrée la valide.
+    pub fn set_text_with_completion(&mut self, typed: &str, completion: &str, cx: &mut Context<Self>) {
+        let typed = single_line(typed);
+        let content = format!("{typed}{completion}");
+        self.selected_range = typed.len()..content.len();
+        self.selection_reversed = false;
+        self.marked_range = None;
+        self.content = content.into();
+        cx.notify();
+    }
+
+    /// Le curseur est en fin de texte (aucune complétion n'est possible ailleurs).
+    pub fn cursor_at_end(&self) -> bool {
+        self.selected_range.end == self.content.len()
     }
 
     /// Donne le focus au champ et sélectionne tout son texte.
@@ -285,6 +309,14 @@ impl TextInput {
 
     fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
         cx.emit(TextInputEvent::Cancel);
+    }
+
+    fn move_up(&mut self, _: &MoveUp, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(TextInputEvent::Up);
+    }
+
+    fn move_down(&mut self, _: &MoveDown, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(TextInputEvent::Down);
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
@@ -821,6 +853,8 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::submit))
             .on_action(cx.listener(Self::cancel))
+            .on_action(cx.listener(Self::move_up))
+            .on_action(cx.listener(Self::move_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
