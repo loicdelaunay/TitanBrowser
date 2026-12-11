@@ -12,17 +12,28 @@ macOS et Android, qui ne sont pas encore compilés ni testés.
 ## Ce qui fonctionne
 
 - Deux moteurs de rendu au choix, bascule immédiate (Réglages › Moteur de rendu).
-- Onglets (en haut ou dans un rail latéral repliable) réorganisables par glisser-déposer,
-  navigation, barre d'adresse avec autocomplétion (historique, favoris, onglets,
-  suggestions du moteur de recherche).
-- Barre de favoris configurable, icônes des sites, menus contextuels.
+- Onglets (en haut ou dans un rail latéral repliable) réorganisables par glisser-déposer
+  avec trait d'insertion, indicateur de son (clic pour couper/rétablir), option
+  « Ne jamais mettre en veille », barre d'adresse avec autocomplétion (historique,
+  favoris, onglets, suggestions du moteur de recherche).
+- Barre de favoris configurable avec glisser-déposer, icônes des sites, menus contextuels.
+- Recherche dans la page (`Ctrl+F`), plein écran (`F11` et vidéo), zoom par site
+  (`Ctrl+molette`, zoom par défaut), impression (`Ctrl+P`) et lecteur PDF.
+- Navigation privée (`Ctrl+Maj+N`) : fenêtre séparée, cookies et historique isolés.
+- Gestionnaire de téléchargements (`titanfox://downloads`, `Ctrl+J`) : HTTP segmenté
+  avec reprise, liens `magnet:` et fichiers `.torrent`.
+- Extensions Chrome/Edge pour le WebView du système (`titanfox://extensions`) :
+  installation depuis le Chrome Web Store, `.crx`/`.zip` ou dossier décompressé.
 - Inspecteur de page (éléments, console, réseau, stockage, sources, performances) ;
   avec le WebView du système, les outils de développement d'Edge.
 - Densité de l'interface (ultra compact à large), défilement fluide.
 - Thèmes Material 3 : clair, sombre ou système ; couleur dynamique (accentuation
   du système) ou choisie ; cinq styles de palette ; trois niveaux de contraste.
-- Bloqueur de publicités (adblock-rust, listes EasyList et EasyPrivacy) pour les deux
-  moteurs, avec panneau de détail et désactivation par site.
+- Bloqueur de publicités (adblock-rust) pour les deux moteurs : catalogue de 12 listes
+  (EasyList, EasyPrivacy et Liste FR par défaut), listes personnelles par URL, panneau
+  de détail et désactivation par site.
+- Autorisations des sites (caméra, micro, position, notifications…) avec mémorisation
+  et panneau du cadenas.
 - Marque-pages (classés par dossier) et historique, avec recherche.
 - Import des marque-pages de Chrome, Edge, Brave, Vivaldi, Opera et Firefox.
 - Session restaurée au démarrage ; onglets inactifs mis en veille pour libérer la mémoire.
@@ -46,7 +57,8 @@ Trois exécutables, installés côte à côte :
 | `engine/` | `titanfox-engine` | Moteur Servo |
 | `webview/` | `titanfox-webview` | Moteur WebView du système (WebView2 via wry) |
 | `shared/ipc/` | — | Messages échangés entre le shell et les moteurs |
-| `shared/host/` | — | Code commun aux moteurs : fenêtre de rendu, bloqueur, raccourcis |
+| `shared/host/` | — | Code commun aux moteurs : fenêtre de rendu, bloqueur, raccourcis, classement de liens |
+| `shared/downloads/` | — | Gestionnaire de téléchargements : HTTP segmenté avec reprise et torrents |
 
 Les deux moteurs parlent le même protocole : le shell lance celui que
 l'utilisateur a choisi, et le remplace à chaud quand il change de moteur.

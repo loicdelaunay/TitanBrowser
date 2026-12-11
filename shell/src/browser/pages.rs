@@ -92,6 +92,8 @@ impl Browser {
             InternalPage::Bookmarks => self.render_bookmarks(cx),
             InternalPage::Settings => self.render_settings(window, cx),
             InternalPage::Updates => self.render_updates(cx),
+            InternalPage::Downloads => self.render_downloads_page(cx),
+            InternalPage::Extensions => self.render_extensions_page(cx),
         }
     }
 
@@ -253,7 +255,8 @@ impl Browser {
         };
 
         // Proposition de lancement en arrière-plan, une seule fois.
-        let prompt = (cfg!(windows) && !self.settings().background_prompt_done).then(|| {
+        let private = self.is_private();
+        let prompt = (cfg!(windows) && !private && !self.settings().background_prompt_done).then(|| {
             div()
                 .mt(px(16.))
                 .w_full()
@@ -333,7 +336,35 @@ impl Browser {
                     .flex_wrap()
                     .justify_center()
                     .gap(px(8.))
-                    .children(tiles),
+                    // En navigation privée : une explication plutôt que les sites visités.
+                    .when(!private, |row| row.children(tiles))
+                    .when(private, |row| {
+                        row.child(
+                            div()
+                                .w_full()
+                                .p(px(16.))
+                                .flex()
+                                .gap(px(14.))
+                                .rounded(shape::MEDIUM)
+                                .bg(theme.surface_container_high)
+                                .child(icon(Icon::Incognito, px(32.), theme.tertiary).flex_none())
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.))
+                                        .child(div().title_small().text_color(theme.on_surface).child("Navigation privée"))
+                                        .child(div().body_small().text_color(theme.on_surface_variant).child(
+                                            "Les pages visitées, les cookies, les données des sites et les autorisations \
+                                             accordées sont oubliés à la fermeture de cette fenêtre. Les favoris ajoutés \
+                                             et les fichiers téléchargés sont conservés. Votre fournisseur d'accès et les \
+                                             sites visités peuvent toujours voir votre activité.",
+                                        )),
+                                ),
+                        )
+                    }),
             )
             .child(div().flex_1())
             .child(

@@ -1,6 +1,6 @@
 [package]
 name = "titanfox"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "MPL-2.0"
 description = "TitanFox : navigateur web léger, interface Material Design 3 (GPUI) et moteur Servo."
@@ -10,6 +10,8 @@ description = "TitanFox : navigateur web léger, interface Material Design 3 (GP
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
 titanfox-ipc = { path = "../shared/ipc" }
+# Gestionnaire de téléchargements (HTTP segmenté, torrents).
+titanfox-downloads = { path = "../shared/downloads" }
 anyhow = "1"
 base64 = "0.22"
 futures = "0.3"

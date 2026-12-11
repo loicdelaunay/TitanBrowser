@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use titanfox_ipc::{
     ENV_CACHE_SIZE_MB, ENV_DATABASE, ENV_DEVTOOLS_PORT, ENV_EXTENSIONS, ENV_GPU, ENV_PARENT_WINDOW,
-    ENV_PORT, ENV_PROFILE_DIR, ENV_TOKEN,
+    ENV_PORT, ENV_PRIVATE, ENV_PROFILE_DIR, ENV_TOKEN,
 };
 
 #[derive(Clone, Debug)]
@@ -25,6 +25,8 @@ pub struct Config {
     pub gpu: String,
     /// Charger les extensions du profil (WebView du système).
     pub extensions: bool,
+    /// Navigation privée : rien n'est écrit sur le disque.
+    pub private: bool,
 }
 
 impl Config {
@@ -45,6 +47,7 @@ impl Config {
             devtools_port: std::env::var(ENV_DEVTOOLS_PORT).ok().and_then(|v| v.parse().ok()),
             gpu: std::env::var(ENV_GPU).unwrap_or_else(|_| "auto".into()),
             extensions: std::env::var(ENV_EXTENSIONS).is_ok_and(|v| v == "1"),
+            private: std::env::var(ENV_PRIVATE).is_ok_and(|v| v == "1"),
         })
     }
 }

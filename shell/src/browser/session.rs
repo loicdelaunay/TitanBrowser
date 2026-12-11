@@ -30,6 +30,7 @@ impl Browser {
                 active: index == self.active,
                 hibernated: tab.hibernated,
                 zoom: tab.zoom,
+                keep_awake: tab.keep_awake,
             })
             .collect()
     }
@@ -81,7 +82,12 @@ impl Browser {
         let idle: Vec<usize> = (0..self.tabs.len())
             .filter(|&index| {
                 let tab = &self.tabs[index];
-                index != self.active && tab.in_engine && now.duration_since(tab.last_active) >= limit
+                // Un onglet qui joue du son ou à garder éveillé n'est pas endormi.
+                index != self.active
+                    && tab.in_engine
+                    && !tab.keep_awake
+                    && !(tab.audible && !tab.muted)
+                    && now.duration_since(tab.last_active) >= limit
             })
             .collect();
         for &index in &idle {
@@ -98,6 +104,11 @@ impl Browser {
         if tab.content != TabContent::Web || !tab.in_engine || (active && !force) {
             return false;
         }
+        // Même fenêtre masquée (mode arrière-plan), il reste chargé : musique,
+        // messagerie…
+        if tab.keep_awake {
+            return false;
+        }
         let id = tab.id;
         tab.in_engine = false;
         tab.hibernated = true;
@@ -105,6 +116,7 @@ impl Browser {
         tab.can_go_back = false;
         tab.can_go_forward = false;
         tab.blocked = 0;
+        tab.audible = false;
         self.send(ShellMsg::CloseTab { id });
         true
     }

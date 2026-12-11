@@ -1,0 +1,18 @@
+[package]
+name = "titanfox-downloads"
+version = "0.4.0"
+edition = "2024"
+license = "MPL-2.0"
+description = "Gestionnaire de téléchargements de TitanFox : HTTP segmenté avec reprise et torrents (librqbit)."
+
+[dependencies]
+# HTTP : client bloquant, un thread par segment. Pas de tokio côté HTTP.
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
+url = "2.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log = "0.4"
+# Torrents : librqbit sans OpenSSL (« rust-tls » = reqwest/rustls + sha1-ring),
+# sans l'API HTTP ni la webui (features « http-api » / « webui » non activées).
+librqbit = { version = "9.1", default-features = false, features = ["rust-tls"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }

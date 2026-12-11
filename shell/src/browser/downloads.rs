@@ -1,0 +1,496 @@
+//! Téléchargements : demande du moteur, bouton de la barre d'outils, panneau
+//! rapide et page `titanfox://downloads` (gestionnaire façon Free Download
+//! Manager : segments, pause et reprise, torrents).
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use gpui::{
+    Anchor, Bounds, ClickEvent, Context, Div, PathPromptOptions, Pixels, Stateful, Window, canvas, div, point,
+    prelude::*, px, relative,
+};
+use titanfox_downloads::{DownloadInfo, HttpRequest, Kind, Manager, State, TorrentSource};
+
+use super::Browser;
+use super::overlay::OverlayKind;
+use super::settings_page::human_size;
+use crate::assets::Icon;
+use crate::omnibox::InternalPage;
+use crate::platform;
+use crate::theme::{Theme, Typography, ic, shape, sp};
+use crate::ui::{filled_button, icon, icon_button, text_button};
+
+/// Rafraîchissement de l'affichage pendant un téléchargement.
+pub(super) const REFRESH: Duration = Duration::from_millis(500);
+
+/// Le gestionnaire commun à toutes les fenêtres.
+fn manager(cx: &gpui::App) -> Manager {
+    cx.global::<crate::Downloads>().0.clone()
+}
+
+/// Durée lisible : « 1 h 05 min », « 3 min 20 s », « 12 s ».
+fn human_duration(seconds: u64) -> String {
+    match seconds {
+        s if s >= 3600 => format!("{} h {:02} min", s / 3600, (s % 3600) / 60),
+        s if s >= 60 => format!("{} min {:02} s", s / 60, s % 60),
+        s => format!("{s} s"),
+    }
+}
+
+/// Ligne d'état : taille, vitesse, temps restant ou fin.
+fn status_line(info: &DownloadInfo) -> String {
+    let size = match info.total {
+        Some(total) => format!("{} sur {}", human_size(info.received), human_size(total)),
+        None => human_size(info.received),
+    };
+    match &info.state {
+        State::Queued => format!("En attente · {size}"),
+        State::Paused => format!("En pause · {size}"),
+        State::Failed(reason) => format!("Échec : {reason}"),
+        State::Completed => match info.total {
+            Some(total) => format!("Terminé · {}", human_size(total)),
+            None => format!("Terminé · {}", human_size(info.received)),
+        },
+        State::Seeding => {
+            let up = info.uploaded.map(|up| format!(" · {} envoyés", human_size(up))).unwrap_or_default();
+            format!("Terminé, en partage{up}")
+        },
+        State::Running => {
+            let mut parts = vec![size];
+            if info.speed > 0 {
+                parts.push(format!("{}/s", human_size(info.speed)));
+                if let Some(total) = info.total {
+                    let left = total.saturating_sub(info.received) / info.speed.max(1);
+                    parts.push(format!("{} restantes", human_duration(left)));
+                }
+            }
+            if let Some(peers) = info.peers {
+                parts.push(format!("{peers} pair{}", if peers > 1 { "s" } else { "" }));
+            }
+            parts.join(" · ")
+        },
+    }
+}
+
+fn progress(info: &DownloadInfo) -> Option<f32> {
+    let total = info.total.filter(|total| *total > 0)?;
+    Some((info.received as f32 / total as f32).clamp(0., 1.))
+}
+
+fn is_active(info: &DownloadInfo) -> bool {
+    matches!(info.state, State::Running | State::Queued)
+}
+
+impl Browser {
+    /// Le moteur a intercepté un téléchargement : il passe au gestionnaire.
+    pub(super) fn start_download(
+        &mut self,
+        url: String,
+        referrer: Option<String>,
+        cookies: Option<String>,
+        user_agent: Option<String>,
+        filename: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let manager = manager(cx);
+        let lower = url.to_ascii_lowercase();
+        let is_torrent_file = url::Url::parse(&url).is_ok_and(|u| u.path().to_ascii_lowercase().ends_with(".torrent"));
+        if lower.starts_with("magnet:") {
+            manager.add_torrent(TorrentSource::Magnet(url), None);
+        } else if is_torrent_file {
+            manager.add_torrent(TorrentSource::Url(url), None);
+        } else {
+            manager.add_http(HttpRequest { url, referrer, cookies, user_agent, filename, dir: None });
+        }
+        self.downloads_seen = true;
+        self.open_downloads_panel(cx);
+        cx.notify();
+    }
+
+    /// Adresse ou lien magnet saisi sur la page des téléchargements.
+    pub(super) fn add_download_from_input(&mut self, cx: &mut Context<Self>) {
+        let input = self.download_input.read(cx).text().trim().to_owned();
+        if input.is_empty() {
+            return;
+        }
+        let valid = input.to_ascii_lowercase().starts_with("magnet:")
+            || url::Url::parse(&input).is_ok_and(|u| matches!(u.scheme(), "http" | "https"));
+        if !valid {
+            self.notice = Some("Adresse invalide : saisissez une adresse http(s) ou un lien magnet.".into());
+            cx.notify();
+            return;
+        }
+        self.download_input.update(cx, |input, cx| input.set_text("", cx));
+        self.start_download(input, None, None, None, None, cx);
+    }
+
+    /// Ajoute un fichier .torrent de l'ordinateur.
+    fn add_torrent_file(&mut self, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = receiver.await {
+                let _ = this.update(cx, |this, cx| {
+                    let manager = manager(cx);
+                    for path in paths {
+                        manager.add_torrent(TorrentSource::File(path), None);
+                    }
+                    this.downloads_seen = true;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Ctrl+J : la page des téléchargements.
+    pub(super) fn show_downloads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_page(InternalPage::Downloads, window, cx);
+    }
+
+    /// Ouvre le panneau rapide sous le bouton de la barre d'outils.
+    fn open_downloads_panel(&mut self, cx: &mut Context<Self>) {
+        let position = self.download_button_at.unwrap_or(point(px(900.), sp(92.)));
+        self.open_overlay(OverlayKind::Downloads, position, Anchor::TopRight, cx);
+    }
+
+    /// Le bouton de la barre d'outils, une fois un téléchargement lancé.
+    pub(super) fn render_download_button(&mut self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let list = manager(cx).list();
+        if !self.downloads_seen && !list.iter().any(is_active) {
+            return None;
+        }
+        let theme = Theme::get(cx);
+        let active: Vec<&DownloadInfo> = list.iter().filter(|info| is_active(info)).collect();
+        let (received, total) = active
+            .iter()
+            .fold((0u64, 0u64), |(r, t), info| (r + info.received, t + info.total.unwrap_or(0)));
+        let fraction = (total > 0).then(|| (received as f32 / total as f32).clamp(0., 1.));
+        let failed = list.iter().take(5).any(|info| matches!(info.state, State::Failed(_)));
+        let color = if failed && active.is_empty() { theme.error } else if active.is_empty() { theme.on_surface_variant } else { theme.primary };
+        let hover = theme.hover(theme.on_surface_variant);
+        // Place du bouton : le panneau s'ouvre dessous, même sans clic.
+        let browser = cx.entity().downgrade();
+        let measure = canvas(
+            move |bounds: Bounds<Pixels>, _, cx| {
+                let anchor = point(bounds.origin.x + bounds.size.width, bounds.origin.y + bounds.size.height + sp(4.));
+                let _ = browser.update(cx, |this, _| this.download_button_at = Some(anchor));
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        let bar = (!active.is_empty()).then(|| {
+            div()
+                .absolute()
+                .bottom(px(3.))
+                .left(px(8.))
+                .right(px(8.))
+                .h(px(3.))
+                .rounded_full()
+                .bg(theme.surface_container_highest)
+                .child(div().h_full().rounded_full().bg(theme.primary).w(relative(fraction.unwrap_or(0.1).max(0.05))))
+        });
+        Some(
+            div()
+                .id("downloads-button")
+                .occlude()
+                .relative()
+                .size(sp(40.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .hover(move |style| style.bg(hover))
+                .tooltip(crate::ui::tooltip(if active.is_empty() {
+                    "Téléchargements (Ctrl+J)".to_owned()
+                } else {
+                    format!("{} téléchargement(s) en cours", active.len())
+                }))
+                .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                    let position = this.download_button_at.unwrap_or(event.position());
+                    this.toggle_overlay(OverlayKind::Downloads, position, Anchor::TopRight, cx);
+                }))
+                .child(measure)
+                .child(icon(Icon::Download, ic(22.), color))
+                .children(bar),
+        )
+    }
+
+    /// Panneau rapide : les derniers téléchargements.
+    pub(super) fn render_downloads_panel(&mut self, cx: &mut Context<Self>) -> Div {
+        let theme = Theme::get(cx);
+        let list = manager(cx).list();
+        let mut body = div().w(px(400.)).flex().flex_col().py(sp(8.)).child(
+            div()
+                .px(sp(16.))
+                .py(sp(6.))
+                .flex()
+                .items_center()
+                .child(div().flex_1().title_small().child("Téléchargements"))
+                .child(text_button("downloads-all", "Tout afficher", theme.primary).on_click(cx.listener(
+                    |this, _: &ClickEvent, window, cx| {
+                        this.close_overlay(cx);
+                        this.show_downloads(window, cx);
+                    },
+                ))),
+        );
+        if list.is_empty() {
+            body = body.child(div().px(sp(16.)).py(sp(12.)).body_medium().text_color(theme.on_surface_variant).child("Aucun téléchargement."));
+        }
+        for info in list.into_iter().take(5) {
+            body = body.child(self.render_download_row(&info, true, cx));
+        }
+        body
+    }
+
+    /// Une ligne de téléchargement ; `compact` : panneau rapide.
+    fn render_download_row(&mut self, info: &DownloadInfo, compact: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = Theme::get(cx);
+        let id = info.id;
+        let path = info.path.clone();
+        let finished = matches!(info.state, State::Completed | State::Seeding);
+        let glyph = match info.kind {
+            Kind::Torrent => Icon::Sensors,
+            Kind::Http if info.name.to_ascii_lowercase().ends_with(".pdf") => Icon::Pdf,
+            Kind::Http => Icon::Description,
+        };
+        let status = status_line(info);
+        let status_color = if matches!(info.state, State::Failed(_)) { theme.error } else { theme.on_surface_variant };
+
+        // Barre de progression : un trait par segment, comme FDM.
+        let bar = (!finished).then(|| {
+            let mut bar = div().relative().w_full().h(px(6.)).rounded_full().overflow_hidden().bg(theme.surface_container_highest);
+            let fill = if matches!(info.state, State::Running) { theme.primary } else { theme.outline };
+            match (info.total, info.segments.is_empty()) {
+                (Some(total), false) if total > 0 => {
+                    for (start, end, received) in &info.segments {
+                        let left = *start as f32 / total as f32;
+                        let width = (*received).min(end.saturating_sub(*start)) as f32 / total as f32;
+                        bar = bar.child(div().absolute().top_0().bottom_0().left(relative(left)).w(relative(width)).bg(fill));
+                    }
+                },
+                _ => {
+                    let width = progress(info).unwrap_or(if info.received > 0 { 0.5 } else { 0. });
+                    bar = bar.child(div().h_full().w(relative(width)).bg(fill));
+                },
+            }
+            bar
+        });
+
+        let mut actions = div().flex().items_center().gap(sp(2.)).flex_none();
+        let small = |id: (&'static str, u64), glyph: Icon, tip: &'static str| {
+            icon_button(id, glyph, &theme).size(sp(32.)).tooltip(crate::ui::tooltip(tip))
+        };
+        match &info.state {
+            State::Running | State::Queued | State::Seeding => {
+                actions = actions.child(small(("download-pause", id), Icon::Pause, "Mettre en pause").on_click(cx.listener(
+                    move |_, _: &ClickEvent, _, cx| {
+                        manager(cx).pause(id);
+                        cx.notify();
+                    },
+                )));
+            },
+            State::Paused => {
+                actions = actions.child(small(("download-resume", id), Icon::PlayArrow, "Reprendre").on_click(cx.listener(
+                    move |_, _: &ClickEvent, _, cx| {
+                        manager(cx).resume(id);
+                        cx.notify();
+                    },
+                )));
+            },
+            State::Failed(_) => {
+                actions = actions.child(small(("download-retry", id), Icon::Refresh, "Réessayer").on_click(cx.listener(
+                    move |_, _: &ClickEvent, _, cx| {
+                        manager(cx).retry(id);
+                        cx.notify();
+                    },
+                )));
+            },
+            State::Completed => {},
+        }
+        if finished || !compact {
+            let reveal = path.clone();
+            actions = actions.child(small(("download-folder", id), Icon::FolderOpen, "Afficher dans le dossier").on_click(
+                move |_: &ClickEvent, _, _| platform::reveal_file(&reveal),
+            ));
+        }
+        actions = actions.child(
+            small(("download-remove", id), if finished { Icon::Close } else { Icon::Delete }, if finished {
+                "Retirer de la liste (le fichier reste)"
+            } else {
+                "Annuler et supprimer le fichier partiel"
+            })
+            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                manager(cx).cancel(id, !finished);
+                cx.notify();
+            })),
+        );
+
+        let hover = theme.hover(theme.on_surface);
+        let open = path.clone();
+        div()
+            .id(("download-row", id))
+            .w_full()
+            .px(sp(if compact { 12. } else { 16. }))
+            .py(sp(8.))
+            .flex()
+            .items_center()
+            .gap(sp(12.))
+            .rounded(shape::SMALL)
+            .hover(move |style| style.bg(hover))
+            .when(finished && info.kind == Kind::Http, |row| {
+                row.cursor_pointer().on_click(move |_: &ClickEvent, _, _| platform::open_file(&open))
+            })
+            .child(icon(glyph, ic(if compact { 22. } else { 28. }), theme.on_surface_variant))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(sp(4.))
+                    .child(div().truncate().body_medium().text_color(theme.on_surface).child(if info.name.is_empty() {
+                        info.url.clone()
+                    } else {
+                        info.name.clone()
+                    }))
+                    .children(bar)
+                    .child(div().truncate().body_small().text_color(status_color).child(status))
+                    .children((!compact).then(|| {
+                        div().truncate().body_small().text_color(theme.outline).child(info.url.clone())
+                    })),
+            )
+            .child(actions)
+    }
+
+    /// Page `titanfox://downloads`.
+    pub(super) fn render_downloads_page(&mut self, cx: &mut Context<Self>) -> Div {
+        let theme = Theme::get(cx);
+        let list = manager(cx).list();
+        let folder: PathBuf = self
+            .settings()
+            .download_dir
+            .as_ref()
+            .map(PathBuf::from)
+            .unwrap_or_else(platform::downloads_dir);
+        let header = div()
+            .w_full()
+            .pt(px(28.))
+            .pb(px(16.))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .child(div().headline_small().text_color(theme.on_surface).child("Téléchargements"))
+            .child(div().flex_1())
+            .child({
+                let folder = folder.clone();
+                text_button("downloads-open-folder", "Ouvrir le dossier", theme.primary).on_click(move |_: &ClickEvent, _, _| {
+                    let _ = std::fs::create_dir_all(&folder);
+                    platform::open_folder(&folder);
+                })
+            })
+            .child(text_button("downloads-clear", "Effacer les terminés", theme.primary).on_click(cx.listener(
+                |_, _: &ClickEvent, _, cx| {
+                    manager(cx).clear_finished();
+                    cx.notify();
+                },
+            )));
+        let add = div()
+            .w_full()
+            .pb(px(16.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(44.))
+                    .px(px(16.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .rounded_full()
+                    .bg(theme.surface_container_high)
+                    .child(icon(Icon::Link, px(18.), theme.on_surface_variant))
+                    .child(self.download_input.clone()),
+            )
+            .child(filled_button("download-add", "Télécharger", &theme).on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| this.add_download_from_input(cx),
+            )))
+            .child(text_button("download-torrent-file", "Fichier .torrent…", theme.primary).on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| this.add_torrent_file(cx),
+            )));
+        let mut rows = div().w_full().flex().flex_col().gap(px(2.)).pb(px(24.));
+        if list.is_empty() {
+            rows = rows.child(Self::empty_state(&theme, Icon::Download, "Aucun téléchargement pour l'instant."));
+        }
+        for info in &list {
+            rows = rows.child(self.render_download_row(info, false, cx));
+        }
+        let footer = div().w_full().pb(px(16.)).body_small().text_color(theme.on_surface_variant).child(format!(
+            "Dossier : {} · {} connexions par fichier · {} téléchargements à la fois. Réglages › Téléchargements pour les changer.",
+            folder.display(),
+            self.settings().download_segments,
+            self.settings().download_concurrent
+        ));
+        div().size_full().child(
+            div().id("downloads-page").size_full().overflow_y_scroll().flex().justify_center().child(
+                div().w_full().max_w(px(920.)).px(px(24.)).flex().flex_col().child(header).child(add).child(rows).child(footer),
+            ),
+        )
+    }
+
+    /// Choix du dossier des téléchargements (réglages).
+    pub(super) fn pick_download_dir(&mut self, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = receiver.await
+                && let Some(dir) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |this, cx| {
+                    this.update_settings(cx, |s| s.download_dir = Some(dir.to_string_lossy().into_owned()));
+                    let settings = this.settings().clone();
+                    crate::configure_downloads(&settings, cx);
+                });
+            }
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(state: State, received: u64, total: Option<u64>, speed: u64) -> DownloadInfo {
+        DownloadInfo {
+            id: 1,
+            kind: Kind::Http,
+            url: "https://x.test/a.zip".into(),
+            name: "a.zip".into(),
+            path: PathBuf::from("a.zip"),
+            total,
+            received,
+            speed,
+            state,
+            segments: Vec::new(),
+            peers: None,
+            uploaded: None,
+            created_at: 0,
+            resumable: true,
+        }
+    }
+
+    #[test]
+    fn status_lines_are_readable() {
+        let running = status_line(&info(State::Running, 1024 * 1024, Some(10 * 1024 * 1024), 1024 * 1024));
+        assert!(running.contains("1,0 Mo sur 10,0 Mo"), "{running}");
+        assert!(running.contains("1,0 Mo/s") && running.contains("9 s restantes"), "{running}");
+        assert!(status_line(&info(State::Paused, 0, None, 0)).starts_with("En pause"));
+        assert_eq!(status_line(&info(State::Failed("404".into()), 0, None, 0)), "Échec : 404");
+        assert_eq!(human_duration(3725), "1 h 02 min");
+        assert_eq!(human_duration(75), "1 min 15 s");
+    }
+}

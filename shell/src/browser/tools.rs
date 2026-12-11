@@ -21,6 +21,8 @@ pub(super) enum Pending {
     PageInfo,
     /// Requête de l'inspecteur.
     Inspector(super::inspector::Query),
+    /// Recherche dans la page.
+    Find,
 }
 
 impl Browser {
@@ -78,6 +80,7 @@ impl Browser {
             },
             Some(Pending::PageInfo) => self.on_page_info(result, window, cx),
             Some(Pending::Inspector(query)) => self.on_inspector_result(query, result, cx),
+            Some(Pending::Find) => self.on_find_result(result, cx),
             None => {},
         }
     }
@@ -92,7 +95,7 @@ impl Browser {
                         dialog.fail(reason.to_owned());
                     }
                 },
-                Pending::Inspector(_) => {},
+                Pending::Inspector(_) | Pending::Find => {},
             }
         }
         cx.notify();
@@ -109,6 +112,9 @@ impl Browser {
             "title": tab.display_title(),
             "loading": tab.loading,
             "hibernated": tab.hibernated,
+            "keep_awake": tab.keep_awake,
+            "audible": tab.audible,
+            "muted": tab.muted,
             "can_go_back": tab.can_go_back,
             "can_go_forward": tab.can_go_forward,
             "blocked_requests": tab.blocked,
@@ -233,6 +239,9 @@ impl Browser {
             },
             "hibernate_tab" => {
                 let index = self.target_tab(args)?;
+                if self.tabs[index].keep_awake {
+                    return Err("cet onglet est réglé pour ne jamais être mis en veille".into());
+                }
                 if !self.hibernate(index, false) {
                     return Err("seul un onglet web chargé et non affiché peut être mis en veille".into());
                 }
@@ -251,6 +260,16 @@ impl Browser {
             "reload" => self.reload(cx),
             "go_back" => self.go_back(cx),
             "go_forward" => self.go_forward(cx),
+            "open_private_window" => {
+                let urls = args.get("url").and_then(Value::as_str).map(|url| vec![url.to_owned()]).unwrap_or_default();
+                crate::open_private_window(urls, cx);
+            },
+            "shortcut" => {
+                let name = args.get("name").cloned().ok_or("paramètre « name » manquant")?;
+                let shortcut: titanfox_ipc::Shortcut =
+                    serde_json::from_value(name).map_err(|error| format!("raccourci inconnu : {error}"))?;
+                self.on_shortcut(shortcut, window, cx);
+            },
             _ => return Err(format!("outil inconnu : {tool}")),
         }
         Ok(self.tab_json(self.active))

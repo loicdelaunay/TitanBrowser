@@ -4,10 +4,11 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
-    Anchor, AnyElement, Context, Div, MouseButton, Pixels, SharedString, TextRun, Window, canvas,
-    div, img, point, prelude::*, px,
+    Anchor, AnyElement, Context, Div, DragMoveEvent, Image, MouseButton, Pixels, SharedString, TextRun, Window,
+    canvas, div, img, point, prelude::*, px,
 };
 
 use super::overlay::OverlayKind;
@@ -30,6 +31,78 @@ pub(super) struct BarState {
     pub bookmarks: Vec<Bookmark>,
     /// Largeur disponible, mesurée à l'image précédente.
     pub width: Rc<Cell<Pixels>>,
+}
+
+/// Favori en cours de glisser-déposer.
+#[derive(Clone)]
+pub(super) struct DraggedBookmark {
+    id: i64,
+    title: SharedString,
+    favicon: Option<Arc<Image>>,
+}
+
+/// Image du favori qui suit la souris.
+struct BookmarkDragPreview(DraggedBookmark);
+
+impl Render for BookmarkDragPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx);
+        div()
+            .h(sp(28.))
+            .max_w(sp(220.))
+            .px(sp(8.))
+            .flex()
+            .items_center()
+            .gap(sp(6.))
+            .rounded(shape::SMALL)
+            .bg(theme.secondary_container)
+            .text_color(theme.on_secondary_container)
+            .label_medium()
+            .shadow_lg()
+            .opacity(0.92)
+            .child(match &self.0.favicon {
+                Some(image) => img(image.clone()).size(ic(16.)).flex_none().into_any_element(),
+                None => icon(Icon::Public, ic(16.), theme.on_secondary_container).into_any_element(),
+            })
+            .child(div().min_w_0().truncate().child(self.0.title.clone()))
+    }
+}
+
+/// Où tombera le favori glissé dans la barre.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum BarDrop {
+    /// Avant ou après l'élément `index` de la barre.
+    Beside { index: usize, after: bool },
+    /// Dans le dossier `index`.
+    Into(usize),
+}
+
+/// Premier favori d'un élément de la barre, dans l'ordre global.
+fn first_bookmark_of(bookmarks: &[Bookmark], item: &BarItem) -> Option<i64> {
+    match item {
+        BarItem::Bookmark(bookmark) => Some(bookmark.id),
+        BarItem::Folder { path, .. } => bookmarks
+            .iter()
+            .find(|b| b.folder == *path || b.folder.starts_with(&format!("{path}/")))
+            .map(|b| b.id),
+    }
+}
+
+/// Dossier et marque-page devant lequel ranger le favori déposé
+/// (`None` : à la fin du dossier).
+pub(super) fn drop_target(bookmarks: &[Bookmark], root: &str, drop: BarDrop) -> (String, Option<i64>) {
+    let items = folder_items(bookmarks, root);
+    match drop {
+        BarDrop::Into(index) => match items.get(index) {
+            Some(BarItem::Folder { path, .. }) => (path.clone(), None),
+            _ => (root.to_owned(), None),
+        },
+        BarDrop::Beside { index, after } => {
+            let at = if after { index + 1 } else { index };
+            let before = items.get(at).and_then(|item| first_bookmark_of(bookmarks, item));
+            (root.to_owned(), before)
+        },
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -118,7 +191,21 @@ impl Browser {
         }
     }
 
-    pub(super) fn render_bookmarks_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    /// Range le favori déposé à l'endroit indiqué par le trait.
+    fn drop_bookmark(&mut self, id: i64, cx: &mut Context<Self>) {
+        let Some(drop) = self.bar_drop.take() else { return };
+        let root = self.bar_folder();
+        let (folder, before) = drop_target(&self.bar.bookmarks, &root, drop);
+        if before != Some(id)
+            && let Some(store) = self.store.as_mut()
+            && let Err(error) = store.move_bookmark(id, &folder, before)
+        {
+            log::error!("déplacement du favori : {error:#}");
+        }
+        self.refresh_bar(cx);
+    }
+
+    pub(super) fn render_bookmarks_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let theme = Theme::get(cx);
         let labels = self.settings().bookmarks_bar_labels;
         let folder = self.bar_folder();
@@ -202,13 +289,31 @@ impl Browser {
 
         let measured = self.bar.width.clone();
         let browser = cx.entity();
+        let item_count = widths.len().min(fitting);
         div()
+            .id("bookmarks-bar")
             .h(sp(32.))
             .w_full()
             .flex_none()
             .flex()
             .items_center()
             .px(sp(8.))
+            // Glisser-déposer : hors des favoris, le trait va à la fin.
+            .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<DraggedBookmark>, _, cx| {
+                let inside = event.bounds.contains(&event.event.position);
+                let wanted = if !inside {
+                    None
+                } else if this.bar_drop.is_none() && item_count > 0 {
+                    Some(BarDrop::Beside { index: item_count - 1, after: true })
+                } else {
+                    this.bar_drop
+                };
+                if this.bar_drop != wanted {
+                    this.bar_drop = wanted;
+                    cx.notify();
+                }
+            }))
+            .on_drop(cx.listener(|this, dragged: &DraggedBookmark, _, cx| this.drop_bookmark(dragged.id, cx)))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
@@ -244,9 +349,44 @@ impl Browser {
     ) -> AnyElement {
         let theme = Theme::get(cx);
         let hover = theme.hover(theme.on_surface);
+        let is_folder = matches!(item, BarItem::Folder { .. });
+        // Trait d'insertion ou dossier surligné pendant un glisser-déposer.
+        let dragging = cx.has_active_drag();
+        let marker = match self.bar_drop.filter(|_| dragging) {
+            Some(BarDrop::Beside { index: target, after }) if target == index => Some(after),
+            _ => None,
+        };
+        let into = dragging && self.bar_drop == Some(BarDrop::Into(index));
+        let line = marker.map(|after| {
+            let line = div().absolute().top(sp(2.)).bottom(sp(2.)).w(px(3.)).rounded_full().bg(theme.primary);
+            if after { line.right(px(-3.)) } else { line.left(px(-3.)) }
+        });
         let base = div()
             .id(("bar-item", index))
+            .relative()
             .occlude()
+            .when(into, |item| item.bg(theme.secondary_container))
+            .children(line)
+            // L'élément cache la barre à la souris : il reçoit lui-même le dépôt.
+            .on_drop(cx.listener(|this, dragged: &DraggedBookmark, _, cx| this.drop_bookmark(dragged.id, cx)))
+            .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<DraggedBookmark>, _, cx| {
+                let position = event.event.position;
+                if !event.bounds.contains(&position) {
+                    return;
+                }
+                let left = event.bounds.origin.x;
+                let width = event.bounds.size.width;
+                let ratio = f32::from(position.x - left) / f32::from(width).max(1.);
+                let wanted = if is_folder && (0.25..=0.75).contains(&ratio) {
+                    BarDrop::Into(index)
+                } else {
+                    BarDrop::Beside { index, after: ratio > 0.5 }
+                };
+                if this.bar_drop != Some(wanted) {
+                    this.bar_drop = Some(wanted);
+                    cx.notify();
+                }
+            }))
             .h(sp(26.))
             .max_w(width)
             .flex_none()
@@ -278,7 +418,11 @@ impl Browser {
                 let favicon = self.favicon_for(&bookmark.url);
                 let (url, background, id) = (bookmark.url.clone(), bookmark.url.clone(), bookmark.id);
                 let title = if bookmark.title.trim().is_empty() { bookmark.url.clone() } else { bookmark.title.clone() };
+                let dragged = DraggedBookmark { id, title: title.clone().into(), favicon: favicon.clone() };
                 base.tooltip(crate::ui::tooltip(format!("{title}\n{}", bookmark.url)))
+                    .on_drag(dragged, |bookmark: &DraggedBookmark, _, _, cx| {
+                        cx.new(|_| BookmarkDragPreview(bookmark.clone()))
+                    })
                     .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                         if event.modifiers().secondary(cx) {
                             this.open_url_in_background_tab(url.clone(), cx);
@@ -313,7 +457,7 @@ mod tests {
     use super::*;
 
     fn bookmark(id: i64, folder: &str, title: &str) -> Bookmark {
-        Bookmark { id, url: format!("https://{title}.test/"), title: title.into(), folder: folder.into(), created: 0 }
+        Bookmark { id, url: format!("https://{title}.test/"), title: title.into(), folder: folder.into(), created: 0, position: id }
     }
 
     #[test]
@@ -342,6 +486,23 @@ mod tests {
 
         let root: Vec<_> = folder_items(&all, "").into_iter().map(|i| matches!(i, BarItem::Folder { .. })).collect();
         assert_eq!(root, [true, true, false], "Barre, Autres, puis le favori à la racine");
+    }
+
+    #[test]
+    fn drops_resolve_to_a_folder_and_a_neighbour() {
+        let all = [
+            bookmark(1, "Barre", "a"),
+            bookmark(2, "Barre/Dev", "rust"),
+            bookmark(3, "Barre", "b"),
+            bookmark(4, "Barre", "c"),
+        ];
+        // Barre : a, [Dev], b, c.
+        assert_eq!(drop_target(&all, "Barre", BarDrop::Beside { index: 0, after: false }), ("Barre".into(), Some(1)));
+        assert_eq!(drop_target(&all, "Barre", BarDrop::Beside { index: 0, after: true }), ("Barre".into(), Some(2)));
+        assert_eq!(drop_target(&all, "Barre", BarDrop::Beside { index: 3, after: true }), ("Barre".into(), None));
+        assert_eq!(drop_target(&all, "Barre", BarDrop::Into(1)), ("Barre/Dev".into(), None));
+        // « Dans » un favori : reste à la fin du dossier affiché.
+        assert_eq!(drop_target(&all, "Barre", BarDrop::Into(0)), ("Barre".into(), None));
     }
 
     #[test]

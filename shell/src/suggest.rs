@@ -290,6 +290,7 @@ mod tests {
             title: "Rust".into(),
             folder: String::new(),
             created: 0,
+            position: 0,
         }];
         let tabs = [(7, "The Rust Book".to_owned(), "https://doc.rust-lang.org/book/".to_owned())];
         let remote = ["rust tutorial".to_owned(), "rust".to_owned()];

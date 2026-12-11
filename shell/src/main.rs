@@ -10,6 +10,7 @@ mod apps;
 mod assets;
 mod browser;
 mod engine;
+mod extensions;
 mod import;
 mod instance;
 mod keys;
@@ -44,6 +45,20 @@ struct AppProfile(Profile);
 
 impl Global for AppProfile {}
 
+/// Gestionnaire de téléchargements, commun à toutes les fenêtres.
+pub struct Downloads(pub titanfox_downloads::Manager);
+
+impl Global for Downloads {}
+
+/// Applique les réglages de téléchargement au gestionnaire.
+pub fn configure_downloads(settings: &crate::settings::Settings, cx: &mut gpui::App) {
+    let manager = &cx.global::<Downloads>().0;
+    let dir = settings.download_dir.as_ref().map(std::path::PathBuf::from).unwrap_or_else(platform::downloads_dir);
+    manager.set_default_dir(dir);
+    manager.set_max_segments(settings.download_segments.clamp(1, 16));
+    manager.set_max_concurrent(usize::from(settings.download_concurrent.max(1)));
+}
+
 fn main() {
     let profile = Profile::detect();
     let request = Request::from_args(std::env::args().skip(1));
@@ -62,6 +77,10 @@ fn main() {
         .ok();
 
     application().with_assets(assets::Assets).run(move |cx: &mut App| {
+        // Téléchargements : l'état est dans le profil, ceux qui tournaient reprennent.
+        let downloads = titanfox_downloads::Manager::new(profile.data_dir.join("downloads"), platform::downloads_dir());
+        cx.set_global(Downloads(downloads));
+        configure_downloads(&settings::SettingsFile::load(&profile.data_dir).settings, cx);
         cx.set_global(AppProfile(profile));
         cx.bind_keys(text_input::key_bindings(cx));
         cx.bind_keys(browser::key_bindings(cx));
@@ -79,6 +98,7 @@ fn main() {
         })
         .detach();
         cx.on_app_quit(|cx| {
+            cx.global::<Downloads>().0.shutdown();
             instance::release(&cx.global::<AppProfile>().0.data_dir);
             async {}
         })
@@ -98,9 +118,31 @@ fn main() {
 
 /// Fenêtre principale du navigateur, si elle existe.
 fn main_window(cx: &mut App) -> Option<WindowHandle<Browser>> {
-    cx.windows().into_iter().filter_map(|w| w.downcast::<Browser>()).find(|w| {
-        w.read(cx).is_ok_and(|browser| browser.app_id().is_none())
-    })
+    cx.windows().into_iter().filter_map(|w| w.downcast::<Browser>()).find(|w| w.read(cx).is_ok_and(Browser::is_main))
+}
+
+/// Ouvre une adresse avec le WebView du système (PDF, impression depuis Servo).
+pub fn open_viewer_window(url: String, print: bool, cx: &mut gpui::App) {
+    cx.defer(move |cx| {
+        let profile = cx.global::<AppProfile>().0.clone();
+        let options = window_options("TitanFox", true, cx);
+        cx.open_window(options, move |window, cx| {
+            cx.new(|cx| Browser::new(Mode::Viewer { print }, vec![url], true, profile, window, cx))
+        })
+        .detach_and_log_err(cx);
+    });
+}
+
+/// Ouvre une fenêtre de navigation privée (Ctrl+Maj+N).
+pub fn open_private_window(urls: Vec<String>, cx: &mut gpui::App) {
+    cx.defer(move |cx| {
+        let profile = cx.global::<AppProfile>().0.clone();
+        let options = window_options("Navigation privée — TitanFox", true, cx);
+        cx.open_window(options, move |window, cx| {
+            cx.new(|cx| Browser::new(Mode::Private, urls, true, profile, window, cx))
+        })
+        .detach_and_log_err(cx);
+    });
 }
 
 fn handle_request(request: Request, cx: &mut App) {

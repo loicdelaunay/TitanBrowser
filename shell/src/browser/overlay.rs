@@ -120,6 +120,10 @@ pub(super) enum OverlayKind {
     Page(PageMenu),
     /// Liste `<select>` d'une page web.
     Select(SelectPopup),
+    /// Panneau du cadenas : connexion et autorisations du site.
+    Site,
+    /// Derniers téléchargements.
+    Downloads,
 }
 
 /// Famille de panneau : un second clic sur le bouton qui l'a ouvert le ferme.
@@ -127,6 +131,7 @@ pub(super) enum OverlayKind {
 pub(super) enum Tag {
     AppMenu,
     Adblock,
+    Downloads,
     Other,
 }
 
@@ -135,6 +140,7 @@ impl OverlayKind {
         match self {
             Self::AppMenu => Tag::AppMenu,
             Self::Adblock => Tag::Adblock,
+            Self::Downloads => Tag::Downloads,
             _ => Tag::Other,
         }
     }
@@ -208,7 +214,10 @@ impl Browser {
 
     /// Transmet au moteur les zones à découper dans la page.
     pub(super) fn sync_occlusion(&mut self) {
-        let rects: Vec<Rect> = [self.overlay_rect.get(), self.suggest_rect.get()].into_iter().flatten().collect();
+        let rects: Vec<Rect> = [self.overlay_rect.get(), self.suggest_rect.get(), self.permission_rect.get()]
+            .into_iter()
+            .flatten()
+            .collect();
         if rects != self.sent_occlusion {
             self.sent_occlusion = rects.clone();
             self.send(ShellMsg::SetOcclusion { rects });
@@ -265,6 +274,7 @@ impl Browser {
         let (position, anchor) = (overlay.position, overlay.anchor);
         let panel = match &overlay.kind {
             OverlayKind::Adblock => self.render_adblock_panel(window, cx),
+            OverlayKind::Downloads => self.render_downloads_panel(cx),
             OverlayKind::Select(_) => self.render_select_popup(window, cx),
             _ => {
                 let entries = self.menu_entries(window, cx);
@@ -296,7 +306,8 @@ impl Browser {
                     (menu.tab, menu.items.clone(), menu.link_url.clone(), menu.image_url.clone(), menu.x, menu.y);
                 self.page_menu(tab, items, link, image, x, y)
             },
-            OverlayKind::Adblock | OverlayKind::Select(_) => Vec::new(),
+            OverlayKind::Site => self.site_menu(),
+            OverlayKind::Adblock | OverlayKind::Select(_) | OverlayKind::Downloads => Vec::new(),
         }
     }
 

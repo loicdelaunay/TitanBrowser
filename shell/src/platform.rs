@@ -326,6 +326,36 @@ pub fn engine_for_gpu(engine: &Path, data_dir: &Path, gpu: GpuPreference) -> Pat
     }
 }
 
+/// Dossier « Téléchargements » de l'utilisateur.
+pub fn downloads_dir() -> PathBuf {
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
+    home.map(|home| home.join("Downloads")).unwrap_or_else(std::env::temp_dir)
+}
+
+/// Ouvre un fichier avec l'application associée.
+pub fn open_file(path: &Path) {
+    #[cfg(windows)]
+    let result = std::process::Command::new("cmd").args(["/C", "start", ""]).arg(path).spawn();
+    #[cfg(not(windows))]
+    let result = std::process::Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" }).arg(path).spawn();
+    if let Err(error) = result {
+        log::warn!("ouverture de {} : {error}", path.display());
+    }
+}
+
+/// Montre un fichier dans le gestionnaire de fichiers (sélectionné).
+pub fn reveal_file(path: &Path) {
+    if cfg!(windows) && path.exists() {
+        let mut select = std::ffi::OsString::from("/select,");
+        select.push(path);
+        if let Err(error) = std::process::Command::new("explorer").arg(select).spawn() {
+            log::warn!("ouverture de {} : {error}", path.display());
+        }
+    } else if let Some(dir) = path.parent() {
+        open_folder(dir);
+    }
+}
+
 /// Ouvre un dossier dans le gestionnaire de fichiers du système.
 pub fn open_folder(path: &Path) {
     let program = if cfg!(windows) {

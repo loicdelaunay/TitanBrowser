@@ -6,5 +6,6 @@
 pub mod blocker;
 pub mod config;
 pub mod ipc;
+pub mod links;
 pub mod platform;
 pub mod shortcuts;

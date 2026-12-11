@@ -81,7 +81,7 @@ impl Browser {
             self.settings().search_engine,
             Sources { history, bookmarks: &bookmarks, tabs: &tabs, remote: &self.suggest.remote },
         );
-        self.suggest.open = !self.suggest.rows.is_empty() && self.mode == Mode::Main;
+        self.suggest.open = !self.suggest.rows.is_empty() && !matches!(self.mode, Mode::App(_));
         if !self.suggest.open {
             self.suggest_rect.set(None);
             self.sync_occlusion();

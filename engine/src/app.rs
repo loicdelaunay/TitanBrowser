@@ -29,6 +29,7 @@ use winit::window::{Window, WindowId};
 use titanfox_host::blocker::{self as host_blocker, Blocker};
 use titanfox_host::config::Config;
 use titanfox_host::ipc::Outbox;
+use titanfox_host::links::{self, LinkKind};
 use titanfox_host::platform;
 
 use self::controls::PendingControl;
@@ -188,6 +189,11 @@ pub struct Engine {
     svg_fix: RefCell<Option<Rc<UserScript>>>,
     /// Commande de page en attente d'une réponse du shell (menu, liste…).
     pending_control: RefCell<Option<(EmbedderControlId, PendingControl)>>,
+    /// Demandes d'autorisation en attente de la réponse de l'utilisateur.
+    permissions: RefCell<HashMap<u64, PermissionRequest>>,
+    next_request: Cell<u64>,
+    /// Onglets dont le son est coupé (Servo n'a pas d'API : script).
+    muted: RefCell<std::collections::HashSet<TabId>>,
 }
 
 impl Engine {
@@ -224,15 +230,20 @@ impl Engine {
             .map_err(|e| format!("activation du contexte OpenGL : {e:?}"))?;
         let gpu = rendering_context.gleam_gl_api().get_string(GL_RENDERER);
 
-        let opts = Opts { config_dir: Some(config.profile_dir.join("engine")), ..Opts::default() };
+        // Navigation privée : stockage temporaire, rien dans le profil.
+        let opts = if config.private {
+            Opts { config_dir: None, temporary_storage: true, ..Opts::default() }
+        } else {
+            Opts { config_dir: Some(config.profile_dir.join("engine")), ..Opts::default() }
+        };
         // Le cache HTTP de Servo est une table SQLite : il vit dans la base
         // de TitanFox, à côté de l'exécutable en mode portable.
         let preferences = Preferences {
-            network_http_disk_cache: config
-                .database
-                .as_ref()
-                .map(|path| path.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+            network_http_disk_cache: if config.private {
+                String::new()
+            } else {
+                config.database.as_ref().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default()
+            },
             network_http_disk_cache_size: config.cache_size_mb.clamp(10, 4096) * 1024 * 1024,
             // Serveur de débogage distant : les outils de développement de
             // Firefox s'y connectent (about:debugging).
@@ -274,6 +285,9 @@ impl Engine {
             user_content,
             svg_fix: RefCell::default(),
             pending_control: RefCell::default(),
+            permissions: RefCell::default(),
+            next_request: Cell::new(1),
+            muted: RefCell::default(),
         });
         engine.set_svg_fix(true);
         engine.outbox.send(&EngineMsg::Ready { gpu, engine: "Servo 0.9.0".into(), native_ui: false });
@@ -353,16 +367,45 @@ impl Engine {
         }
     }
 
+    /// Servo n'affiche pas les PDF et ne sait pas télécharger : si l'adresse est
+    /// un PDF, un torrent ou un fichier téléchargeable, on la confie au shell.
+    fn intercept_url(&self, id: TabId, url: String, referrer: Option<String>) -> bool {
+        let kind = links::classify(&url);
+        if kind == LinkKind::Page {
+            return false;
+        }
+        if kind == LinkKind::Pdf {
+            self.outbox.send(&EngineMsg::OpenPdf { id, url });
+        } else {
+            self.outbox.send(&EngineMsg::Download {
+                id,
+                url,
+                referrer,
+                cookies: None,
+                user_agent: None,
+                filename: None,
+                size: None,
+            });
+        }
+        true
+    }
+
     fn handle_shell(self: &Rc<Self>, msg: ShellMsg) {
         match msg {
             ShellMsg::CreateTab { id, url, background } => {
-                let Ok(url) = Url::parse(&url) else {
-                    eprintln!("titanfox-engine : URL refusée pour l'onglet {id} : {url}");
-                    return;
-                };
                 if self.tabs.borrow().contains_key(&id) {
                     return;
                 }
+                let intercepted = self.intercept_url(id, url.clone(), None);
+                let parsed = if intercepted {
+                    Url::parse("about:blank")
+                } else {
+                    Url::parse(&url)
+                };
+                let Ok(url) = parsed else {
+                    eprintln!("titanfox-engine : URL refusée pour l'onglet {id} : {url}");
+                    return;
+                };
                 let webview = WebViewBuilder::new(&self.servo, self.rendering_context.clone())
                     .url(url)
                     .hidpi_scale_factor(self.scale())
@@ -386,7 +429,11 @@ impl Engine {
             },
             ShellMsg::ActivateTab { id } => self.activate(id),
             ShellMsg::Navigate { id, url } => {
-                if let (Some(webview), Ok(url)) = (self.webview(id), Url::parse(&url)) {
+                let Some(webview) = self.webview(id) else { return };
+                if self.intercept_url(id, url.clone(), webview.url().map(String::from)) {
+                    return;
+                }
+                if let Ok(url) = Url::parse(&url) {
                     webview.load(url);
                 }
             },
@@ -483,8 +530,20 @@ impl Engine {
             },
             ShellMsg::SetCompatFixes { svg_colors } => self.set_svg_fix(svg_colors),
             ShellMsg::SetNetworkCapture { id } => self.options.borrow_mut().network_capture = id,
-            // Pas d'outils de développement intégrés : le shell a son inspecteur.
-            ShellMsg::OpenDevTools { .. } => {},
+            // Pas d'outils de développement ni d'impression intégrés : le
+            // shell a son inspecteur et imprime avec le WebView du système.
+            ShellMsg::OpenDevTools { .. } | ShellMsg::Print { .. } => {},
+            ShellMsg::PermissionResult { request, allow } => {
+                if let Some(pending) = self.permissions.borrow_mut().remove(&request) {
+                    if allow { pending.allow() } else { pending.deny() }
+                }
+            },
+            ShellMsg::ExitPageFullscreen { id } => {
+                if let Some(webview) = self.webview(id) {
+                    webview.exit_fullscreen();
+                }
+            },
+            ShellMsg::SetMuted { id, muted } => self.set_muted(id, muted),
             ShellMsg::PageMenuResult { action } => self.answer_page_menu(action),
             ShellMsg::SelectResult { selected } => self.answer_select(selected),
             ShellMsg::DialogResult { ok, value } => self.answer_dialog(ok, value),
@@ -506,6 +565,28 @@ impl Engine {
                 self.window.request_redraw();
             }
         }
+    }
+
+    /// Coupe ou rétablit le son des médias de la page (et de ceux qu'elle
+    /// ajoutera ensuite).
+    fn set_muted(&self, id: TabId, muted: bool) {
+        let Some(webview) = self.webview(id) else { return };
+        if muted {
+            self.muted.borrow_mut().insert(id);
+        } else {
+            self.muted.borrow_mut().remove(&id);
+        }
+        let script = format!(
+            "(() => {{ window.__tfMuted = {muted};
+               const apply = (m) => {{ m.muted = window.__tfMuted; }};
+               document.querySelectorAll('audio, video').forEach(apply);
+               if (!window.__tfMuteHook) {{
+                 window.__tfMuteHook = true;
+                 document.addEventListener('play', (e) => {{ if (window.__tfMuted) apply(e.target); }}, true);
+               }}
+             }})()"
+        );
+        webview.evaluate_javascript(script, |_| {});
     }
 
     /// Ajoute ou retire le correctif des couleurs d'icônes SVG ; il
@@ -791,14 +872,58 @@ impl WebViewDelegate for Engine {
         }
     }
 
-    fn request_navigation(&self, _webview: WebView, request: NavigationRequest) {
-        request.allow();
+    fn request_navigation(&self, webview: WebView, request: NavigationRequest) {
+        let url = request.url.to_string();
+        let Some(id) = self.tab_id(&webview) else {
+            request.allow();
+            return;
+        };
+        if self.intercept_url(id, url, webview.url().map(String::from)) {
+            request.deny();
+        } else {
+            request.allow();
+        }
     }
 
-    fn request_permission(&self, _webview: WebView, request: PermissionRequest) {
-        // Pas encore d'interface pour demander l'accord de l'utilisateur
-        // (caméra, position, notifications…) : tout est refusé.
-        request.deny();
+    fn request_permission(&self, webview: WebView, request: PermissionRequest) {
+        let Some(id) = self.tab_id(&webview) else {
+            request.deny();
+            return;
+        };
+        let kind = match request.feature() {
+            servo::PermissionFeature::Geolocation => "geolocation",
+            servo::PermissionFeature::Notifications | servo::PermissionFeature::Push => "notifications",
+            servo::PermissionFeature::Camera => "camera",
+            servo::PermissionFeature::Microphone => "microphone",
+            servo::PermissionFeature::Midi => "midi",
+            servo::PermissionFeature::Bluetooth => "bluetooth",
+            servo::PermissionFeature::PersistentStorage => "storage",
+            servo::PermissionFeature::Gamepad => "gamepad",
+            servo::PermissionFeature::ScreenWakeLock(_) => "wake_lock",
+            servo::PermissionFeature::Speaker
+            | servo::PermissionFeature::DeviceInfo
+            | servo::PermissionFeature::BackgroundSync => "other",
+        };
+        let origin = webview.url().map(|url| url.origin().ascii_serialization()).unwrap_or_default();
+        let request_id = self.next_request.get();
+        self.next_request.set(request_id + 1);
+        self.permissions.borrow_mut().insert(request_id, request);
+        self.outbox.send(&EngineMsg::PermissionRequest { id, request: request_id, origin, kind: kind.into() });
+    }
+
+    fn notify_fullscreen_state_changed(&self, webview: WebView, fullscreen: bool) {
+        if let Some(id) = self.tab_id(&webview) {
+            self.outbox.send(&EngineMsg::PageFullscreen { id, fullscreen });
+        }
+    }
+
+    fn notify_media_session_event(&self, webview: WebView, event: servo::MediaSessionEvent) {
+        let Some(id) = self.tab_id(&webview) else { return };
+        if let servo::MediaSessionEvent::PlaybackStateChange(state) = event {
+            let playing = matches!(state, servo::MediaSessionPlaybackState::Playing);
+            let muted = self.muted.borrow().contains(&id);
+            self.outbox.send(&EngineMsg::Audible { id, playing, muted });
+        }
     }
 
     fn request_create_new(&self, parent: WebView, request: servo::CreateNewWebViewRequest) {

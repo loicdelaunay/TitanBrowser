@@ -13,6 +13,8 @@ pub enum InternalPage {
     Bookmarks,
     Settings,
     Updates,
+    Downloads,
+    Extensions,
 }
 
 impl InternalPage {
@@ -23,6 +25,8 @@ impl InternalPage {
             Self::Bookmarks => "titanfox://bookmarks",
             Self::Settings => "titanfox://settings",
             Self::Updates => "titanfox://updates",
+            Self::Downloads => "titanfox://downloads",
+            Self::Extensions => "titanfox://extensions",
         }
     }
 
@@ -33,6 +37,8 @@ impl InternalPage {
             Self::Bookmarks => "Marque-pages",
             Self::Settings => "Réglages",
             Self::Updates => "Mises à jour",
+            Self::Downloads => "Téléchargements",
+            Self::Extensions => "Extensions",
         }
     }
 
@@ -44,6 +50,8 @@ impl InternalPage {
             "bookmarks" => Some(Self::Bookmarks),
             "settings" => Some(Self::Settings),
             "updates" => Some(Self::Updates),
+            "downloads" => Some(Self::Downloads),
+            "extensions" => Some(Self::Extensions),
             _ => None,
         }
     }
@@ -221,6 +229,8 @@ mod tests {
             InternalPage::Bookmarks,
             InternalPage::Settings,
             InternalPage::Updates,
+            InternalPage::Downloads,
+            InternalPage::Extensions,
         ] {
             assert_eq!(page(p.url()), Some(Destination::Internal(p)));
         }

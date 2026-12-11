@@ -7,7 +7,7 @@ use super::{Browser, EngineState, UpdateStatus};
 use crate::assets::Icon;
 use crate::omnibox::InternalPage;
 use crate::platform::{self, GpuPreference};
-use crate::settings::{BarVisibility, EngineKind, SearchEngine, TabLayout};
+use crate::settings::{BarVisibility, EngineKind, FILTER_CATALOG, SearchEngine, TabLayout, valid_filter_list_url};
 use crate::theme::{
     ColorSource, Contrast, Density, SEED_PRESETS, Theme, ThemeMode, ThemeStyle, Typography, shape,
 };
@@ -189,12 +189,17 @@ impl Browser {
                     }
                 }],
             },
-            Category { title: "Confidentialité", icon: Icon::ShieldFill, blocks: vec![self.blocker_block(&theme, cx)] },
+            Category {
+                title: "Confidentialité",
+                icon: Icon::ShieldFill,
+                blocks: vec![self.blocker_block(&theme, cx), self.permissions_block(&theme, cx)],
+            },
             Category {
                 title: "Marque-pages",
                 icon: Icon::Bookmarks,
                 blocks: vec![self.bookmarks_bar_block(&theme, cx), self.bookmarks_block(&theme, cx)],
             },
+            Category { title: "Téléchargements", icon: Icon::Download, blocks: vec![self.downloads_block(&theme, cx)] },
             Category { title: "Données et cache", icon: Icon::Database, blocks: vec![self.data_block(&theme, cx)] },
             Category { title: "Applications", icon: Icon::Apps, blocks: vec![self.apps_block(&theme, cx)] },
             Category { title: "Démarrage", icon: Icon::Rocket, blocks: vec![self.startup_block(&theme, cx)] },
@@ -423,10 +428,17 @@ impl Browser {
                     },
                 ))),
                 Row::new("Dossier des extensions", extensions_dir.display().to_string()).control(
-                    text_button("open-extensions", "Ouvrir", theme.primary).on_click(move |_, _, _| {
-                        let _ = std::fs::create_dir_all(&folder);
-                        crate::platform::open_folder(&folder);
-                    }),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(text_button("manage-extensions", "Gérer…", theme.primary).on_click(cx.listener(
+                            |this, _, window, cx| this.show_page(InternalPage::Extensions, window, cx),
+                        )))
+                        .child(text_button("open-extensions", "Ouvrir", theme.primary).on_click(move |_, _, _| {
+                            let _ = std::fs::create_dir_all(&folder);
+                            crate::platform::open_folder(&folder);
+                        })),
                 ),
                 Row::new(
                     "Données des sites",
@@ -440,10 +452,51 @@ impl Browser {
 
     fn navigation_block(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Block {
         let settings = self.settings().clone();
+        let default_zoom = segmented(
+            "default-zoom",
+            &[(0.75f32, "75 %"), (0.9, "90 %"), (1.0, "100 %"), (1.1, "110 %"), (1.25, "125 %"), (1.5, "150 %")],
+            settings.default_zoom,
+            theme,
+            Self::setter(cx, |this, zoom, _, cx| {
+                this.update_settings(cx, |s| s.default_zoom = zoom);
+                this.refresh_zooms();
+            }),
+        );
+        let remembered = self.store.as_ref().map_or(0, |store| store.site_zoom_count());
+        let forget = text_button("forget-zooms", "Tout oublier", theme.primary).on_click(cx.listener(
+            |this, _: &ClickEvent, _, cx| {
+                this.with_store(|store| store.clear_site_zooms());
+                this.refresh_zooms();
+                cx.notify();
+            },
+        ));
         Block {
             id: "navigation",
             title: "Défilement et affichage des pages",
-            rows: vec![Row::new(
+            rows: vec![
+                Row::new("Zoom par défaut", "Taille des pages sans zoom propre. Ctrl+molette, Ctrl+plus et Ctrl+moins zooment la page.")
+                    .keywords("zoom taille agrandir texte")
+                    .wide(default_zoom),
+                Row::new(
+                    "Mémoriser le zoom de chaque site",
+                    if remembered == 0 {
+                        "Un site retrouve le zoom choisi la dernière fois.".to_owned()
+                    } else {
+                        format!("Un site retrouve le zoom choisi la dernière fois. {remembered} site(s) enregistré(s).")
+                    },
+                )
+                .keywords("zoom site")
+                .control(
+                    div().flex().items_center().gap(px(8.)).children((remembered > 0).then_some(forget)).child(
+                        switch("zoom-per-site", settings.zoom_per_site, theme).on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| {
+                                this.update_settings(cx, |s| s.zoom_per_site = !s.zoom_per_site);
+                                this.refresh_zooms();
+                            },
+                        )),
+                    ),
+                ),
+                Row::new(
                 "Défilement fluide",
                 "Un cran de molette fait glisser la page au lieu de la faire sauter.",
             )
@@ -454,7 +507,8 @@ impl Browser {
                     let enabled = this.settings().smooth_scrolling;
                     this.send(titanfox_ipc::ShellMsg::SetSmoothScrolling { enabled });
                 },
-            )))],
+            ))),
+            ],
             advanced: vec![Row::new(
                 "Corriger la couleur des icônes des sites",
                 "Servo dessine les icônes SVG sans les styles de la page : elles peuvent sortir noires \
@@ -481,10 +535,73 @@ impl Browser {
                 None => "Chargement des listes de filtres…".into(),
             }
         };
-        let mut lists = div().flex().flex_col().gap(px(2.));
-        for url in &settings.filter_lists {
-            lists = lists.child(div().truncate().body_small().text_color(theme.on_surface_variant).child(url.clone()));
+        // Catalogue : une ligne par liste connue, avec son interrupteur.
+        let mut lists = div().flex().flex_col().gap(px(6.));
+        for (index, list) in FILTER_CATALOG.iter().enumerate() {
+            let enabled = settings.filter_lists.iter().any(|url| url == list.url);
+            let url = list.url;
+            lists = lists.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().body_medium().text_color(theme.on_surface).child(list.name))
+                            .child(div().body_small().text_color(theme.on_surface_variant).child(list.description)),
+                    )
+                    .child(switch(("filter-list", index), enabled, theme).on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| this.toggle_filter_list(url, cx),
+                    ))),
+            );
         }
+        // Listes ajoutées à la main.
+        let custom: Vec<String> = settings
+            .filter_lists
+            .iter()
+            .filter(|url| !FILTER_CATALOG.iter().any(|list| list.url == url.as_str()))
+            .cloned()
+            .collect();
+        let mut custom_rows = div().flex().flex_col().gap(px(4.));
+        for (index, url) in custom.into_iter().enumerate() {
+            let remove = url.clone();
+            custom_rows = custom_rows.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(icon(Icon::List, px(18.), theme.on_surface_variant))
+                    .child(div().flex_1().min_w_0().truncate().body_medium().child(url))
+                    .child(text_button(("filter-list-remove", index), "Retirer", theme.error).on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| this.remove_filter_list(&remove, cx),
+                    ))),
+            );
+        }
+        let add_row = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(36.))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .rounded_full()
+                    .bg(theme.surface_container_highest)
+                    .child(self.filter_list_input.clone()),
+            )
+            .child(
+                filled_button("filter-list-add", "Ajouter", theme)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.add_filter_list(cx))),
+            );
+        let custom_lists = custom_rows.child(add_row);
         let mut exceptions = div().flex().flex_col().gap(px(4.));
         if settings.adblock_exceptions.is_empty() {
             exceptions = exceptions.child(div().body_small().text_color(theme.on_surface_variant).child(
@@ -507,20 +624,182 @@ impl Browser {
         Block {
             id: "blocker",
             title: "Bloqueur de publicités",
-            rows: vec![Row::new("Bloquer les publicités et les traqueurs", status).keywords("adblock pub pistage").control(
-                switch("adblock-switch", settings.adblock_enabled, theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.update_settings(cx, |s| s.adblock_enabled = !s.adblock_enabled);
-                    this.send_adblock_settings();
-                })),
-            )],
+            rows: vec![
+                Row::new("Bloquer les publicités et les traqueurs", status).keywords("adblock pub pistage").control(
+                    switch("adblock-switch", settings.adblock_enabled, theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.update_settings(cx, |s| s.adblock_enabled = !s.adblock_enabled);
+                        this.send_adblock_settings();
+                    })),
+                ),
+                Row::new("Listes de filtres", "Activez les listes voulues ; elles sont mises à jour tous les quatre jours.")
+                    .keywords("easylist easyprivacy ublock adguard liste fr cookies annoyances filtres")
+                    .wide(lists),
+            ],
             advanced: vec![
+                Row::new("Listes personnelles", "Adresse d'une liste au format Adblock Plus / uBlock Origin.")
+                    .keywords("ajouter liste filtre personnalisee url")
+                    .wide(custom_lists),
                 Row::new("Sites autorisés", "Le bloqueur ne bloque rien sur ces sites.")
                     .keywords("exception liste blanche autoriser")
                     .wide(exceptions),
-                Row::new("Listes de filtres", "Mises à jour tous les quatre jours, conservées dans titanfox.db.")
-                    .keywords("easylist easyprivacy")
-                    .wide(lists),
             ],
+        }
+    }
+
+    fn downloads_block(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Block {
+        let settings = self.settings().clone();
+        let folder = settings.download_dir.clone().unwrap_or_else(|| platform::downloads_dir().display().to_string());
+        let custom = settings.download_dir.is_some();
+        let segments = segmented(
+            "download-segments",
+            &[(1u8, "1"), (4, "4"), (8, "8"), (16, "16")],
+            settings.download_segments,
+            theme,
+            Self::setter(cx, |this, segments, _, cx| {
+                this.update_settings(cx, |s| s.download_segments = segments);
+                let settings = this.settings().clone();
+                crate::configure_downloads(&settings, cx);
+            }),
+        );
+        let concurrent = segmented(
+            "download-concurrent",
+            &[(1u8, "1"), (2, "2"), (3, "3"), (5, "5"), (10, "10")],
+            settings.download_concurrent,
+            theme,
+            Self::setter(cx, |this, concurrent, _, cx| {
+                this.update_settings(cx, |s| s.download_concurrent = concurrent);
+                let settings = this.settings().clone();
+                crate::configure_downloads(&settings, cx);
+            }),
+        );
+        let folder_controls = div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .children(custom.then(|| {
+                text_button("download-dir-reset", "Par défaut", theme.primary).on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        this.update_settings(cx, |s| s.download_dir = None);
+                        let settings = this.settings().clone();
+                        crate::configure_downloads(&settings, cx);
+                    },
+                ))
+            }))
+            .child(
+                filled_button("download-dir-pick", "Changer…", theme)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_download_dir(cx))),
+            );
+        Block {
+            id: "downloads",
+            title: "Téléchargements",
+            rows: vec![
+                Row::new("Dossier des téléchargements", folder).keywords("dossier emplacement enregistrer").control(folder_controls),
+                Row::new(
+                    "Connexions par fichier",
+                    "Un fichier est découpé en segments téléchargés en parallèle quand le serveur le permet (reprise possible).",
+                )
+                .keywords("segments vitesse acceleration fdm")
+                .wide(segments),
+            ],
+            advanced: vec![
+                Row::new("Téléchargements simultanés", "Les suivants attendent leur tour.")
+                    .keywords("file attente parallele")
+                    .wide(concurrent),
+                Row::new(
+                    "Torrents et liens magnet",
+                    "Les liens magnet et les fichiers .torrent sont téléchargés par TitanFox, puis partagés tant qu'ils ne sont \
+                     pas mis en pause ou retirés de la liste.",
+                )
+                .keywords("torrent magnet bittorrent partage seed"),
+            ],
+        }
+    }
+
+    /// Active ou retire une liste du catalogue.
+    fn toggle_filter_list(&mut self, url: &str, cx: &mut Context<Self>) {
+        self.update_settings(cx, |s| {
+            if let Some(position) = s.filter_lists.iter().position(|list| list == url) {
+                s.filter_lists.remove(position);
+            } else {
+                s.filter_lists.push(url.to_owned());
+            }
+        });
+        self.send_adblock_settings();
+    }
+
+    fn remove_filter_list(&mut self, url: &str, cx: &mut Context<Self>) {
+        self.update_settings(cx, |s| s.filter_lists.retain(|list| list != url));
+        self.send_adblock_settings();
+    }
+
+    /// Ajoute la liste saisie dans le champ des listes personnelles.
+    pub(super) fn add_filter_list(&mut self, cx: &mut Context<Self>) {
+        let input = self.filter_list_input.read(cx).text().to_owned();
+        let Some(url) = valid_filter_list_url(&input) else {
+            self.notice = Some("Adresse de liste invalide : elle doit commencer par https://".into());
+            cx.notify();
+            return;
+        };
+        if !self.settings().filter_lists.contains(&url) {
+            self.update_settings(cx, |s| s.filter_lists.push(url));
+            self.send_adblock_settings();
+        }
+        self.filter_list_input.update(cx, |input, cx| input.set_text("", cx));
+        cx.notify();
+    }
+
+    fn permissions_block(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Block {
+        use super::permissions::{describe, kind_name, origin_host};
+        let decisions = self.store.as_ref().and_then(|store| store.permissions().ok()).unwrap_or_default();
+        let mut list = div().flex().flex_col().gap(px(4.));
+        if decisions.is_empty() {
+            list = list.child(div().body_small().text_color(theme.on_surface_variant).child(
+                "Aucune. Quand un site demande la caméra, le micro ou votre position, TitanFox vous demande votre accord.",
+            ));
+        }
+        for (index, decision) in decisions.into_iter().enumerate() {
+            let (_, glyph) = describe(&decision.kind);
+            let (origin, kind) = (decision.origin.clone(), decision.kind.clone());
+            let (toggle_origin, toggle_kind, allow) = (decision.origin.clone(), decision.kind.clone(), decision.allow);
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(icon(glyph, px(18.), theme.on_surface_variant))
+                    .child(div().flex_1().min_w_0().truncate().body_medium().child(origin_host(&decision.origin)))
+                    .child(div().w(px(150.)).body_small().text_color(theme.on_surface_variant).child(kind_name(&decision.kind)))
+                    .child(
+                        text_button(("permission-toggle", index), if allow { "Autorisé" } else { "Bloqué" }, if allow {
+                            theme.primary
+                        } else {
+                            theme.error
+                        })
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.with_store(|store| store.set_permission(&toggle_origin, &toggle_kind, !allow, super::now()));
+                            cx.notify();
+                        })),
+                    )
+                    .child(text_button(("permission-remove", index), "Retirer", theme.on_surface_variant).on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
+                            this.with_store(|store| store.remove_permission(&origin, &kind));
+                            cx.notify();
+                        },
+                    ))),
+            );
+        }
+        let servo_note = if self.settings().engine == EngineKind::Servo {
+            "Avec Servo, la caméra, le micro et la position sont refusés : ce moteur ne sait pas encore les fournir."
+        } else {
+            "« Autorisé » et « Bloqué » s'inversent d'un clic ; « Retirer » fait reposer la question au site."
+        };
+        Block {
+            id: "permissions",
+            title: "Autorisations des sites",
+            rows: vec![Row::new("Décisions enregistrées", servo_note)
+                .keywords("autorisation permission camera micro microphone position localisation notifications")
+                .wide(list)],
+            advanced: Vec::new(),
         }
     }
 

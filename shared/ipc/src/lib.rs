@@ -27,6 +27,9 @@ pub const ENV_CACHE_SIZE_MB: &str = "TITANFOX_CACHE_SIZE_MB";
 /// préférence de Windows attachée à son exécutable ; le WebView du système
 /// reçoit l'option correspondante de Chromium.
 pub const ENV_GPU: &str = "TITANFOX_GPU";
+/// Variable d'environnement : « 1 » pour une fenêtre de navigation privée :
+/// rien n'est écrit sur le disque (cookies, cache, stockage des sites).
+pub const ENV_PRIVATE: &str = "TITANFOX_PRIVATE";
 /// Variable d'environnement : « 1 » pour charger les extensions du dossier
 /// `extensions` du profil (WebView du système).
 pub const ENV_EXTENSIONS: &str = "TITANFOX_EXTENSIONS";
@@ -101,6 +104,14 @@ pub enum ShellMsg {
     DialogResult { ok: bool, value: Option<String> },
     /// Réponse au sélecteur de fichiers (`None` : annulé).
     FilesResult { paths: Option<Vec<String>> },
+    /// Boîte d'impression du moteur (WebView du système).
+    Print { id: TabId },
+    /// Coupe ou rétablit le son d'un onglet.
+    SetMuted { id: TabId, muted: bool },
+    /// Réponse à [`EngineMsg::PermissionRequest`].
+    PermissionResult { request: u64, allow: bool },
+    /// Fait sortir la page de son plein écran (vidéo).
+    ExitPageFullscreen { id: TabId },
     Shutdown,
 }
 
@@ -178,6 +189,26 @@ pub enum Shortcut {
     Forward,
     /// Ctrl+1 … Ctrl+8 (index à partir de 0) ; Ctrl+9 = dernier onglet (`u8::MAX`).
     SelectTab(u8),
+    /// Ctrl+F.
+    Find,
+    /// F3.
+    FindNext,
+    /// Maj+F3.
+    FindPrevious,
+    /// Ctrl+P.
+    Print,
+    /// F11.
+    Fullscreen,
+    /// Ctrl+Maj+N.
+    NewPrivateWindow,
+    /// Ctrl+J.
+    ShowDownloads,
+    /// Ctrl+Maj+B.
+    ToggleBookmarksBar,
+    /// F12, Ctrl+Maj+I.
+    DevTools,
+    /// Échap quand la page ne l'utilise pas (fermeture de la recherche, du plein écran).
+    Escape,
 }
 
 /// Messages du moteur vers le shell.
@@ -253,6 +284,32 @@ pub enum EngineMsg {
     HideControl { id: TabId },
     /// Message de la console de la page.
     Console { id: TabId, level: String, message: String },
+    /// L'onglet joue du son (ou plus) ; `muted` : son coupé.
+    Audible { id: TabId, playing: bool, muted: bool },
+    /// La page demande une autorisation ; `kind` : « camera », « microphone »,
+    /// « geolocation », « notifications », « clipboard », « midi »,
+    /// « sensors », « downloads », « autoplay », « window_management »,
+    /// « local_fonts », « file_access »… Réponse : [`ShellMsg::PermissionResult`].
+    PermissionRequest { id: TabId, request: u64, origin: String, kind: String },
+    /// La page entre dans son plein écran (vidéo) ou en sort.
+    PageFullscreen { id: TabId, fullscreen: bool },
+    /// Un téléchargement est demandé ; le moteur l'a annulé de son côté et le
+    /// confie au gestionnaire de téléchargements du shell.
+    Download {
+        id: TabId,
+        url: String,
+        referrer: Option<String>,
+        /// En-tête `Cookie` pour l'adresse, si le moteur le connaît.
+        cookies: Option<String>,
+        user_agent: Option<String>,
+        /// Nom de fichier proposé par le serveur ou le moteur.
+        filename: Option<String>,
+        size: Option<u64>,
+    },
+    /// Document que ce moteur n'affiche pas (PDF avec Servo).
+    OpenPdf { id: TabId, url: String },
+    /// Le zoom de la page a changé côté moteur (Ctrl+molette avec WebView2).
+    ZoomChanged { id: TabId, zoom: f32 },
     /// Requête réseau de l'onglet observé (voir [`ShellMsg::SetNetworkCapture`]).
     Request { id: TabId, url: String, method: String, kind: String, main_frame: bool, blocked: bool },
 }

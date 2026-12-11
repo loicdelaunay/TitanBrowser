@@ -13,7 +13,7 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// Version du schéma, dans `PRAGMA user_version`.
-const SCHEMA_VERSION: i32 = 3;
+const SCHEMA_VERSION: i32 = 4;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct HistoryEntry {
@@ -33,6 +33,19 @@ pub struct Bookmark {
     /// Dossier d'origine (« Barre de favoris/Dev »), vide pour la racine.
     pub folder: String,
     pub created: i64,
+    /// Place dans son dossier (glisser-déposer).
+    pub position: i64,
+}
+
+/// Autorisation donnée ou refusée à un site.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SitePermission {
+    /// Origine : « https://exemple.fr ».
+    pub origin: String,
+    /// « camera », « microphone », « geolocation », « notifications »…
+    pub kind: String,
+    pub allow: bool,
+    pub updated: i64,
 }
 
 /// Marque-page à importer d'un autre navigateur.
@@ -53,6 +66,8 @@ pub struct SessionTab {
     /// En veille : la page n'est pas chargée dans le moteur.
     pub hibernated: bool,
     pub zoom: f32,
+    /// Jamais mis en veille (choisi dans le menu de l'onglet).
+    pub keep_awake: bool,
 }
 
 /// Application web installée (PWA).
@@ -168,6 +183,27 @@ impl Store {
                  COMMIT;",
             )?;
         }
+        if version < 4 {
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE bookmarks ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
+                 UPDATE bookmarks SET position = id;
+                 ALTER TABLE session_tabs ADD COLUMN keep_awake INTEGER NOT NULL DEFAULT 0;
+                 CREATE TABLE site_permissions (
+                     origin TEXT NOT NULL,
+                     kind TEXT NOT NULL,
+                     allow INTEGER NOT NULL,
+                     updated INTEGER NOT NULL,
+                     PRIMARY KEY (origin, kind)
+                 );
+                 CREATE TABLE site_zoom (
+                     host TEXT PRIMARY KEY,
+                     zoom REAL NOT NULL
+                 );
+                 PRAGMA user_version = 4;
+                 COMMIT;",
+            )?;
+        }
         Ok(Self { conn })
     }
 
@@ -179,8 +215,8 @@ impl Store {
         tx.execute("DELETE FROM session_tabs", [])?;
         {
             let mut insert = tx.prepare_cached(
-                "INSERT INTO session_tabs (position, url, title, active, hibernated, zoom)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO session_tabs (position, url, title, active, hibernated, zoom, keep_awake)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             )?;
             for (position, tab) in tabs.iter().enumerate() {
                 insert.execute(params![
@@ -189,7 +225,8 @@ impl Store {
                     tab.title,
                     tab.active,
                     tab.hibernated,
-                    tab.zoom as f64
+                    tab.zoom as f64,
+                    tab.keep_awake
                 ])?;
             }
         }
@@ -199,7 +236,7 @@ impl Store {
 
     pub fn load_session(&self) -> Result<Vec<SessionTab>> {
         let mut statement = self.conn.prepare_cached(
-            "SELECT url, title, active, hibernated, zoom FROM session_tabs ORDER BY position",
+            "SELECT url, title, active, hibernated, zoom, keep_awake FROM session_tabs ORDER BY position",
         )?;
         let rows = statement.query_map([], |row| {
             Ok(SessionTab {
@@ -208,6 +245,7 @@ impl Store {
                 active: row.get(2)?,
                 hibernated: row.get(3)?,
                 zoom: row.get::<_, f64>(4)? as f32,
+                keep_awake: row.get(5)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -370,7 +408,8 @@ impl Store {
     /// existe déjà (il garde alors son dossier).
     pub fn add_bookmark(&self, url: &str, title: &str, folder: &str, now: i64) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO bookmarks (url, title, folder, created) VALUES (?1, ?2, ?3, ?4)
+            "INSERT INTO bookmarks (url, title, folder, created, position)
+             VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(position), 0) + 1 FROM bookmarks))
              ON CONFLICT(url) DO UPDATE SET title = excluded.title",
             params![url, title, folder, now],
         )?;
@@ -382,11 +421,12 @@ impl Store {
         Ok(())
     }
 
-    /// Tous les marque-pages dans leur ordre d'ajout, qui est aussi celui
-    /// des navigateurs dont ils ont été importés.
+    /// Tous les marque-pages dans leur ordre (celui de l'ajout, qui est aussi
+    /// celui des navigateurs dont ils ont été importés, puis du glisser-déposer).
     pub fn all_bookmarks(&self) -> Result<Vec<Bookmark>> {
-        let mut statement =
-            self.conn.prepare_cached("SELECT id, url, title, folder, created FROM bookmarks ORDER BY id")?;
+        let mut statement = self
+            .conn
+            .prepare_cached("SELECT id, url, title, folder, created, position FROM bookmarks ORDER BY position, id")?;
         let rows = statement.query_map([], bookmark_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -417,14 +457,14 @@ impl Store {
         Ok(found.is_some())
     }
 
-    /// Marque-pages groupés par dossier (la racine d'abord), les plus récents
-    /// d'abord dans chaque dossier.
+    /// Marque-pages groupés par dossier (la racine d'abord), dans leur ordre
+    /// à l'intérieur de chaque dossier.
     pub fn bookmarks(&self, query: &str, limit: usize) -> Result<Vec<Bookmark>> {
         let mut statement = self.conn.prepare_cached(
-            "SELECT id, url, title, folder, created FROM bookmarks
+            "SELECT id, url, title, folder, created, position FROM bookmarks
              WHERE ?1 = '' OR url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\'
                 OR folder LIKE ?1 ESCAPE '\\'
-             ORDER BY folder <> '', folder COLLATE NOCASE, created DESC, id DESC LIMIT ?2",
+             ORDER BY folder <> '', folder COLLATE NOCASE, position, id LIMIT ?2",
         )?;
         let rows = statement.query_map(params![like_pattern(query), limit as i64], bookmark_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -437,7 +477,8 @@ impl Store {
         let mut added = 0;
         {
             let mut insert = tx.prepare_cached(
-                "INSERT OR IGNORE INTO bookmarks (url, title, folder, created) VALUES (?1, ?2, ?3, ?4)",
+                "INSERT OR IGNORE INTO bookmarks (url, title, folder, created, position)
+                 VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(position), 0) + 1 FROM bookmarks))",
             )?;
             for bookmark in bookmarks {
                 added += insert.execute(params![
@@ -451,6 +492,111 @@ impl Store {
         tx.commit()?;
         Ok(added)
     }
+
+    /// Déplace un marque-page dans `folder`, juste avant `before` (n'importe
+    /// quel autre marque-page) ou, sans `before`, après le dernier de ce
+    /// dossier. L'ordre est global : les dossiers de la barre, placés selon
+    /// leur premier marque-page, gardent leur place.
+    pub fn move_bookmark(&mut self, id: i64, folder: &str, before: Option<i64>) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let all: Vec<(i64, String)> = {
+            let mut statement = tx.prepare_cached("SELECT id, folder FROM bookmarks ORDER BY position, id")?;
+            let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let mut order: Vec<i64> = all.iter().map(|(other, _)| *other).filter(|other| *other != id).collect();
+        let at = match before.and_then(|before| order.iter().position(|other| *other == before)) {
+            Some(at) => at,
+            None => all
+                .iter()
+                .filter(|(other, other_folder)| *other != id && other_folder == folder)
+                .filter_map(|(other, _)| order.iter().position(|o| o == other))
+                .max()
+                .map_or(order.len(), |last| last + 1),
+        };
+        order.insert(at, id);
+        tx.execute("UPDATE bookmarks SET folder = ?1 WHERE id = ?2", params![folder, id])?;
+        {
+            let mut update = tx.prepare_cached("UPDATE bookmarks SET position = ?1 WHERE id = ?2")?;
+            for (position, id) in order.iter().enumerate() {
+                update.execute(params![position as i64 + 1, id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    // --- Autorisations des sites -------------------------------------------
+
+    /// Décision enregistrée pour un site, s'il y en a une.
+    pub fn permission(&self, origin: &str, kind: &str) -> Result<Option<bool>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT allow FROM site_permissions WHERE origin = ?1 AND kind = ?2")?
+            .query_row(params![origin, kind], |row| row.get(0))
+            .optional()?)
+    }
+
+    pub fn set_permission(&self, origin: &str, kind: &str, allow: bool, now: i64) -> Result<()> {
+        self.conn
+            .prepare_cached(
+                "INSERT INTO site_permissions (origin, kind, allow, updated) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(origin, kind) DO UPDATE SET allow = excluded.allow, updated = excluded.updated",
+            )?
+            .execute(params![origin, kind, allow, now])?;
+        Ok(())
+    }
+
+    pub fn remove_permission(&self, origin: &str, kind: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM site_permissions WHERE origin = ?1 AND kind = ?2", params![origin, kind])?;
+        Ok(())
+    }
+
+    /// Toutes les décisions, par site.
+    pub fn permissions(&self) -> Result<Vec<SitePermission>> {
+        let mut statement = self
+            .conn
+            .prepare_cached("SELECT origin, kind, allow, updated FROM site_permissions ORDER BY origin, kind")?;
+        let rows = statement.query_map([], |row| {
+            Ok(SitePermission { origin: row.get(0)?, kind: row.get(1)?, allow: row.get(2)?, updated: row.get(3)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    // --- Zoom par site -------------------------------------------------------
+
+    pub fn site_zoom(&self, host: &str) -> Result<Option<f32>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT zoom FROM site_zoom WHERE host = ?1")?
+            .query_row(params![host], |row| row.get::<_, f64>(0))
+            .optional()?
+            .map(|zoom| zoom as f32))
+    }
+
+    /// `None` : le site revient au zoom par défaut.
+    pub fn set_site_zoom(&self, host: &str, zoom: Option<f32>) -> Result<()> {
+        match zoom {
+            Some(zoom) => self
+                .conn
+                .prepare_cached(
+                    "INSERT INTO site_zoom (host, zoom) VALUES (?1, ?2)
+                     ON CONFLICT(host) DO UPDATE SET zoom = excluded.zoom",
+                )?
+                .execute(params![host, zoom as f64])?,
+            None => self.conn.execute("DELETE FROM site_zoom WHERE host = ?1", params![host])?,
+        };
+        Ok(())
+    }
+
+    pub fn clear_site_zooms(&self) -> Result<()> {
+        self.conn.execute("DELETE FROM site_zoom", [])?;
+        Ok(())
+    }
+
+    pub fn site_zoom_count(&self) -> usize {
+        self.conn.query_row("SELECT COUNT(*) FROM site_zoom", [], |row| row.get::<_, i64>(0)).unwrap_or(0) as usize
+    }
 }
 
 fn bookmark_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bookmark> {
@@ -460,6 +606,7 @@ fn bookmark_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bookmark> {
         title: row.get(2)?,
         folder: row.get(3)?,
         created: row.get(4)?,
+        position: row.get(5)?,
     })
 }
 
@@ -528,6 +675,50 @@ mod tests {
 
     fn store() -> Store {
         Store::in_memory().unwrap()
+    }
+
+    #[test]
+    fn bookmarks_can_be_moved_between_and_within_folders() {
+        let mut s = store();
+        for (i, name) in ["a", "b", "c"].iter().enumerate() {
+            s.add_bookmark(&format!("https://{name}.test/"), name, "Barre", i as i64).unwrap();
+        }
+        s.add_bookmark("https://d.test/", "d", "Autre", 9).unwrap();
+        let id = |s: &Store, title: &str| s.all_bookmarks().unwrap().into_iter().find(|b| b.title == title).unwrap().id;
+        let titles = |s: &Store, folder: &str| -> Vec<String> {
+            s.all_bookmarks().unwrap().into_iter().filter(|b| b.folder == folder).map(|b| b.title).collect()
+        };
+        // c avant a, puis d (autre dossier) entre a et b, puis b à la fin.
+        let (a, b, c, d) = (id(&s, "a"), id(&s, "b"), id(&s, "c"), id(&s, "d"));
+        s.move_bookmark(c, "Barre", Some(a)).unwrap();
+        assert_eq!(titles(&s, "Barre"), ["c", "a", "b"]);
+        s.move_bookmark(d, "Barre", Some(b)).unwrap();
+        assert_eq!(titles(&s, "Barre"), ["c", "a", "d", "b"]);
+        assert!(titles(&s, "Autre").is_empty());
+        s.move_bookmark(c, "Barre", None).unwrap();
+        assert_eq!(titles(&s, "Barre"), ["a", "d", "b", "c"]);
+        // Un nouveau marque-page va à la fin.
+        s.add_bookmark("https://e.test/", "e", "Barre", 10).unwrap();
+        assert_eq!(titles(&s, "Barre").last().map(String::as_str), Some("e"));
+    }
+
+    #[test]
+    fn permissions_and_site_zoom_are_remembered() {
+        let s = store();
+        assert_eq!(s.permission("https://a.test", "camera").unwrap(), None);
+        s.set_permission("https://a.test", "camera", true, 1).unwrap();
+        s.set_permission("https://a.test", "camera", false, 2).unwrap();
+        s.set_permission("https://b.test", "geolocation", true, 3).unwrap();
+        assert_eq!(s.permission("https://a.test", "camera").unwrap(), Some(false));
+        assert_eq!(s.permissions().unwrap().len(), 2);
+        s.remove_permission("https://a.test", "camera").unwrap();
+        assert_eq!(s.permission("https://a.test", "camera").unwrap(), None);
+
+        s.set_site_zoom("a.test", Some(1.25)).unwrap();
+        assert_eq!(s.site_zoom("a.test").unwrap(), Some(1.25));
+        assert_eq!(s.site_zoom_count(), 1);
+        s.set_site_zoom("a.test", None).unwrap();
+        assert_eq!(s.site_zoom("a.test").unwrap(), None);
     }
 
     #[test]
@@ -607,9 +798,10 @@ mod tests {
 
         let all = s.bookmarks("", 10).unwrap();
         assert_eq!(all.len(), 2);
-        assert_eq!(all[0].url, "https://b.test/");
-        assert_eq!(all[1].title, "A renommé");
-        assert_eq!(all[1].created, 10);
+        // Ordre d'ajout ; la mise à jour garde la place et la date.
+        assert_eq!(all[1].url, "https://b.test/");
+        assert_eq!(all[0].title, "A renommé");
+        assert_eq!(all[0].created, 10);
         assert_eq!(s.bookmarks("renom", 10).unwrap().len(), 1);
 
         s.remove_bookmark("https://a.test/").unwrap();
@@ -673,9 +865,9 @@ mod tests {
     fn session_round_trips_in_order() {
         let mut s = store();
         let tabs = vec![
-            SessionTab { url: "titanfox://settings".into(), title: "Réglages".into(), active: false, hibernated: false, zoom: 1.0 },
-            SessionTab { url: "https://a.test/".into(), title: "A".into(), active: true, hibernated: false, zoom: 1.25 },
-            SessionTab { url: "https://b.test/".into(), title: "B".into(), active: false, hibernated: true, zoom: 1.0 },
+            SessionTab { url: "titanfox://settings".into(), title: "Réglages".into(), active: false, hibernated: false, zoom: 1.0, keep_awake: false },
+            SessionTab { url: "https://a.test/".into(), title: "A".into(), active: true, hibernated: false, zoom: 1.25, keep_awake: true },
+            SessionTab { url: "https://b.test/".into(), title: "B".into(), active: false, hibernated: true, zoom: 1.0, keep_awake: false },
         ];
         s.save_session(&tabs).unwrap();
         assert_eq!(s.load_session().unwrap(), tabs);

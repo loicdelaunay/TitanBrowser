@@ -6,7 +6,7 @@
 # exÃ©cutables communiquent par IPC (shared/ipc).
 [workspace]
 resolver = "3"
-members = ["shell", "shared/ipc", "shared/host", "webview"]
+members = ["shell", "shared/ipc", "shared/host", "shared/downloads", "webview"]
 exclude = ["engine", ".scratch"]
 
 [profile.dev]

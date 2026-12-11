@@ -17,6 +17,9 @@ mod vk {
     pub const F4: u32 = 0x73;
     pub const F5: u32 = 0x74;
     pub const F6: u32 = 0x75;
+    pub const F3: u32 = 0x72;
+    pub const F11: u32 = 0x7A;
+    pub const F12: u32 = 0x7B;
     pub const OEM_PLUS: u32 = 0xBB;
     pub const OEM_COMMA: u32 = 0xBC;
     pub const OEM_MINUS: u32 = 0xBD;
@@ -41,6 +44,9 @@ pub fn from_virtual_key(key: u32, ctrl: bool, shift: bool, alt: bool) -> Option<
             _ if letter('D') => Some(Shortcut::ToggleBookmark),
             _ if letter('H') => Some(Shortcut::ShowHistory),
             _ if letter('R') => Some(Shortcut::Reload),
+            _ if letter('F') => Some(Shortcut::Find),
+            _ if letter('P') => Some(Shortcut::Print),
+            _ if letter('J') => Some(Shortcut::ShowDownloads),
             vk::OEM_COMMA => Some(Shortcut::ShowSettings),
             vk::OEM_PLUS | vk::ADD => Some(Shortcut::ZoomIn),
             vk::OEM_MINUS | vk::SUBTRACT => Some(Shortcut::ZoomOut),
@@ -54,6 +60,9 @@ pub fn from_virtual_key(key: u32, ctrl: bool, shift: bool, alt: bool) -> Option<
             _ if letter('T') => Some(Shortcut::ReopenClosedTab),
             vk::TAB => Some(Shortcut::PreviousTab),
             _ if letter('O') => Some(Shortcut::ShowBookmarks),
+            _ if letter('N') => Some(Shortcut::NewPrivateWindow),
+            _ if letter('B') => Some(Shortcut::ToggleBookmarksBar),
+            _ if letter('I') => Some(Shortcut::DevTools),
             vk::OEM_PLUS => Some(Shortcut::ZoomIn),
             _ => None,
         },
@@ -63,7 +72,14 @@ pub fn from_virtual_key(key: u32, ctrl: bool, shift: bool, alt: bool) -> Option<
             _ if letter('D') => Some(Shortcut::FocusAddressBar),
             _ => None,
         },
+        (false, true, false) => match key {
+            vk::F3 => Some(Shortcut::FindPrevious),
+            _ => None,
+        },
         (false, false, false) => match key {
+            vk::F3 => Some(Shortcut::FindNext),
+            vk::F11 => Some(Shortcut::Fullscreen),
+            vk::F12 => Some(Shortcut::DevTools),
             vk::F5 => Some(Shortcut::Reload),
             vk::F6 => Some(Shortcut::FocusAddressBar),
             vk::BROWSER_BACK => Some(Shortcut::Back),
@@ -89,13 +105,16 @@ mod tests {
         assert_eq!(from_virtual_key(0x31, true, false, false), Some(Shortcut::SelectTab(0)));
         assert_eq!(from_virtual_key(0x39, true, false, false), Some(Shortcut::SelectTab(u8::MAX)));
         assert_eq!(from_virtual_key(vk::OEM_MINUS, true, false, false), Some(Shortcut::ZoomOut));
+        assert_eq!(from_virtual_key('F' as u32, true, false, false), Some(Shortcut::Find));
+        assert_eq!(from_virtual_key(vk::F3, false, true, false), Some(Shortcut::FindPrevious));
+        assert_eq!(from_virtual_key(vk::F11, false, false, false), Some(Shortcut::Fullscreen));
+        assert_eq!(from_virtual_key('N' as u32, true, true, false), Some(Shortcut::NewPrivateWindow));
     }
 
     #[test]
     fn page_keys_are_left_alone() {
         // Ctrl+C, Ctrl+F, lettres seules, Alt+F4 : la page ou le système les traitent.
         assert_eq!(from_virtual_key('C' as u32, true, false, false), None);
-        assert_eq!(from_virtual_key('F' as u32, true, false, false), None);
         assert_eq!(from_virtual_key('T' as u32, false, false, false), None);
         assert_eq!(from_virtual_key(vk::F4, false, false, true), None);
     }

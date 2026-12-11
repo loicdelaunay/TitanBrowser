@@ -90,6 +90,10 @@ pub fn shortcut(event: &KeyEvent, state: ModifiersState) -> Option<Shortcut> {
             (WinitNamedKey::F4, true, false, false) => Some(Shortcut::CloseTab),
             (WinitNamedKey::F5, _, _, false) => Some(Shortcut::Reload),
             (WinitNamedKey::F6, false, false, false) => Some(Shortcut::FocusAddressBar),
+            (WinitNamedKey::F3, false, false, false) => Some(Shortcut::FindNext),
+            (WinitNamedKey::F3, false, true, false) => Some(Shortcut::FindPrevious),
+            (WinitNamedKey::F11, false, false, false) => Some(Shortcut::Fullscreen),
+            (WinitNamedKey::F12, false, false, false) => Some(Shortcut::DevTools),
             (WinitNamedKey::ArrowLeft, false, false, true) => Some(Shortcut::Back),
             (WinitNamedKey::ArrowRight, false, false, true) => Some(Shortcut::Forward),
             (WinitNamedKey::BrowserBack, ..) => Some(Shortcut::Back),
@@ -149,6 +153,12 @@ pub fn shortcut(event: &KeyEvent, state: ModifiersState) -> Option<Shortcut> {
         ("r", true, _, false) => Some(Shortcut::Reload),
         ("+" | "=", true, _, false) => Some(Shortcut::ZoomIn),
         ("-", true, false, false) => Some(Shortcut::ZoomOut),
+        ("f", true, false, false) => Some(Shortcut::Find),
+        ("p", true, false, false) => Some(Shortcut::Print),
+        ("j", true, false, false) => Some(Shortcut::ShowDownloads),
+        ("n", true, true, false) => Some(Shortcut::NewPrivateWindow),
+        ("b", true, true, false) => Some(Shortcut::ToggleBookmarksBar),
+        ("i", true, true, false) => Some(Shortcut::DevTools),
         _ => None,
     }
 }

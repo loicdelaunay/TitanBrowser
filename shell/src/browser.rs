@@ -4,6 +4,9 @@
 mod bookmarks_bar;
 mod chrome;
 mod dialogs;
+mod extensions_page;
+mod downloads;
+mod find;
 mod inspector;
 mod inspector_js;
 mod install;
@@ -11,6 +14,7 @@ mod menus;
 mod omnibox_ui;
 mod overlay;
 mod pages;
+mod permissions;
 mod session;
 mod settings_page;
 mod tools;
@@ -75,6 +79,13 @@ actions!(
         ToggleBookmarksBar,
         ToggleInspector,
         DismissOverlay,
+        ToggleFullscreen,
+        Find,
+        FindNext,
+        FindPrevious,
+        Print,
+        NewPrivateWindow,
+        ShowDownloads,
     ]
 );
 
@@ -83,7 +94,7 @@ actions!(
 /// [`EngineMsg::Shortcut`].
 pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
     // « secondary » : Commande sur macOS, Ctrl ailleurs.
-    let bindings: [(&str, Box<dyn Action>); 37] = [
+    let bindings: [(&str, Box<dyn Action>); 44] = [
         ("secondary-t", Box::new(NewTab)),
         ("secondary-w", Box::new(CloseTab)),
         ("secondary-f4", Box::new(CloseTab)),
@@ -121,6 +132,13 @@ pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
         ("f12", Box::new(ToggleInspector)),
         ("secondary-shift-i", Box::new(ToggleInspector)),
         ("escape", Box::new(DismissOverlay)),
+        ("f11", Box::new(ToggleFullscreen)),
+        ("secondary-f", Box::new(Find)),
+        ("f3", Box::new(FindNext)),
+        ("shift-f3", Box::new(FindPrevious)),
+        ("secondary-p", Box::new(Print)),
+        ("secondary-shift-n", Box::new(NewPrivateWindow)),
+        ("secondary-j", Box::new(ShowDownloads)),
     ];
     bindings
         .into_iter()
@@ -179,6 +197,15 @@ fn host_of(url: &str) -> Option<String> {
     url::Url::parse(url).ok()?.host_str().map(|host| host.trim_start_matches("www.").to_owned())
 }
 
+/// Plein écran en cours.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Fullscreen {
+    /// F11 : barres masquées, révélées en approchant le haut de l'écran.
+    Browser,
+    /// Demandé par la page (vidéo) : rien d'autre que la page.
+    Page,
+}
+
 /// Ce que montre la fenêtre.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mode {
@@ -186,6 +213,11 @@ pub enum Mode {
     Main,
     /// Une application web installée, dans sa propre fenêtre.
     App(InstalledApp),
+    /// Navigation privée : ni historique, ni session, ni cookies conservés.
+    Private,
+    /// Fenêtre ouverte avec le WebView du système quand Servo ne sait pas
+    /// faire : lecteur PDF, impression. `print` : imprimer une fois chargée.
+    Viewer { print: bool },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -220,6 +252,12 @@ struct Tab {
     favicon: Option<Arc<Image>>,
     /// Domaines bloqués sur la page, avec leur nombre de requêtes.
     blocked_hosts: Vec<(String, u32)>,
+    /// Jamais mis en veille (menu de l'onglet).
+    keep_awake: bool,
+    /// La page joue du son.
+    audible: bool,
+    /// Son coupé par l'utilisateur.
+    muted: bool,
 }
 
 impl Tab {
@@ -240,6 +278,9 @@ impl Tab {
             crashed: None,
             favicon: None,
             blocked_hosts: Vec::new(),
+            keep_awake: false,
+            audible: false,
+            muted: false,
         }
     }
 
@@ -260,8 +301,10 @@ impl Tab {
             None => Self {
                 title: saved.title.clone(),
                 zoom: saved.zoom,
-                // Rechargé seulement quand on l'affiche.
-                hibernated: true,
+                keep_awake: saved.keep_awake,
+                // Rechargé seulement quand on l'affiche, sauf s'il ne doit
+                // jamais être en veille.
+                hibernated: !saved.keep_awake,
                 loading: false,
                 ..Self::web(id, saved.url.clone())
             },
@@ -343,6 +386,8 @@ pub struct Browser {
     page_search: Entity<TextInput>,
     new_tab_search: Entity<TextInput>,
     settings_search: Entity<TextInput>,
+    /// Adresse d'une liste de filtres à ajouter (réglages du bloqueur).
+    filter_list_input: Entity<TextInput>,
     page_data: PageData,
     confirm_clear_history: bool,
     settings_category: usize,
@@ -395,6 +440,35 @@ pub struct Browser {
     console: HashMap<TabId, Vec<inspector::ConsoleLine>>,
     /// Requêtes de l'onglet inspecté.
     network: Vec<inspector::NetRow>,
+    fullscreen: Option<Fullscreen>,
+    /// Plein écran F11 : barres affichées tant que la souris est dessus.
+    chrome_revealed: bool,
+    /// Barre de recherche dans la page.
+    find: Option<find::FindBar>,
+    find_subscription: Option<Subscription>,
+    /// Demandes d'autorisation des pages, en attente de réponse.
+    permission_prompts: Vec<permissions::PermissionPrompt>,
+    permission_rect: Rc<Cell<Option<Rect>>>,
+    /// Glisser-déposer d'un onglet : place d'insertion (0 … nombre d'onglets).
+    tab_drop: Option<usize>,
+    /// Glisser-déposer d'un favori dans la barre.
+    bar_drop: Option<bookmarks_bar::BarDrop>,
+    /// Navigation privée : autorisations accordées « toujours », le temps de la fenêtre.
+    private_permissions: HashMap<(String, String), bool>,
+    /// Un téléchargement a été lancé : le bouton reste dans la barre d'outils.
+    downloads_seen: bool,
+    /// Il y avait un téléchargement en cours au dernier passage.
+    downloads_active_before: bool,
+    /// Adresse à télécharger (page des téléchargements).
+    download_input: Entity<TextInput>,
+    /// Point d'ancrage du panneau des téléchargements.
+    download_button_at: Option<gpui::Point<Pixels>>,
+    _download_refresh: Option<Task<()>>,
+    /// Page des extensions.
+    extensions: extensions_page::ExtensionsState,
+    extension_input: Entity<TextInput>,
+    /// Une extension vient d'être installée : le moteur doit redémarrer.
+    pending_extensions_restart: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -421,6 +495,10 @@ impl Browser {
         let new_tab_search =
             cx.new(|cx| TextInput::new("Rechercher sur le Web ou saisir une adresse", window, cx));
         let settings_search = cx.new(|cx| TextInput::new("Rechercher un réglage", window, cx));
+        let filter_list_input = cx.new(|cx| TextInput::new("https://… adresse d'une liste de filtres", window, cx));
+        let download_input = cx.new(|cx| TextInput::new("Adresse d'un fichier ou lien magnet", window, cx));
+        let extension_input =
+            cx.new(|cx| TextInput::new("Adresse d'une extension du Chrome Web Store (chromewebstore.google.com/detail/…)", window, cx));
 
         let subscriptions = vec![
             cx.subscribe_in(&address, window, Self::on_address_event),
@@ -429,6 +507,21 @@ impl Browser {
             cx.subscribe_in(&settings_search, window, |_, _, event, _, cx| {
                 if let TextInputEvent::Changed(_) = event {
                     cx.notify();
+                }
+            }),
+            cx.subscribe_in(&extension_input, window, |this, _, event, _, cx| {
+                if let TextInputEvent::Submit(text) = event {
+                    this.install_extension_from_store(text.trim().to_owned(), cx);
+                }
+            }),
+            cx.subscribe_in(&download_input, window, |this, _, event, _, cx| {
+                if let TextInputEvent::Submit(_) = event {
+                    this.add_download_from_input(cx);
+                }
+            }),
+            cx.subscribe_in(&filter_list_input, window, |this, _, event, _, cx| {
+                if let TextInputEvent::Submit(_) = event {
+                    this.add_filter_list(cx);
                 }
             }),
             cx.observe_window_appearance(window, |this, window, cx| this.apply_theme(window, cx)),
@@ -468,6 +561,7 @@ impl Browser {
             page_search,
             new_tab_search,
             settings_search,
+            filter_list_input,
             page_data: PageData::default(),
             confirm_clear_history: false,
             settings_category: 0,
@@ -500,6 +594,23 @@ impl Browser {
             content_area: Rc::default(),
             console: HashMap::new(),
             network: Vec::new(),
+            fullscreen: None,
+            chrome_revealed: false,
+            find: None,
+            find_subscription: None,
+            permission_prompts: Vec::new(),
+            permission_rect: Rc::default(),
+            tab_drop: None,
+            bar_drop: None,
+            private_permissions: HashMap::new(),
+            downloads_seen: false,
+            downloads_active_before: false,
+            download_input,
+            download_button_at: None,
+            _download_refresh: None,
+            extensions: extensions_page::ExtensionsState::default(),
+            extension_input,
+            pending_extensions_restart: false,
             _subscriptions: subscriptions,
         };
         this.refresh_bar(cx);
@@ -518,12 +629,38 @@ impl Browser {
                 }
                 this.refresh_launch_at_login();
             },
+            Mode::Private | Mode::Viewer { .. } => this.open_initial_tabs(initial),
         }
         this.saved_session = this.session_snapshot();
         this.spawn_engine(window, cx);
         this.start_tick(window, cx);
+        this.start_download_refresh(window, cx);
         this.activate(this.active, window, cx);
         this
+    }
+
+    /// Redessine la fenêtre pendant les téléchargements (progression, vitesse).
+    fn start_download_refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self._download_refresh = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(downloads::REFRESH).await;
+                let alive = this.update(cx, |this, cx| {
+                    let showing = this.tabs.get(this.active).is_some_and(|tab| tab.content == TabContent::Page(InternalPage::Downloads))
+                        || matches!(this.overlay.as_ref().map(|o| &o.kind), Some(overlay::OverlayKind::Downloads));
+                    let active = cx.global::<crate::Downloads>().0.active_count() > 0;
+                    if active {
+                        this.downloads_seen = true;
+                    }
+                    if showing || active || this.downloads_active_before {
+                        cx.notify();
+                    }
+                    this.downloads_active_before = active;
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        }));
     }
 
     /// Onglets de départ : ceux demandés, sinon la session précédente.
@@ -531,7 +668,8 @@ impl Browser {
         let engine = self.settings().search_engine;
         let mut tabs: Vec<Tab> = Vec::new();
         let mut active = 0;
-        if self.settings().restore_session
+        if self.mode == Mode::Main
+            && self.settings().restore_session
             && let Some(saved) = self.store.as_ref().and_then(|s| s.load_session().ok())
         {
             for (index, entry) in saved.iter().enumerate() {
@@ -562,11 +700,21 @@ impl Browser {
         matches!(self.mode, Mode::App(_))
     }
 
+    /// Fenêtre de navigation privée.
+    pub fn is_private(&self) -> bool {
+        self.mode == Mode::Private
+    }
+
+    /// Fenêtre principale du navigateur (ni application, ni navigation privée).
+    pub fn is_main(&self) -> bool {
+        self.mode == Mode::Main
+    }
+
     /// Identifiant de l'application web montrée par cette fenêtre.
     pub fn app_id(&self) -> Option<i64> {
         match &self.mode {
             Mode::App(app) => Some(app.id),
-            Mode::Main => None,
+            Mode::Main | Mode::Private | Mode::Viewer { .. } => None,
         }
     }
 
@@ -586,7 +734,7 @@ impl Browser {
     /// Appelé quand l'utilisateur ferme la fenêtre. `false` : elle reste
     /// ouverte (masquée, en mode arrière-plan).
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.is_app() {
+        if self.mode != Mode::Main {
             return true;
         }
         self.save_session(true);
@@ -665,6 +813,9 @@ impl Browser {
         self.engine_task = None;
         self.sent_bounds = None;
         self.adblock_rules = None;
+        // Les demandes en attente partent avec l'ancien moteur.
+        self.permission_prompts.clear();
+        self.permission_rect.set(None);
         for tab in &mut self.tabs {
             tab.in_engine = false;
             tab.crashed = None;
@@ -677,9 +828,14 @@ impl Browser {
         let (gpu, suffix) = match &self.mode {
             Mode::Main => (GpuPreference::Auto, String::new()),
             Mode::App(app) => (app.gpu, format!("-app-{}", app.id)),
+            Mode::Private => (GpuPreference::Auto, format!("-private-{window_id}")),
+            Mode::Viewer { .. } => (GpuPreference::Auto, format!("-viewer-{window_id}")),
         };
         let cache_size = self.settings().cache_size_mb;
-        let kind = self.settings().engine;
+        // Lecteur et impression : toujours le WebView du système.
+        let kind = if matches!(self.mode, Mode::Viewer { .. }) { EngineKind::System } else { self.settings().engine };
+        let private_env: Vec<(&'static str, String)> =
+            if self.is_private() { vec![(titanfox_ipc::ENV_PRIVATE, "1".to_owned())] } else { Vec::new() };
         self.engine_name = None;
         self.native_ui = false;
         let spawned = match kind {
@@ -692,12 +848,13 @@ impl Browser {
                 let gpu = if self.servo_gpu_fallback { GpuPreference::Auto } else { gpu };
                 let executable = platform::engine_for_gpu(&executable, &self.profile.data_dir, gpu);
                 let log_name = format!("engine{suffix}.log");
-                Engine::spawn(window_id, &executable, &self.profile, cache_size, &log_name, devtools, Vec::new())
+                Engine::spawn(window_id, &executable, &self.profile, cache_size, &log_name, devtools, private_env.clone())
             }),
             EngineKind::System => webview_executable().and_then(|executable| {
                 // WebView2 choisit son GPU d'après une option de Chromium.
                 let gpu = if gpu == GpuPreference::Auto { self.settings().gpu } else { gpu };
                 let mut env = vec![(titanfox_ipc::ENV_GPU, gpu_name(gpu).to_owned())];
+                env.extend(private_env.clone());
                 if self.settings().webview_extensions {
                     env.push((titanfox_ipc::ENV_EXTENSIONS, "1".to_owned()));
                 }
@@ -760,10 +917,18 @@ impl Browser {
         tab.hibernated = false;
         tab.crashed = None;
         tab.loading = true;
-        let (id, url, zoom) = (tab.id, tab.url.clone(), tab.zoom);
+        tab.audible = false;
+        let url = tab.url.clone();
+        let zoom = self.zoom_for_url(&url);
+        let tab = &mut self.tabs[index];
+        tab.zoom = zoom;
+        let (id, muted) = (tab.id, tab.muted);
         self.send(ShellMsg::CreateTab { id, url, background: !active });
-        if zoom != 1.0 {
+        if (zoom - 1.0).abs() > 0.001 {
             self.send(ShellMsg::SetZoom { id, zoom });
+        }
+        if muted {
+            self.send(ShellMsg::SetMuted { id, muted });
         }
     }
 
@@ -773,7 +938,9 @@ impl Browser {
         // Le choix enregistré dans Windows compte, pas seulement le réglage
         // de ce profil : il vaut pour l'exécutable du moteur.
         let requested = match &self.mode {
-            Mode::Main => engine_executable().map_or(GpuPreference::Auto, |exe| platform::gpu_preference_of(&exe)),
+            Mode::Main | Mode::Private | Mode::Viewer { .. } => {
+                engine_executable().map_or(GpuPreference::Auto, |exe| platform::gpu_preference_of(&exe))
+            },
             Mode::App(app) => app.gpu,
         };
         self.engine_state == EngineState::Starting
@@ -920,8 +1087,16 @@ impl Browser {
                 if self.tabs[index].url != url {
                     self.tabs[index].title.clear();
                 }
+                let host_changed = host_of(&self.tabs[index].url) != host_of(&url);
                 self.tabs[index].url = url.clone();
-                if is_web_url(&url) {
+                if host_changed {
+                    // Les demandes de l'ancien site n'ont plus lieu d'être.
+                    self.drop_permission_prompts(id);
+                    // Chaque site retrouve son zoom.
+                    let zoom = self.zoom_for_url(&url);
+                    self.apply_zoom(index, zoom, false);
+                }
+                if is_web_url(&url) && !self.is_private() {
                     self.with_store(|store| store.record_visit(&url, "", now()));
                 }
                 if index == self.active {
@@ -932,10 +1107,21 @@ impl Browser {
                 let Some(index) = self.index_of(id) else { return };
                 let title = title.unwrap_or_default();
                 let url = self.tabs[index].url.clone();
-                if !title.is_empty() && is_web_url(&url) {
+                if !title.is_empty() && is_web_url(&url) && !self.is_private() {
                     self.with_store(|store| store.set_history_title(&url, &title));
                 }
                 self.tabs[index].title = title;
+            },
+            EngineMsg::LoadStateChanged { id, state } if state == LoadState::Complete
+                && self.mode == (Mode::Viewer { print: true })
+                && self.tabs.get(self.active).is_some_and(|tab| tab.id == id) =>
+            {
+                // Fenêtre ouverte pour imprimer : une seule fois.
+                self.mode = Mode::Viewer { print: false };
+                if let Some(index) = self.index_of(id) {
+                    self.tabs[index].loading = false;
+                }
+                self.send(ShellMsg::Print { id });
             },
             EngineMsg::LoadStateChanged { id, state } => {
                 if let Some(index) = self.index_of(id) {
@@ -943,6 +1129,10 @@ impl Browser {
                     if state == LoadState::Started {
                         self.tabs[index].blocked_hosts.clear();
                     }
+                }
+                // Page chargée ou rechargée : les surlignages sont à refaire.
+                if state == LoadState::Complete && self.find.as_ref().is_some_and(|find| find.tab == id) {
+                    self.refresh_find(cx);
                 }
             },
             EngineMsg::HistoryChanged { id, can_go_back, can_go_forward } => {
@@ -992,6 +1182,8 @@ impl Browser {
                 self.close_suggestions(cx);
             },
             EngineMsg::ContentPointerDown => {
+                // Plein écran F11 : un clic dans la page range les barres.
+                self.chrome_revealed = false;
                 self.close_overlay(cx);
                 self.close_suggestions(cx);
             },
@@ -1060,6 +1252,39 @@ impl Browser {
             EngineMsg::ScreenshotResult { request, result } => {
                 self.on_engine_result(request, result, window, cx)
             },
+            EngineMsg::PermissionRequest { id, request, origin, kind } => {
+                self.on_permission_request(id, request, origin, kind, cx);
+            },
+            EngineMsg::Audible { id, playing, muted } => {
+                if let Some(index) = self.index_of(id) {
+                    self.tabs[index].audible = playing;
+                    self.tabs[index].muted = muted;
+                }
+            },
+            EngineMsg::ZoomChanged { id, zoom } => {
+                // Ctrl+molette dans la page (WebView du système).
+                if let Some(index) = self.index_of(id)
+                    && (self.tabs[index].zoom - zoom).abs() > 0.001
+                {
+                    self.tabs[index].zoom = zoom;
+                    self.remember_zoom(index);
+                }
+            },
+            EngineMsg::PageFullscreen { id, fullscreen } => {
+                if self.index_of(id) == Some(self.active) {
+                    self.set_page_fullscreen(fullscreen, window, cx);
+                } else if fullscreen {
+                    // Seule la page affichée peut passer en plein écran.
+                    self.send(ShellMsg::ExitPageFullscreen { id });
+                }
+            },
+            EngineMsg::OpenPdf { url, .. } => {
+                // Servo n'affiche pas les PDF : lecteur du WebView du système.
+                crate::open_viewer_window(url, false, cx);
+            },
+            EngineMsg::Download { url, referrer, cookies, user_agent, filename, .. } => {
+                self.start_download(url, referrer, cookies, user_agent, filename, cx);
+            },
         }
         self.update_window_title(window);
         cx.notify();
@@ -1084,7 +1309,81 @@ impl Browser {
             Shortcut::Back => self.go_back(cx),
             Shortcut::Forward => self.go_forward(cx),
             Shortcut::SelectTab(index) => self.select_tab(index as usize, window, cx),
+            Shortcut::Escape => self.close_find(cx),
+            Shortcut::Find => self.open_find(window, cx),
+            Shortcut::FindNext => self.find_step(1, window, cx),
+            Shortcut::FindPrevious => self.find_step(-1, window, cx),
+            Shortcut::Fullscreen => self.toggle_fullscreen(window, cx),
+            Shortcut::DevTools => self.toggle_inspector(window, cx),
+            Shortcut::ToggleBookmarksBar => self.toggle_bookmarks_bar(cx),
+            Shortcut::NewPrivateWindow => crate::open_private_window(Vec::new(), cx),
+            Shortcut::Print => self.print(cx),
+            Shortcut::ShowDownloads => self.show_downloads(window, cx),
+
         }
+    }
+
+    // --- Impression ---------------------------------------------------------
+
+    /// Ctrl+P : boîte d'impression du WebView du système. Avec Servo, la page
+    /// s'ouvre dans une fenêtre du WebView du système, qui imprime.
+    fn print(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_web_tab() else { return };
+        let (id, url) = (tab.id, tab.url.clone());
+        let system = matches!(self.mode, Mode::Viewer { .. }) || self.settings().engine == EngineKind::System;
+        if system {
+            self.send(ShellMsg::Print { id });
+        } else if is_web_url(&url) || url.starts_with("file:") {
+            self.notice = Some("Servo ne sait pas encore imprimer : la page s'ouvre avec le WebView du système.".into());
+            crate::open_viewer_window(url, true, cx);
+            cx.notify();
+        }
+    }
+
+    // --- Plein écran ------------------------------------------------------
+
+    /// F11 : plein écran du navigateur, ou sortie de tout plein écran.
+    fn toggle_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.fullscreen {
+            None => {
+                self.fullscreen = Some(Fullscreen::Browser);
+                self.chrome_revealed = false;
+                if !window.is_fullscreen() {
+                    window.toggle_fullscreen();
+                }
+            },
+            Some(Fullscreen::Page) => {
+                if let Some(tab) = self.tabs.get(self.active) {
+                    self.send(ShellMsg::ExitPageFullscreen { id: tab.id });
+                }
+                self.exit_fullscreen(window);
+            },
+            Some(Fullscreen::Browser) => self.exit_fullscreen(window),
+        }
+        self.close_overlay(cx);
+        cx.notify();
+    }
+
+    fn exit_fullscreen(&mut self, window: &mut Window) {
+        self.fullscreen = None;
+        self.chrome_revealed = false;
+        if window.is_fullscreen() {
+            window.toggle_fullscreen();
+        }
+    }
+
+    /// La page affichée entre dans son plein écran (vidéo) ou en sort.
+    fn set_page_fullscreen(&mut self, fullscreen: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if fullscreen {
+            self.fullscreen = Some(Fullscreen::Page);
+            self.close_overlay(cx);
+            if !window.is_fullscreen() {
+                window.toggle_fullscreen();
+            }
+        } else if self.fullscreen == Some(Fullscreen::Page) {
+            self.exit_fullscreen(window);
+        }
+        cx.notify();
     }
 
     // --- Données ---------------------------------------------------------
@@ -1117,7 +1416,11 @@ impl Browser {
                 self.page_data.cache = store.cache_usage();
                 store.apps().map(|apps| self.page_data.apps = apps)
             },
-            InternalPage::Updates => Ok(()),
+            InternalPage::Updates | InternalPage::Downloads => Ok(()),
+            InternalPage::Extensions => {
+                self.refresh_extensions();
+                Ok(())
+            },
         };
         if let Err(error) = result {
             log::error!("lecture de la base : {error:#}");
@@ -1151,8 +1454,15 @@ impl Browser {
         let bytes = png.and_then(|png| base64::engine::general_purpose::STANDARD.decode(png).ok());
         let image = bytes.as_ref().map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes.clone())));
         self.tabs[index].favicon = image.clone();
-        if let (Some(host), Some(bytes)) = (host_of(&self.tabs[index].url), bytes) {
-            self.with_store(|store| store.set_favicon(&host, &bytes, now()));
+        // L'icône d'un document (PDF…) n'est pas celle du site.
+        let document = url::Url::parse(&self.tabs[index].url)
+            .is_ok_and(|url| url.path().to_ascii_lowercase().ends_with(".pdf"));
+        if let (Some(host), Some(bytes)) = (host_of(&self.tabs[index].url), bytes)
+            && !document
+        {
+            if !self.is_private() {
+                self.with_store(|store| store.set_favicon(&host, &bytes, now()));
+            }
             self.favicons.insert(host, image);
         }
     }
@@ -1219,6 +1529,15 @@ impl Browser {
         cx.notify();
     }
 
+    /// Onglet lâché : il va à la place marquée par le trait d'insertion.
+    fn drop_tab(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.tab_drop.take() else { return };
+        let Some(from) = self.index_of(id) else { return };
+        let to = if at > from { at - 1 } else { at };
+        self.move_tab(from, to.min(self.tabs.len().saturating_sub(1)), window, cx);
+        cx.notify();
+    }
+
     fn duplicate_tab(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.index_of(id) else { return };
         let (content, url, zoom) = {
@@ -1236,6 +1555,19 @@ impl Browser {
             self.active += 1;
         }
         self.activate(index + 1, window, cx);
+    }
+
+    /// Coupe ou rétablit le son d'un onglet.
+    fn toggle_mute(&mut self, id: TabId, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of(id) else { return };
+        let tab = &mut self.tabs[index];
+        tab.muted = !tab.muted;
+        let muted = tab.muted;
+        log::info!("onglet {id} : son {}", if muted { "coupé" } else { "rétabli" });
+        if tab.in_engine {
+            self.send(ShellMsg::SetMuted { id, muted });
+        }
+        cx.notify();
     }
 
     fn reload_tab(&mut self, id: TabId, cx: &mut Context<Self>) {
@@ -1268,6 +1600,14 @@ impl Browser {
         }
         if let Some(previous) = self.tabs.get_mut(self.active) {
             previous.last_active = Instant::now();
+        }
+        if self.find.as_ref().is_some_and(|find| Some(find.tab) != self.tabs.get(index).map(|tab| tab.id)) {
+            self.close_find(cx);
+        }
+        if self.fullscreen == Some(Fullscreen::Page) && index != self.active {
+            let id = self.tabs[self.active].id;
+            self.send(ShellMsg::ExitPageFullscreen { id });
+            self.exit_fullscreen(window);
         }
         self.active = index;
         self.tabs[index].last_active = Instant::now();
@@ -1304,7 +1644,9 @@ impl Browser {
         let title = match (&self.mode, self.tabs.get(self.active)) {
             (Mode::App(app), _) => app.name.clone(),
             (Mode::Main, Some(tab)) => format!("{} — TitanFox", tab.display_title()),
-            (Mode::Main, None) => "TitanFox".into(),
+            (Mode::Private, Some(tab)) => format!("{} — Navigation privée — TitanFox", tab.display_title()),
+            (Mode::Viewer { .. }, Some(tab)) => format!("{} — TitanFox", tab.display_title()),
+            (_, None) => "TitanFox".into(),
         };
         window.set_window_title(&title);
     }
@@ -1325,6 +1667,7 @@ impl Browser {
             return;
         }
         let tab = self.tabs.remove(index);
+        self.drop_permission_prompts(tab.id);
         if tab.in_engine {
             self.send(ShellMsg::CloseTab { id: tab.id });
         }
@@ -1391,6 +1734,10 @@ impl Browser {
                 tab.url = url.clone();
                 if tab.is_web() && tab.in_engine {
                     let id = tab.id;
+                    // L'adresse est déjà à jour : UrlChanged ne verra pas le
+                    // changement de site, le zoom du site est appliqué ici.
+                    let zoom = self.zoom_for_url(&url);
+                    self.apply_zoom(index, zoom, false);
                     self.send(ShellMsg::Navigate { id, url });
                 } else {
                     tab.content = TabContent::Web;
@@ -1456,13 +1803,60 @@ impl Browser {
         }
     }
 
-    /// `Some(true)` : agrandir ; `Some(false)` : réduire ; `None` : 100 %.
+    /// `Some(true)` : agrandir ; `Some(false)` : réduire ; `None` : zoom par défaut.
     fn zoom(&mut self, direction: Option<bool>, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.get_mut(self.active).filter(|tab| tab.is_web()) else { return };
-        tab.zoom = direction.map_or(1.0, |increase| step_zoom(tab.zoom, increase));
-        let (id, zoom) = (tab.id, tab.zoom);
-        self.send(ShellMsg::SetZoom { id, zoom });
+        let index = self.active;
+        let Some(tab) = self.tabs.get(index).filter(|tab| tab.is_web()) else { return };
+        let zoom = direction.map_or(self.settings().default_zoom, |increase| step_zoom(tab.zoom, increase));
+        self.apply_zoom(index, zoom, true);
         cx.notify();
+    }
+
+    /// Zoom d'une adresse : celui retenu pour son site, sinon le zoom par défaut.
+    fn zoom_for_url(&self, url: &str) -> f32 {
+        let settings = self.settings();
+        let remembered = settings
+            .zoom_per_site
+            .then(|| host_of(url))
+            .flatten()
+            .and_then(|host| self.store.as_ref()?.site_zoom(&host).ok().flatten());
+        remembered.unwrap_or(settings.default_zoom)
+    }
+
+    /// Change le zoom d'un onglet ; `remember` : il devient celui du site.
+    fn apply_zoom(&mut self, index: usize, zoom: f32, remember: bool) {
+        let Some(tab) = self.tabs.get_mut(index) else { return };
+        let changed = (tab.zoom - zoom).abs() > 0.001;
+        tab.zoom = zoom;
+        let (id, in_engine) = (tab.id, tab.in_engine);
+        if changed && in_engine {
+            self.send(ShellMsg::SetZoom { id, zoom });
+        }
+        if remember {
+            self.remember_zoom(index);
+        }
+    }
+
+    /// Enregistre le zoom de l'onglet pour son site (rien s'il vaut le zoom par défaut).
+    fn remember_zoom(&self, index: usize) {
+        let settings = self.settings();
+        let Some(tab) = self.tabs.get(index) else { return };
+        if self.is_private() {
+            return;
+        }
+        let Some(host) = host_of(&tab.url).filter(|_| settings.zoom_per_site && is_web_url(&tab.url)) else { return };
+        let zoom = ((tab.zoom - settings.default_zoom).abs() > 0.001).then_some(tab.zoom);
+        self.with_store(|store| store.set_site_zoom(&host, zoom));
+    }
+
+    /// Le zoom par défaut ou la mémorisation ont changé : les onglets suivent.
+    fn refresh_zooms(&mut self) {
+        for index in 0..self.tabs.len() {
+            if self.tabs[index].is_web() {
+                let zoom = self.zoom_for_url(&self.tabs[index].url.clone());
+                self.apply_zoom(index, zoom, false);
+            }
+        }
     }
 
     // --- Focus et barre d'adresse ----------------------------------------
@@ -1614,6 +2008,19 @@ impl Render for Browser {
             .on_action(cx.listener(|this, _: &Quit, _, cx| this.quit(cx)))
             .on_action(cx.listener(|this, _: &ToggleBookmarksBar, _, cx| this.toggle_bookmarks_bar(cx)))
             .on_action(cx.listener(|this, _: &ToggleInspector, window, cx| this.toggle_inspector(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleFullscreen, window, cx| this.toggle_fullscreen(window, cx)))
+            .on_action(cx.listener(|this, _: &Find, window, cx| this.on_shortcut(Shortcut::Find, window, cx)))
+            .on_action(cx.listener(|this, _: &FindNext, window, cx| this.on_shortcut(Shortcut::FindNext, window, cx)))
+            .on_action(cx.listener(|this, _: &FindPrevious, window, cx| {
+                this.on_shortcut(Shortcut::FindPrevious, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &Print, window, cx| this.on_shortcut(Shortcut::Print, window, cx)))
+            .on_action(cx.listener(|this, _: &NewPrivateWindow, window, cx| {
+                this.on_shortcut(Shortcut::NewPrivateWindow, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowDownloads, window, cx| {
+                this.on_shortcut(Shortcut::ShowDownloads, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &DismissOverlay, _, cx| {
                 this.close_overlay(cx);
                 if let Some(inspector) = this.inspector.as_mut() {
@@ -1667,10 +2074,14 @@ mod tests {
             active: false,
             hibernated: false,
             zoom: 1.5,
+            keep_awake: false,
         };
         let tab = Tab::restored(7, &saved);
         assert!(tab.is_web() && tab.hibernated && !tab.loading);
         assert_eq!((tab.title.as_str(), tab.zoom), ("A", 1.5));
+        // Un onglet à garder éveillé se recharge dès le démarrage.
+        let awake = Tab::restored(9, &SessionTab { keep_awake: true, ..saved.clone() });
+        assert!(awake.keep_awake && !awake.hibernated);
         let page = Tab::restored(8, &SessionTab { url: "titanfox://history".into(), ..saved });
         assert_eq!(page.content, TabContent::Page(InternalPage::History));
     }

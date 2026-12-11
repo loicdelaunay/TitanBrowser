@@ -49,6 +49,10 @@ impl Browser {
                 .shortcut("Ctrl+Maj+T")
                 .enabled(has_closed)
                 .into(),
+            MenuItem::new("Nouvelle fenêtre privée", |_, _, cx| crate::open_private_window(Vec::new(), cx))
+                .icon(Icon::Incognito)
+                .shortcut("Ctrl+Maj+N")
+                .into(),
             MenuEntry::Separator,
             MenuItem::new("Historique", |this, window, cx| this.show_page(InternalPage::History, window, cx))
                 .icon(Icon::History)
@@ -57,6 +61,13 @@ impl Browser {
             MenuItem::new("Marque-pages", |this, window, cx| this.show_page(InternalPage::Bookmarks, window, cx))
                 .icon(Icon::Bookmarks)
                 .shortcut("Ctrl+Maj+O")
+                .into(),
+            MenuItem::new("Téléchargements", |this, window, cx| this.show_downloads(window, cx))
+                .icon(Icon::Download)
+                .shortcut("Ctrl+J")
+                .into(),
+            MenuItem::new("Extensions", |this, window, cx| this.show_page(InternalPage::Extensions, window, cx))
+                .icon(Icon::Extension)
                 .into(),
             MenuItem::new("Barre de favoris", |this, _, cx| this.toggle_bookmarks_bar(cx))
                 .checked(bar_shown)
@@ -87,6 +98,22 @@ impl Browser {
             })
             .icon(Icon::ShieldFill)
             .into(),
+        );
+        entries.push(
+            MenuItem::new(
+                if self.fullscreen.is_some() { "Quitter le plein écran" } else { "Plein écran" },
+                |this, window, cx| this.toggle_fullscreen(window, cx),
+            )
+            .icon(if self.fullscreen.is_some() { Icon::FullscreenExit } else { Icon::Fullscreen })
+            .shortcut("F11")
+            .into(),
+        );
+        entries.push(
+            MenuItem::new("Imprimer…", |this, _, cx| this.print(cx))
+                .icon(Icon::Print)
+                .shortcut("Ctrl+P")
+                .enabled(self.tabs[self.active].is_web())
+                .into(),
         );
         entries.push(
             MenuItem::new("Outils de développement", |this, window, cx| this.toggle_inspector(window, cx))
@@ -201,11 +228,14 @@ impl Browser {
         let Some(index) = self.index_of(id) else { return Vec::new() };
         let tab = &self.tabs[index];
         let web = tab.is_web() && is_web_url(&tab.url);
-        let can_sleep = tab.is_web() && tab.in_engine && index != self.active;
+        let can_sleep = tab.is_web() && tab.in_engine && index != self.active && !tab.keep_awake;
+        let keep_awake = tab.keep_awake;
+        let is_web = tab.is_web();
+        let muted = tab.muted;
         let url = tab.url.clone();
         let others = self.tabs.len() > 1;
         let right = index + 1 < self.tabs.len();
-        let app = self.mode != Mode::Main;
+        let app = matches!(self.mode, Mode::App(_));
         let _ = index;
         let mut entries: Vec<MenuEntry> = Vec::new();
         if !app {
@@ -236,6 +266,32 @@ impl Browser {
             })
             .icon(Icon::Bedtime)
             .enabled(can_sleep)
+            .into(),
+        );
+        entries.push(
+            MenuItem::new("Ne jamais mettre en veille", move |this, _, cx| {
+                if let Some(index) = this.index_of(id) {
+                    let tab = &mut this.tabs[index];
+                    tab.keep_awake = !tab.keep_awake;
+                    // Endormi, il se réveille aussitôt (chargé en arrière-plan).
+                    if tab.keep_awake && tab.hibernated {
+                        tab.hibernated = false;
+                        this.ensure_in_engine(index);
+                    }
+                    this.save_session(true);
+                    cx.notify();
+                }
+            })
+            .checked(keep_awake)
+            .enabled(is_web)
+            .into(),
+        );
+        entries.push(
+            MenuItem::new(if muted { "Rétablir le son" } else { "Couper le son" }, move |this, _, cx| {
+                this.toggle_mute(id, cx)
+            })
+            .icon(if muted { Icon::VolumeUp } else { Icon::VolumeOff })
+            .enabled(is_web)
             .into(),
         );
         entries.push(MenuEntry::Separator);
@@ -672,13 +728,19 @@ impl Browser {
             );
         }
 
+        let list_count = settings.filter_lists.len();
+        let lists_label = match list_count {
+            0 => "Aucune liste active".to_owned(),
+            1 => "1 liste active".to_owned(),
+            n => format!("{n} listes actives"),
+        };
         panel.child(
             div()
                 .pt(sp(4.))
                 .flex()
                 .justify_between()
                 .items_center()
-                .child(div().body_small().text_color(theme.on_surface_variant).child("EasyList · EasyPrivacy"))
+                .child(div().body_small().text_color(theme.on_surface_variant).child(lists_label))
                 .child(text_button("adblock-panel-settings", "Réglages", theme.primary).on_click(cx.listener(|this, _, window, cx| {
                     this.close_overlay(cx);
                     this.settings_category = super::settings_page::PRIVACY_CATEGORY;

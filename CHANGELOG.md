@@ -3,6 +3,33 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.4.0 — 2026-12-11
+
+TitanFox gagne un **gestionnaire de téléchargements** (segments parallèles,
+reprise et torrents), les **extensions Chrome** depuis le Chrome Web Store avec
+WebView2, la **navigation privée**, la **recherche dans la page**, le **plein
+écran**, l'**impression et la lecture de PDF**, le **zoom par site**, les
+**autorisations des sites** et un **catalogue de listes** pour le bloqueur de
+publicités.
+
+### Nouveautés
+- Gestionnaire de téléchargements (`titanfox://downloads`, `Ctrl+J`, bouton et panneau rapide) : téléchargement HTTP segmenté avec reprise, file d'attente, prise en charge des liens `magnet:` et fichiers `.torrent`, dossier et parallélisme réglables dans Réglages › Téléchargements.
+- Extensions WebView2 (`titanfox://extensions`) : installation directe depuis le Chrome Web Store (avec puce « Ajouter à TitanFox » sur les fiches du Store), depuis un fichier `.crx`/`.zip` ou un dossier décompressé ; activation, désactivation et suppression.
+- Bloqueur de publicités : catalogue de 12 listes proposées (EasyList, EasyPrivacy et Liste FR par défaut) et ajout de listes personnelles par URL, appliquées à chaud.
+- Navigation privée (`Ctrl+Maj+N`) : fenêtre séparée, indicateur « Privé », aucun enregistrement dans l'historique ni la session, cookies et données effacés à la fermeture.
+- Recherche dans la page (`Ctrl+F`, `F3`, `Maj+F3`) avec compteur d'occurrences et respect de la casse.
+- Plein écran (`F11` et plein écran vidéo demandé par les pages), avec révélation des barres en haut de l'écran.
+- Zoom des pages (`Ctrl+molette`, `Ctrl++`, `Ctrl+-`, `Ctrl+0`), zoom par défaut et mémorisation par site (Réglages › Navigation).
+- Icône de son sur les onglets avec clic pour couper/rétablir le son ; un onglet qui joue du son n'est pas mis en veille.
+- Autorisations des sites (caméra, micro, localisation, notifications…) : demande sous la barre d'adresse (Bloquer / Autoriser cette fois / Toujours), panneau du cadenas et gestion dans Réglages › Confidentialité.
+- Impression (`Ctrl+P`) et lecteur PDF intégré (WebView2, y compris depuis Servo via une fenêtre dédiée).
+- Réorganisation des favoris en glisser-déposer (barre et dossiers) et trait d'insertion pour les onglets et les favoris.
+- Menu d'onglet : option « Ne jamais mettre en veille », conservée dans la session.
+
+### Améliorations
+- Connexion Google et popups `window.open` (WebView2) : lien `window.opener` conservé pour les flux OAuth / Google Sign-In.
+- Téléchargements `blob:` / `data:` conservés nativement par WebView2 (exports côté page).
+
 ## 0.3.0 — 2026-12-11
 
 Deux moteurs au choix : **Servo** ou le **WebView du système** (le moteur

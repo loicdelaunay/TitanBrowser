@@ -13,7 +13,7 @@ use gpui::{
 use titanfox_ipc::Rect;
 
 use super::overlay::OverlayKind;
-use super::{Browser, EngineState, Mode, Tab, TabContent, UpdateStatus, is_web_url};
+use super::{Browser, EngineState, Fullscreen, Mode, Tab, TabContent, UpdateStatus, is_web_url};
 
 /// Où un onglet est dessiné.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -83,7 +83,7 @@ pub(super) fn to_physical(bounds: Bounds<Pixels>, scale: f32) -> Rect {
 }
 
 impl Browser {
-    pub(super) fn render_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = Theme::get(cx);
         let root = div()
             .relative()
@@ -96,9 +96,41 @@ impl Browser {
         // Dessinés après le reste : panneaux flottants et dialogues.
         let mut layers: Vec<AnyElement> = Vec::new();
         layers.extend(self.render_suggestions(window, cx));
+        if self.shows_web_content() {
+            layers.extend(self.render_permission_prompt(window, cx));
+        }
         layers.extend(self.render_overlay(window, cx));
         layers.extend(self.render_page_dialog(cx).map(IntoElement::into_any_element));
         layers.extend(self.render_install_dialog(window, cx).map(IntoElement::into_any_element));
+
+        let mut root = root.id("window-root");
+        // Plein écran : la page seule ; avec F11, une fine bande en haut
+        // révèle les barres quand la souris l'atteint.
+        match self.fullscreen {
+            Some(Fullscreen::Page) => return root.child(self.render_content(false, window, cx)).children(layers),
+            Some(Fullscreen::Browser) if !self.chrome_revealed => {
+                let reveal = div().id("fullscreen-reveal").h(px(3.)).w_full().flex_none().on_hover(cx.listener(
+                    |this, hovered: &bool, _, cx| {
+                        if *hovered {
+                            this.chrome_revealed = true;
+                            cx.notify();
+                        }
+                    },
+                ));
+                return root.child(reveal).child(self.render_content(false, window, cx)).children(layers);
+            },
+            // Barres révélées : elles se cachent quand la souris retourne sur
+            // la page (fenêtre du moteur, hors de celle du shell).
+            Some(Fullscreen::Browser) => {
+                root = root.on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    if !*hovered && this.overlay.is_none() {
+                        this.chrome_revealed = false;
+                        cx.notify();
+                    }
+                }));
+            },
+            None => {},
+        }
 
         if let Mode::App(_) = &self.mode {
             let strip = (self.tabs.len() > 1).then(|| self.render_tab_strip_compact(cx));
@@ -151,6 +183,8 @@ impl Browser {
             TabContent::Page(InternalPage::Bookmarks) => Icon::Bookmarks,
             TabContent::Page(InternalPage::Settings) => Icon::Settings,
             TabContent::Page(InternalPage::Updates) => Icon::NewReleases,
+            TabContent::Page(InternalPage::Downloads) => Icon::Download,
+            TabContent::Page(InternalPage::Extensions) => Icon::Extension,
             TabContent::Web if tab.crashed.is_some() => Icon::Error,
             TabContent::Web if tab.hibernated => Icon::Bedtime,
             TabContent::Web => Icon::Public,
@@ -189,13 +223,41 @@ impl Browser {
         } else {
             pill.group_hover(group.clone(), move |style| style.bg(hover))
         };
+        let sound = (tab.audible || tab.muted).then(|| {
+            let (glyph, tip) = if tab.muted {
+                (Icon::VolumeOff, "Rétablir le son de l'onglet")
+            } else {
+                (Icon::VolumeUp, "Couper le son de l'onglet")
+            };
+            let sound_hover = theme.pressed(content);
+            div()
+                .id(("tab-sound", id))
+                .size(sp(20.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .hover(move |style| style.bg(sound_hover))
+                .tooltip(crate::ui::tooltip(tip))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_mute(id, cx);
+                }))
+                .child(icon(glyph, ic(14.), if tab.muted { theme.error } else { content }))
+        });
         if compact {
             pill = pill.justify_center();
+            // Rail réduit aux icônes : le haut-parleur se pose dans un coin.
+            if let Some(sound) = sound {
+                pill = pill.relative().child(div().absolute().top(px(-2.)).right(px(-2.)).child(sound));
+            }
         } else {
             let close_hover = theme.pressed(content);
             pill = pill
                 .px(sp(10.))
                 .child(div().flex_1().min_w_0().truncate().label_large().child(tab.display_title()))
+                .children(sound)
                 .child(
                     div()
                         .id(("tab-close", id))
@@ -220,9 +282,32 @@ impl Browser {
             favicon: tab.favicon.clone(),
             vertical,
         };
+        // Trait d'insertion : là où tombera l'onglet glissé.
+        let count = self.tabs.len();
+        let marker = self.tab_drop.filter(|_| cx.has_active_drag()).and_then(|at| {
+            if at == index {
+                Some(false)
+            } else if at == count && index + 1 == count {
+                Some(true)
+            } else {
+                None
+            }
+        });
+        let line = marker.map(|after| {
+            let line = div().absolute().rounded_full().bg(theme.primary);
+            if vertical {
+                let line = line.left(sp(4.)).right(sp(4.)).h(px(3.));
+                if after { line.bottom(px(-2.)) } else { line.top(px(-2.)) }
+            } else {
+                let line = line.top(sp(6.)).bottom(sp(6.)).w(px(3.));
+                if after { line.right(px(-3.)) } else { line.left(px(-3.)) }
+            }
+        });
         let outer = div()
             .id(("tab", id))
             .group(group)
+            .relative()
+            .children(line)
             .occlude()
             .flex()
             .items_center()
@@ -238,27 +323,24 @@ impl Browser {
                     this.open_overlay(OverlayKind::Tab(id), event.position, Anchor::TopLeft, cx);
                 }),
             )
-            // Glisser-déposer : l'onglet suit la souris et prend la place de
-            // ceux qu'il dépasse de plus de la moitié.
+            // Glisser-déposer : un trait montre où l'onglet ira ; il n'est
+            // déplacé qu'au moment où on le lâche.
             .on_drag(dragged, |tab: &DraggedTab, _, _, cx| cx.new(|_| TabDragPreview(tab.clone())))
-            .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<DraggedTab>, window, cx| {
+            .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<DraggedTab>, _, cx| {
                 let position = event.event.position;
                 if !event.bounds.contains(&position) {
                     return;
                 }
-                let dragged = event.drag(cx).id;
-                let (Some(from), Some(to)) = (this.index_of(dragged), this.index_of(id)) else { return };
+                let Some(target) = this.index_of(id) else { return };
                 let center = event.bounds.center();
-                let past_half = match (vertical, from < to) {
-                    (false, true) => position.x > center.x,
-                    (false, false) => position.x < center.x,
-                    (true, true) => position.y > center.y,
-                    (true, false) => position.y < center.y,
-                };
-                if from != to && past_half {
-                    this.move_tab(from, to, window, cx);
+                let after = if vertical { position.y > center.y } else { position.x > center.x };
+                let at = if after { target + 1 } else { target };
+                if this.tab_drop != Some(at) {
+                    this.tab_drop = Some(at);
+                    cx.notify();
                 }
             }))
+            .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| this.drop_tab(dragged.id, window, cx)))
             .child(pill);
         match place {
             TabPlace::Strip { fill_height } => {
@@ -267,6 +349,21 @@ impl Browser {
             },
             TabPlace::Rail => outer.w_full().h(sp(40.)).flex_none(),
             TabPlace::RailCompact => outer.w(sp(40.)).h(sp(40.)).flex_none(),
+        }
+    }
+
+    /// Onglet glissé hors des onglets : sur la barre, il ira à la fin ;
+    /// ailleurs, le trait disparaît.
+    fn tab_area_drag_move(&mut self, event: &DragMoveEvent<DraggedTab>, _: &mut Window, cx: &mut Context<Self>) {
+        let inside = event.bounds.contains(&event.event.position);
+        let wanted = match (inside, self.tab_drop) {
+            (false, _) => None,
+            (true, None) => Some(self.tabs.len()),
+            (true, current) => current,
+        };
+        if self.tab_drop != wanted {
+            self.tab_drop = wanted;
+            cx.notify();
         }
     }
 
@@ -313,6 +410,7 @@ impl Browser {
             .window_control_area(WindowControlArea::Drag)
             .child(
                 div()
+                    .id("tab-strip")
                     .h_full()
                     .flex_1()
                     .min_w_0()
@@ -320,6 +418,8 @@ impl Browser {
                     .items_center()
                     .gap(sp(4.))
                     .pl(sp(8.))
+                    .on_drag_move(cx.listener(Self::tab_area_drag_move))
+                    .on_drop(cx.listener(|this, dragged: &DraggedTab, window, cx| this.drop_tab(dragged.id, window, cx)))
                     .children(tabs)
                     .child(new_tab),
             )
@@ -419,6 +519,8 @@ impl Browser {
             .child(
                 div()
                     .id("rail-tabs")
+                    .on_drag_move(cx.listener(Self::tab_area_drag_move))
+                    .on_drop(cx.listener(|this, dragged: &DraggedTab, window, cx| this.drop_tab(dragged.id, window, cx)))
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -464,7 +566,29 @@ impl Browser {
             ))
             .child(Self::nav_button(&theme, "reload", Icon::Refresh, can_reload, cx.listener(|this, _, _, cx| this.reload(cx))))
             .child(self.render_address_bar(window, cx))
+            .children(self.is_private().then(|| {
+                div()
+                    .id("private-chip")
+                    .occlude()
+                    .h(sp(32.))
+                    .px(sp(12.))
+                    .mx(sp(4.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(sp(6.))
+                    .rounded_full()
+                    .bg(theme.tertiary)
+                    .text_color(theme.surface)
+                    .label_medium()
+                    .tooltip(crate::ui::tooltip(
+                        "Navigation privée : historique, cookies et données des sites sont effacés à la fermeture de la fenêtre.",
+                    ))
+                    .child(icon(Icon::Incognito, ic(18.), theme.surface))
+                    .child("Privé")
+            }))
             .children(self.render_update_chip(cx))
+            .children(self.render_download_button(cx))
             .child(self.render_shield(cx))
             .child(
                 icon_button("bookmarks", Icon::Bookmarks, &theme)
@@ -556,9 +680,36 @@ impl Browser {
         } else {
             bar.bg(theme.surface_container_highest).border_color(theme.surface_container_highest)
         };
-        bar = bar.child(icon(lead, ic(18.), lead_color)).child(self.address.clone());
+        let lead_icon = icon(lead, ic(18.), lead_color);
+        bar = if tab.is_web() && is_web_url(&tab.url) {
+            // Le cadenas ouvre le panneau du site (connexion, autorisations).
+            let hover = theme.hover(theme.on_surface_variant);
+            bar.child(
+                div()
+                    .id("site-info")
+                    .size(sp(28.))
+                    .ml(sp(-5.))
+                    .mr(sp(-5.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .hover(move |style| style.bg(hover))
+                    .tooltip(crate::ui::tooltip("Informations et autorisations du site"))
+                    .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                        let position = event.position();
+                        this.toggle_overlay(OverlayKind::Site, point(position.x - sp(14.), position.y + sp(18.)), Anchor::TopLeft, cx);
+                    }))
+                    .child(lead_icon),
+            )
+        } else {
+            bar.child(lead_icon)
+        };
+        bar = bar.child(self.address.clone());
 
-        if tab.is_web() && (tab.zoom - 1.0).abs() > 0.001 {
+        let default_zoom = self.settings().default_zoom;
+        if tab.is_web() && (tab.zoom - default_zoom).abs() > 0.001 {
             bar = bar.child(
                 div()
                     .id("zoom")
@@ -571,7 +722,10 @@ impl Browser {
                     .bg(theme.secondary_container)
                     .text_color(theme.on_secondary_container)
                     .label_medium()
-                    .tooltip(crate::ui::tooltip("Revenir à 100 %"))
+                    .tooltip(crate::ui::tooltip(format!(
+                        "Revenir au zoom par défaut ({} %)",
+                        (default_zoom * 100.0).round() as i32
+                    )))
                     .on_click(cx.listener(|this, _, _, cx| this.zoom(None, cx)))
                     .child(format!("{} %", (tab.zoom * 100.0).round() as i32)),
             );
@@ -590,6 +744,31 @@ impl Browser {
                 .tooltip(crate::ui::tooltip(tip))
                 .child(icon(glyph, ic(20.), color))
         };
+        // Fiche du Chrome Web Store : installation en un clic.
+        if tab.is_web() && crate::extensions::store_id(&tab.url).is_some() {
+            let url = tab.url.clone();
+            bar = bar.child(
+                div()
+                    .id("install-extension")
+                    .h(sp(28.))
+                    .px(sp(10.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(sp(6.))
+                    .rounded_full()
+                    .bg(theme.primary)
+                    .text_color(theme.on_primary)
+                    .label_medium()
+                    .tooltip(crate::ui::tooltip("Installer cette extension dans TitanFox (WebView du système)"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.install_extension_from_store(url.clone(), cx);
+                        this.show_page(InternalPage::Extensions, window, cx);
+                    }))
+                    .child(icon(Icon::Extension, ic(16.), theme.on_primary))
+                    .child("Ajouter à TitanFox"),
+            );
+        }
         if tab.is_web() && is_web_url(&tab.url) && !tab.hibernated && self.mode == Mode::Main {
             bar = bar.child(
                 small_button("install-app", Icon::Install, theme.on_surface_variant, "Installer l'application")
@@ -736,7 +915,8 @@ impl Browser {
             let tab = &self.tabs[self.active];
             (tab.content.clone(), tab.crashed.clone())
         };
-        let panel = div().size_full().rounded(shape::SMALL).bg(theme.surface).overflow_hidden();
+        let radius = if self.fullscreen.is_some() { px(0.) } else { shape::SMALL };
+        let panel = div().size_full().rounded(radius).bg(theme.surface).overflow_hidden();
 
         let inner = match (&content, &self.engine_state.clone()) {
             (TabContent::Page(page), _) => panel.child(self.render_page(*page, window, cx)),
@@ -787,7 +967,9 @@ impl Browser {
         let area = self.content_area.clone();
         let area_height = area.get().map_or(px(600.), |b| b.size.height);
         let inspector = if content == TabContent::Web { self.render_inspector(area_height, window, cx) } else { None };
-        let inset = sp(6.);
+        let find_bar = if content == TabContent::Web { self.render_find_bar(cx) } else { None };
+        // En plein écran, la page va jusqu'aux bords.
+        let inset = if self.fullscreen.is_some() { px(0.) } else { sp(6.) };
         div()
             .relative()
             .flex_1()
@@ -806,6 +988,7 @@ impl Browser {
                     .size_full(),
             )
             .child(div().flex_1().min_h_0().child(inner))
+            .children(find_bar)
             .children(inspector)
     }
 
