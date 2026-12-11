@@ -75,6 +75,18 @@ pub struct Settings {
     /// Serveur MCP local pour piloter le navigateur (désactivé par défaut).
     pub mcp_enabled: bool,
     pub mcp_port: u16,
+    /// Rouvrir les onglets de la dernière fois.
+    pub restore_session: bool,
+    /// Mise en veille des onglets inactifs (0 : jamais).
+    pub hibernate_after_minutes: u32,
+    /// Taille maximale du cache HTTP.
+    pub cache_size_mb: u64,
+    /// Démarrer avec le système et rester en arrière-plan à la fermeture.
+    pub background_mode: bool,
+    /// La proposition de lancement en arrière-plan a reçu une réponse.
+    pub background_prompt_done: bool,
+    pub check_updates: bool,
+    pub include_prereleases: bool,
 }
 
 impl Default for Settings {
@@ -92,6 +104,13 @@ impl Default for Settings {
             gpu: GpuPreference::default(),
             mcp_enabled: false,
             mcp_port: 47800,
+            restore_session: true,
+            hibernate_after_minutes: 30,
+            cache_size_mb: 250,
+            background_mode: false,
+            background_prompt_done: false,
+            check_updates: true,
+            include_prereleases: false,
         }
     }
 }

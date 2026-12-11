@@ -1,0 +1,77 @@
+name: Release
+
+# Publier une version : mettre à jour la version dans shell/Cargo.toml, ajouter
+# sa section en tête de CHANGELOG.md (« ## 0.3.0 — date », un paragraphe de
+# résumé puis le détail), puis pousser l'étiquette « v0.3.0 ». TitanFox
+# retrouve l'archive TitanFox-windows-x64.zip et les notes de version pour se
+# mettre à jour.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  windows:
+    name: Windows (x64)
+    runs-on: windows-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain Rust
+        run: rustup show
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            engine -> ../target
+
+      - name: Version et notes
+        id: notes
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart('v')
+          $declared = (Select-String -Path shell/Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ($declared -ne $version) { throw "L'étiquette v$version ne correspond pas à la version $declared de shell/Cargo.toml" }
+          # Section de cette version dans CHANGELOG.md, sans son titre.
+          $lines = Get-Content CHANGELOG.md -Encoding UTF8
+          $start = ($lines | Select-String -Pattern "^## $([regex]::Escape($version))\b").LineNumber
+          if (-not $start) { throw "CHANGELOG.md n'a pas de section pour $version" }
+          $section = @()
+          foreach ($line in $lines[$start..($lines.Count - 1)]) {
+            if ($line -match '^## ') { break }
+            $section += $line
+          }
+          ($section -join "`n").Trim() | Set-Content -Encoding UTF8 release-notes.md
+          "prerelease=$($version.Contains('-'))" >> $env:GITHUB_OUTPUT
+
+      - name: Tests
+        run: |
+          cargo test --workspace --release
+          cargo test --release --manifest-path engine/Cargo.toml
+
+      - name: Build
+        run: |
+          cargo build --release -p titanfox
+          cargo build --release --manifest-path engine/Cargo.toml
+
+      - name: Archive
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/TitanFox | Out-Null
+          Copy-Item target/release/titanfox.exe, target/release/titanfox-engine.exe, README.md, CHANGELOG.md dist/TitanFox/
+          Compress-Archive -Path dist/TitanFox -DestinationPath TitanFox-windows-x64.zip
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: TitanFox ${{ github.ref_name }}
+          body_path: release-notes.md
+          prerelease: ${{ steps.notes.outputs.prerelease }}
+          files: TitanFox-windows-x64.zip

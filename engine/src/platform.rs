@@ -136,10 +136,10 @@ mod imp {
     }
 
     pub fn place(_window: &Window, rect: Rect) {
-        if let Ok(mut placement) = PLACEMENT.lock() {
-            if let Some(placement) = placement.as_mut() {
-                placement.rect = rect;
-            }
+        if let Ok(mut placement) = PLACEMENT.lock()
+            && let Some(placement) = placement.as_mut()
+        {
+            placement.rect = rect;
         }
         apply();
     }

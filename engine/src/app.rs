@@ -105,6 +105,8 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn exiting(&mut self, _: &ActiveEventLoop) {
         if let Some(engine) = self.engine.take() {
+            // Le cache en mémoire est écrit dans la base pour le prochain lancement.
+            engine.servo.network_manager().store_http_cache_to_disk();
             // Les WebView tiennent une référence vers le moteur (leur
             // délégué) : il faut les lâcher pour que Servo s'arrête.
             engine.tabs.borrow_mut().clear();
@@ -137,7 +139,7 @@ pub struct Engine {
     rendering_context: Rc<WindowRenderingContext>,
     outbox: Outbox,
     proxy: EventLoopProxy<UserEvent>,
-    profile_dir: std::path::PathBuf,
+    database: Option<std::path::PathBuf>,
     tabs: RefCell<HashMap<TabId, Tab>>,
     tab_ids: RefCell<HashMap<WebViewId, TabId>>,
     active: Cell<Option<TabId>>,
@@ -185,9 +187,20 @@ impl Engine {
         let gpu = rendering_context.gleam_gl_api().get_string(GL_RENDERER);
 
         let opts = Opts { config_dir: Some(config.profile_dir.join("engine")), ..Opts::default() };
+        // Le cache HTTP de Servo est une table SQLite : il vit dans la base
+        // de TitanFox, à côté de l'exécutable en mode portable.
+        let preferences = Preferences {
+            network_http_disk_cache: config
+                .database
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            network_http_disk_cache_size: config.cache_size_mb.clamp(10, 4096) * 1024 * 1024,
+            ..Preferences::default()
+        };
         let servo = ServoBuilder::default()
             .opts(opts)
-            .preferences(Preferences::default())
+            .preferences(preferences)
             .event_loop_waker(Box::new(Waker(proxy.clone())))
             .build();
         servo.setup_logging();
@@ -198,7 +211,7 @@ impl Engine {
             rendering_context,
             outbox,
             proxy,
-            profile_dir: config.profile_dir,
+            database: config.database,
             tabs: RefCell::default(),
             tab_ids: RefCell::default(),
             active: Cell::new(None),
@@ -261,11 +274,11 @@ impl Engine {
     fn activate(&self, id: TabId) {
         let Some(webview) = self.webview(id) else { return };
         let previous = self.active.replace(Some(id));
-        if previous != Some(id) {
-            if let Some(old) = previous.and_then(|old| self.webview(old)) {
-                old.hide();
-                old.set_focused(false);
-            }
+        if previous != Some(id)
+            && let Some(old) = previous.and_then(|old| self.webview(old))
+        {
+            old.hide();
+            old.set_focused(false);
         }
         webview.show();
         webview.set_focused(self.focused.get());
@@ -348,7 +361,7 @@ impl Engine {
                 let generation = self.blocker.borrow_mut().configure(enabled);
                 if enabled {
                     blocker::spawn_loader(
-                        self.profile_dir.clone(),
+                        self.database.clone(),
                         lists,
                         generation,
                         self.proxy.clone(),
@@ -358,6 +371,37 @@ impl Engine {
                 }
             },
             ShellMsg::FocusContent => platform::focus(&self.window),
+            ShellMsg::ClearCache => self.servo.network_manager().clear_cache(),
+            ShellMsg::EvalJs { id, request, script } => {
+                let Some(webview) = self.webview(id) else {
+                    let result = Err(format!("onglet {id} absent du moteur"));
+                    self.outbox.send(&EngineMsg::EvalResult { request, result });
+                    return;
+                };
+                let engine = Rc::downgrade(self);
+                webview.evaluate_javascript(script, move |result| {
+                    let result = result
+                        .map(|value| json_from_js(&value).to_string())
+                        .map_err(|error| format!("{error:?}"));
+                    if let Some(engine) = engine.upgrade() {
+                        engine.outbox.send(&EngineMsg::EvalResult { request, result });
+                    }
+                });
+            },
+            ShellMsg::Screenshot { id, request } => {
+                let Some(webview) = self.webview(id) else {
+                    let result = Err(format!("onglet {id} absent du moteur"));
+                    self.outbox.send(&EngineMsg::ScreenshotResult { request, result });
+                    return;
+                };
+                let engine = Rc::downgrade(self);
+                webview.take_screenshot(None, move |result| {
+                    let result = result.map_err(|error| format!("{error:?}")).and_then(|image| encode_png(&image));
+                    if let Some(engine) = engine.upgrade() {
+                        engine.outbox.send(&EngineMsg::ScreenshotResult { request, result });
+                    }
+                });
+            },
             // Traité par `App::user_event`.
             ShellMsg::Shutdown => {},
         }
@@ -401,11 +445,11 @@ impl Engine {
         match event {
             WindowEvent::CloseRequested => self.outbox.send(&EngineMsg::CloseRequested),
             WindowEvent::RedrawRequested => {
-                if self.visible.get() {
-                    if let Some(webview) = self.active_webview() {
-                        webview.paint();
-                        self.rendering_context.present();
-                    }
+                if self.visible.get()
+                    && let Some(webview) = self.active_webview()
+                {
+                    webview.paint();
+                    self.rendering_context.present();
                 }
             },
             WindowEvent::Resized(size) => {
@@ -648,5 +692,72 @@ impl WebViewDelegate for Engine {
                 self.outbox.send(&EngineMsg::BlockedCount { id, count });
             }
         }
+    }
+}
+
+/// Valeur JavaScript renvoyée par Servo, en JSON.
+fn json_from_js(value: &servo::JSValue) -> serde_json::Value {
+    use serde_json::Value;
+    use servo::JSValue;
+    match value {
+        JSValue::Undefined | JSValue::Null => Value::Null,
+        JSValue::Boolean(b) => Value::Bool(*b),
+        JSValue::Number(n) => serde_json::Number::from_f64(*n).map_or(Value::Null, Value::Number),
+        JSValue::String(s) => Value::String(s.clone()),
+        JSValue::Element(id) => serde_json::json!({ "element": id }),
+        JSValue::ShadowRoot(id) => serde_json::json!({ "shadow_root": id }),
+        JSValue::Frame(id) => serde_json::json!({ "frame": id }),
+        JSValue::Window(id) => serde_json::json!({ "window": id }),
+        JSValue::Array(items) => Value::Array(items.iter().map(json_from_js).collect()),
+        JSValue::Object(map) => {
+            Value::Object(map.iter().map(|(k, v)| (k.clone(), json_from_js(v))).collect())
+        },
+    }
+}
+
+/// Image PNG encodée en base64.
+fn encode_png(image: &servo::RgbaImage) -> Result<String, String> {
+    use base64::Engine as _;
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::write_buffer_with_format(
+        &mut bytes,
+        image.as_raw(),
+        image.width(),
+        image.height(),
+        image::ExtendedColorType::Rgba8,
+        image::ImageFormat::Png,
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes.into_inner()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use servo::JSValue;
+
+    use super::*;
+
+    #[test]
+    fn js_values_become_json() {
+        let value = JSValue::Object(HashMap::from([
+            ("n".to_owned(), JSValue::Number(2.5)),
+            ("list".to_owned(), JSValue::Array(vec![JSValue::Boolean(true), JSValue::Null, JSValue::String("é".into())])),
+            ("nan".to_owned(), JSValue::Number(f64::NAN)),
+        ]));
+        assert_eq!(
+            json_from_js(&value),
+            serde_json::json!({ "n": 2.5, "list": [true, null, "é"], "nan": null })
+        );
+    }
+
+    #[test]
+    fn screenshots_are_png_in_base64() {
+        use base64::Engine as _;
+        let image = servo::RgbaImage::from_pixel(3, 2, image::Rgba([255, 0, 0, 255]));
+        let encoded = encode_png(&image).unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).unwrap();
+        assert!(bytes.starts_with(b"\x89PNG"));
     }
 }

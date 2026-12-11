@@ -12,6 +12,7 @@ pub enum InternalPage {
     History,
     Bookmarks,
     Settings,
+    Updates,
 }
 
 impl InternalPage {
@@ -21,6 +22,7 @@ impl InternalPage {
             Self::History => "titanfox://history",
             Self::Bookmarks => "titanfox://bookmarks",
             Self::Settings => "titanfox://settings",
+            Self::Updates => "titanfox://updates",
         }
     }
 
@@ -30,16 +32,18 @@ impl InternalPage {
             Self::History => "Historique",
             Self::Bookmarks => "Marque-pages",
             Self::Settings => "Réglages",
+            Self::Updates => "Mises à jour",
         }
     }
 
-    fn from_url(url: &str) -> Option<Self> {
+    pub fn from_url(url: &str) -> Option<Self> {
         let rest = url.strip_prefix("titanfox://").or_else(|| url.strip_prefix("titanfox:"))?;
         match rest.trim_end_matches('/').to_ascii_lowercase().as_str() {
             "newtab" | "" => Some(Self::NewTab),
             "history" => Some(Self::History),
             "bookmarks" => Some(Self::Bookmarks),
             "settings" => Some(Self::Settings),
+            "updates" => Some(Self::Updates),
             _ => None,
         }
     }
@@ -75,10 +79,11 @@ pub fn resolve(input: &str, engine: SearchEngine) -> Option<Destination> {
             let looks_like_port = rest.split(['/', '?', '#']).next().is_some_and(|port| {
                 !port.is_empty() && port.chars().all(|c| c.is_ascii_digit())
             });
-            if ALLOWED_SCHEMES.contains(&scheme.as_str()) && !looks_like_port {
-                if let Ok(url) = Url::parse(input) {
-                    return Some(Destination::Url(url.into()));
-                }
+            if ALLOWED_SCHEMES.contains(&scheme.as_str())
+                && !looks_like_port
+                && let Ok(url) = Url::parse(input)
+            {
+                return Some(Destination::Url(url.into()));
             }
         }
         if looks_like_host(input) {
@@ -210,7 +215,13 @@ mod tests {
         assert_eq!(page("titanfox:newtab"), Some(Destination::Internal(InternalPage::NewTab)));
         // Une page interne inconnue n'ouvre rien d'interne : c'est une recherche.
         assert!(url("titanfox://inconnue").starts_with("https://duckduckgo.com/?q="));
-        for p in [InternalPage::NewTab, InternalPage::History, InternalPage::Bookmarks, InternalPage::Settings] {
+        for p in [
+            InternalPage::NewTab,
+            InternalPage::History,
+            InternalPage::Bookmarks,
+            InternalPage::Settings,
+            InternalPage::Updates,
+        ] {
             assert_eq!(page(p.url()), Some(Destination::Internal(p)));
         }
     }

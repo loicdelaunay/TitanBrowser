@@ -1,0 +1,820 @@
+//! Page des réglages : catégories dans un menu latéral, recherche, et pour
+//! chaque bloc une section « Avancé » repliable.
+
+use gpui::{AnyElement, ClickEvent, Context, Div, Hsla, SharedString, Stateful, Window, div, prelude::*, px, rgb};
+
+use super::{Browser, UpdateStatus};
+use crate::assets::Icon;
+use crate::omnibox::InternalPage;
+use crate::platform::{self, GpuPreference};
+use crate::settings::{SearchEngine, TabLayout};
+use crate::theme::{ColorSource, Contrast, SEED_PRESETS, Theme, ThemeMode, ThemeStyle, Typography, shape};
+use crate::ui::{card, chip, divider, filled_button, icon, segmented, setting_row, switch, text_button};
+
+/// Un réglage : libellé, description et commande.
+struct Row {
+    title: SharedString,
+    description: SharedString,
+    /// Mots supplémentaires pour la recherche.
+    keywords: &'static str,
+    control: Option<AnyElement>,
+    /// La commande passe sous le libellé, sur toute la largeur.
+    wide: bool,
+}
+
+impl Row {
+    fn new(title: impl Into<SharedString>, description: impl Into<SharedString>) -> Self {
+        Self { title: title.into(), description: description.into(), keywords: "", control: None, wide: false }
+    }
+
+    fn keywords(mut self, keywords: &'static str) -> Self {
+        self.keywords = keywords;
+        self
+    }
+
+    fn control(mut self, control: impl IntoElement) -> Self {
+        self.control = Some(control.into_any_element());
+        self
+    }
+
+    fn wide(mut self, control: impl IntoElement) -> Self {
+        self.wide = true;
+        self.control(control)
+    }
+
+    fn matches(&self, block: &str, query: &[String]) -> bool {
+        let haystack = normalize(&format!("{block} {} {} {}", self.title, self.description, self.keywords));
+        query.iter().all(|word| haystack.contains(word.as_str()))
+    }
+}
+
+/// Un groupe de réglages, avec ses réglages détaillés repliés.
+struct Block {
+    id: &'static str,
+    title: &'static str,
+    rows: Vec<Row>,
+    advanced: Vec<Row>,
+}
+
+struct Category {
+    title: &'static str,
+    icon: Icon,
+    blocks: Vec<Block>,
+}
+
+/// Minuscules sans accents, pour une recherche tolérante.
+fn normalize(text: &str) -> String {
+    text.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'à' | 'â' | 'ä' | 'á' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'î' | 'ï' | 'í' => 'i',
+            'ô' | 'ö' | 'ó' => 'o',
+            'ù' | 'û' | 'ü' | 'ú' => 'u',
+            'ç' => 'c',
+            'œ' => 'o',
+            other => other,
+        })
+        .collect()
+}
+
+fn query_words(query: &str) -> Vec<String> {
+    normalize(query).split_whitespace().map(str::to_owned).collect()
+}
+
+/// Taille lisible : « 12,3 Mo ».
+pub(super) fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["o", "Ko", "Mo", "Go"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} o")
+    } else {
+        format!("{:.1} {}", value, UNITS[unit]).replace('.', ",")
+    }
+}
+
+impl Browser {
+    fn swatch(theme: &Theme, id: (&'static str, usize), color: Hsla, label: &'static str, selected: bool) -> Stateful<Div> {
+        let ring = if selected { theme.primary } else { theme.surface_container_low };
+        div()
+            .id(id)
+            .w(px(64.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(4.))
+            .child(
+                div().size(px(44.)).flex().items_center().justify_center().rounded_full().border_2().border_color(ring).child(
+                    div()
+                        .size(px(34.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(color)
+                        .when(selected, |dot| dot.child(icon(Icon::Check, px(18.), gpui::white()))),
+                ),
+            )
+            .child(div().label_medium().text_color(theme.on_surface_variant).child(label))
+    }
+
+    fn info_line(theme: &Theme, label: &'static str, value: String) -> Div {
+        div()
+            .flex()
+            .gap(px(8.))
+            .body_medium()
+            .child(div().w(px(150.)).flex_none().text_color(theme.on_surface_variant).child(label))
+            .child(div().flex_1().min_w_0().text_color(theme.on_surface).child(value))
+    }
+
+    fn categories(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Category> {
+        let theme = Theme::get(cx);
+        let settings = self.settings().clone();
+        vec![
+            Category { title: "Apparence", icon: Icon::Palette, blocks: vec![self.appearance_block(&theme, cx)] },
+            Category { title: "Onglets", icon: Icon::Tab, blocks: vec![self.tabs_block(&theme, cx)] },
+            Category {
+                title: "Recherche",
+                icon: Icon::Search,
+                blocks: vec![{
+                    let pick = Self::setter(cx, |this, engine: SearchEngine, _, cx| {
+                        this.update_settings(cx, |settings| settings.search_engine = engine);
+                    });
+                    let mut engines = div().flex().flex_wrap().gap(px(8.));
+                    for (index, (engine, label)) in SearchEngine::ALL.iter().copied().enumerate() {
+                        let pick = pick.clone();
+                        engines = engines.child(
+                            chip(("search-engine", index), label, settings.search_engine == engine, &theme)
+                                .on_click(move |_, window, cx| pick(engine, window, cx)),
+                        );
+                    }
+                    Block {
+                        id: "search",
+                        title: "Recherche",
+                        rows: vec![Row::new("Moteur de recherche", "Utilisé depuis la barre d'adresse.")
+                            .keywords("duckduckgo qwant google bing brave")
+                            .wide(engines)],
+                        advanced: vec![],
+                    }
+                }],
+            },
+            Category { title: "Confidentialité", icon: Icon::ShieldFill, blocks: vec![self.blocker_block(&theme, cx)] },
+            Category { title: "Marque-pages", icon: Icon::Bookmarks, blocks: vec![self.bookmarks_block(&theme, cx)] },
+            Category { title: "Données et cache", icon: Icon::Database, blocks: vec![self.data_block(&theme, cx)] },
+            Category { title: "Applications", icon: Icon::Apps, blocks: vec![self.apps_block(&theme, cx)] },
+            Category { title: "Démarrage", icon: Icon::Rocket, blocks: vec![self.startup_block(&theme, cx)] },
+            Category { title: "Graphismes", icon: Icon::Memory, blocks: vec![self.graphics_block(&theme, window, cx)] },
+            Category { title: "Mises à jour", icon: Icon::Update, blocks: vec![self.updates_block(&theme, window, cx)] },
+            Category { title: "Développeurs", icon: Icon::Code, blocks: vec![self.developer_block(&theme, cx)] },
+            Category { title: "À propos", icon: Icon::Info, blocks: vec![self.about_block(&theme, cx)] },
+        ]
+    }
+
+    fn appearance_block(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Block {
+        let settings = self.settings().clone();
+        let mode = segmented(
+            "theme-mode",
+            &[(ThemeMode::System, "Système"), (ThemeMode::Light, "Clair"), (ThemeMode::Dark, "Sombre")],
+            settings.theme_mode,
+            theme,
+            Self::setter(cx, |this, mode, window, cx| {
+                this.update_settings(cx, |settings| settings.theme_mode = mode);
+                this.apply_theme(window, cx);
+            }),
+        );
+
+        let pick_color = Self::setter(cx, |this, color: ColorSource, window, cx| {
+            this.update_settings(cx, |settings| settings.color = color);
+            this.apply_theme(window, cx);
+        });
+        let system_accent = platform::accent_color().unwrap_or(crate::theme::BASELINE_SEED);
+        let mut swatches = div().flex().flex_wrap().gap(px(4.)).child({
+            let pick = pick_color.clone();
+            Self::swatch(theme, ("swatch", 0), rgb(system_accent).into(), "Système", settings.color == ColorSource::System)
+                .on_click(move |_, window, cx| pick(ColorSource::System, window, cx))
+        });
+        for (index, (label, seed)) in SEED_PRESETS.iter().copied().enumerate() {
+            let pick = pick_color.clone();
+            swatches = swatches.child(
+                Self::swatch(theme, ("swatch", index + 1), rgb(seed).into(), label, settings.color == ColorSource::Seed(seed))
+                    .on_click(move |_, window, cx| pick(ColorSource::Seed(seed), window, cx)),
+            );
+        }
+
+        let pick_style = Self::setter(cx, |this, style: ThemeStyle, window, cx| {
+            this.update_settings(cx, |settings| settings.style = style);
+            this.apply_theme(window, cx);
+        });
+        let mut styles = div().flex().flex_wrap().gap(px(8.));
+        for (index, (style, label)) in ThemeStyle::ALL.iter().copied().enumerate() {
+            let pick = pick_style.clone();
+            styles = styles.child(
+                chip(("style", index), label, settings.style == style, theme)
+                    .on_click(move |_, window, cx| pick(style, window, cx)),
+            );
+        }
+        let contrast = segmented(
+            "contrast",
+            &Contrast::ALL,
+            settings.contrast,
+            theme,
+            Self::setter(cx, |this, contrast, window, cx| {
+                this.update_settings(cx, |settings| settings.contrast = contrast);
+                this.apply_theme(window, cx);
+            }),
+        );
+        Block {
+            id: "appearance",
+            title: "Thème",
+            rows: vec![
+                Row::new("Thème", "Clair, sombre, ou comme le système.").keywords("mode nuit dark light").control(mode),
+                Row::new("Couleur", "« Système » reprend la couleur d'accentuation du système.")
+                    .keywords("accent dynamique material you")
+                    .wide(swatches),
+            ],
+            advanced: vec![
+                Row::new("Style de palette", "Manière de dériver les teintes de la couleur.").keywords("variante").wide(styles),
+                Row::new("Contraste", "Renforce l'écart entre le texte et le fond.").keywords("accessibilite lisibilite").control(contrast),
+            ],
+        }
+    }
+
+    fn tabs_block(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Block {
+        let settings = self.settings().clone();
+        let layout = segmented(
+            "tab-layout",
+            &[(TabLayout::Horizontal, "En haut"), (TabLayout::Vertical, "Sur le côté")],
+            settings.tab_layout,
+            theme,
+            Self::setter(cx, |this, layout, _, cx| this.update_settings(cx, |s| s.tab_layout = layout)),
+        );
+        let hibernate = segmented(
+            "hibernate",
+            &[(0u32, "Jamais"), (15, "15 min"), (30, "30 min"), (60, "1 h"), (240, "4 h")],
+            settings.hibernate_after_minutes,
+            theme,
+            Self::setter(cx, |this, minutes, _, cx| this.update_settings(cx, |s| s.hibernate_after_minutes = minutes)),
+        );
+        Block {
+            id: "tabs",
+            title: "Onglets",
+            rows: vec![
+                Row::new("Disposition", "Barre en haut ou rail sur le côté.").keywords("vertical horizontal rail").control(layout),
+                Row::new("Rouvrir les onglets au démarrage", "Les onglets reviennent en veille et se chargent quand on les affiche.")
+                    .keywords("session restaurer")
+                    .control(switch("restore-session", settings.restore_session, theme).on_click(cx.listener(
+                        |this, _: &ClickEvent, _, cx| this.update_settings(cx, |s| s.restore_session = !s.restore_session),
+                    ))),
+            ],
+            advanced: vec![
+                Row::new(
+                    "Mettre en veille les onglets inactifs",
+                    "Un onglet en veille libère sa mémoire ; il est rechargé quand on y revient.",
+                )
+                .keywords("hiberner memoire veille")
+                .wide(hibernate),
+                Row::new("Rail réduit aux icônes", "Avec les onglets sur le côté.").keywords("compact").control(
+                    switch("rail-collapsed", settings.rail_collapsed, theme).on_click(cx.listener(
+                        |this, _: &ClickEvent, _, cx| this.update_settings(cx, |s| s.rail_collapsed = !s.rail_collapsed),
+                    )),
+                ),
+            ],
+        }
+    }
+
+    fn blocker_block(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Block {
+        let settings = self.settings().clone();
+        let status: SharedString = if !settings.adblock_enabled {
+            "Aucune requête n'est filtrée.".into()
+        } else {
+            match self.adblock_rules {
+                Some(rules) => format!("{} règles de filtrage chargées.", super::pages::thousands(rules)).into(),
+                None => "Chargement des listes de filtres…".into(),
+            }
+        };
+        let mut lists = div().flex().flex_col().gap(px(2.));
+        for url in &settings.filter_lists {
+            lists = lists.child(div().truncate().body_small().text_color(theme.on_surface_variant).child(url.clone()));
+        }
+        Block {
+            id: "blocker",
+            title: "Bloqueur de publicités",
+            rows: vec![Row::new("Bloquer les publicités et les traqueurs", status).keywords("adblock pub pistage").control(
+                switch("adblock-switch", settings.adblock_enabled, theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.update_settings(cx, |s| s.adblock_enabled = !s.adblock_enabled);
+                    this.send_adblock_settings();
+                })),
+            )],
+            advanced: vec![Row::new("Listes de filtres", "Mises à jour tous les quatre jours, conservées dans titanfox.db.")
+                .keywords("easylist easyprivacy")
+                .wide(lists)],
+        }
+    }
+
+    fn bookmarks_block(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Block {
+        let panel = if self.import.detected {
+            self.render_import_panel(cx).into_any_element()
+        } else {
+            filled_button("detect-browsers", "Chercher les navigateurs installés", theme)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_import_panel();
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
+        Block {
+            id: "bookmarks",
+            title: "Marque-pages",
+            rows: vec![
+                Row::new("Importer des marque-pages", "Depuis Chrome, Edge, Brave, Vivaldi, Opera ou Firefox, avec leurs dossiers.")
+                    .keywords("favoris import chrome firefox edge")
+                    .wide(panel),
+                Row::new("Gérer les marque-pages", "").control(
+                    text_button("open-bookmarks", "Ouvrir", theme.primary)
+                        .on_click(cx.listener(|this, _, window, cx| this.show_page(InternalPage::Bookmarks, window, cx))),
+                ),
+            ],
+            advanced: vec![],
+        }
+    }
+
+    fn data_block(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Block {
+        let settings = self.settings().clone();
+        let location = if self.profile.portable {
+            format!("Mode portable : {}", self.profile.database.display())
+        } else {
+            self.profile.database.display().to_string()
+        };
+        let cache = self.page_data.cache;
+        let cache_size = segmented(
+            "cache-size",
+            &[(100u64, "100 Mo"), (250, "250 Mo"), (500, "500 Mo"), (1000, "1 Go")],
+            settings.cache_size_mb,
+            theme,
+            Self::setter(cx, |this, size, _, cx| {
+                this.update_settings(cx, |s| s.cache_size_mb = size);
+                this.notice = Some("La nouvelle taille du cache s'appliquera au prochain démarrage.".into());
+            }),
+        );
+        Block {
+            id: "data",
+            title: "Stockage",
+            rows: vec![
+                Row::new(
+                    "Emplacement des données",
+                    format!("{location}\nSession, onglets en veille, marque-pages, historique et cache dans une seule base."),
+                )
+                .keywords("portable dossier sqlite base"),
+                Row::new("Cache des pages", format!("{} utilisés dans la base.", human_size(cache.http_cache_bytes)))
+                    .keywords("vider effacer http")
+                    .control(text_button("clear-cache", "Vider", theme.error).on_click(cx.listener(|this, _, _, cx| {
+                        this.send(titanfox_ipc::ShellMsg::ClearCache);
+                        this.notice = Some("Cache vidé.".into());
+                        this.refresh_page_data(cx);
+                        cx.notify();
+                    }))),
+            ],
+            advanced: vec![
+                Row::new("Taille maximale du cache", "Prise en compte au prochain démarrage.").keywords("limite").wide(cache_size),
+                Row::new("Listes du bloqueur", format!("{} dans la base.", human_size(cache.filter_lists_bytes))),
+                Row::new("Effacer l'historique", "Toutes les pages visitées.").keywords("vider").control(
+                    text_button("clear-history-settings", "Effacer", theme.error).on_click(cx.listener(|this, _, _, cx| {
+                        this.with_store(|store| store.clear_history());
+                        this.notice = Some("Historique effacé.".into());
+                        cx.notify();
+                    })),
+                ),
+            ],
+        }
+    }
+
+    fn apps_block(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Block {
+        let mut list = div().flex().flex_col().gap(px(4.));
+        if self.page_data.apps.is_empty() {
+            list = list.child(
+                div()
+                    .body_medium()
+                    .text_color(theme.on_surface_variant)
+                    .child("Aucune application. Sur un site, l'icône d'installation de la barre d'adresse en crée une."),
+            );
+        }
+        for app in &self.page_data.apps {
+            let (id, name) = (app.id, app.name.clone());
+            let gpu = match app.gpu {
+                GpuPreference::Auto => "GPU automatique",
+                GpuPreference::PowerSaving => "GPU économe",
+                GpuPreference::HighPerformance => "GPU performant",
+            };
+            let image = crate::ui::png_image(&app.icon_png);
+            list = list.child(
+                div()
+                    .h(px(56.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(match image {
+                        Some(image) => gpui::img(image).size(px(32.)).flex_none().into_any_element(),
+                        None => icon(Icon::Web, px(32.), theme.primary).into_any_element(),
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().truncate().body_large().text_color(theme.on_surface).child(app.name.clone()))
+                            .child(div().truncate().body_small().text_color(theme.on_surface_variant).child(format!("{} · {gpu}", app.start_url))),
+                    )
+                    .child(text_button(("app-open", id as u64), "Ouvrir", theme.primary).on_click(move |_, _, cx| {
+                        crate::open_app_window(id, cx);
+                    }))
+                    .child(text_button(("app-remove", id as u64), "Désinstaller", theme.error).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            crate::apps::remove_shortcut(&this.profile.data_dir, id, &name);
+                            this.with_store(|store| store.remove_app(id));
+                            this.refresh_page_data(cx);
+                            cx.notify();
+                        },
+                    ))),
+            );
+        }
+        Block {
+            id: "apps",
+            title: "Applications installées",
+            rows: vec![Row::new("Applications web", "Chacune s'ouvre dans sa fenêtre, avec son raccourci dans le menu Démarrer.")
+                .keywords("pwa installer raccourci")
+                .wide(list)],
+            advanced: vec![],
+        }
+    }
+
+    fn startup_block(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Block {
+        let enabled = self.settings().background_mode;
+        let mut rows = vec![Row::new(
+            "Lancer en arrière-plan avec Windows",
+            "La fenêtre s'ouvre instantanément ; la fermer la masque sans quitter TitanFox.",
+        )
+        .keywords("demarrage rapide fond")
+        .control(switch("background-switch", enabled, theme).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.set_background_mode(!enabled, cx)
+        })))];
+        if enabled {
+            rows.push(
+                Row::new("Quitter complètement", "Arrête TitanFox jusqu'au prochain démarrage (Ctrl+Maj+Q).")
+                    .keywords("fermer arreter")
+                    .control(text_button("quit-app", "Quitter", theme.error).on_click(cx.listener(|this, _, _, cx| this.quit(cx)))),
+            );
+        }
+        Block { id: "startup", title: "Démarrage", rows, advanced: vec![] }
+    }
+
+    fn graphics_block(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Block {
+        let gpu = segmented(
+            "gpu",
+            &[
+                (GpuPreference::Auto, "Automatique"),
+                (GpuPreference::PowerSaving, "Économie d'énergie"),
+                (GpuPreference::HighPerformance, "Hautes performances"),
+            ],
+            self.settings().gpu,
+            theme,
+            Self::setter(cx, |this, preference, _, cx| this.set_gpu_preference(preference, cx)),
+        );
+        let interface_gpu = window
+            .gpu_specs()
+            .map(|specs| specs.device_name)
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "non communiqué".into());
+        let pages_gpu = self.engine_gpu.clone().unwrap_or_else(|| "moteur non démarré".into());
+        let detected = if self.gpu_names.is_empty() { "aucun GPU détecté".to_owned() } else { self.gpu_names.join(" · ") };
+        Block {
+            id: "graphics",
+            title: "Processeur graphique",
+            rows: vec![Row::new(
+                "GPU du navigateur",
+                "Préférence transmise au système ; prise en compte au prochain démarrage. Chaque application web peut avoir le sien.",
+            )
+            .keywords("carte graphique nvidia amd intel")
+            .wide(gpu)],
+            advanced: vec![Row::new("Détails", "").wide(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(Self::info_line(theme, "Interface", interface_gpu))
+                    .child(Self::info_line(theme, "Pages web", pages_gpu))
+                    .child(Self::info_line(theme, "GPU présents", detected)),
+            )],
+        }
+    }
+
+    fn updates_block(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Block {
+        let settings = self.settings().clone();
+        let status = match &self.update {
+            UpdateStatus::Idle => match self.last_update_check() {
+                Some(date) => format!("Dernière recherche : {date}. TitanFox {}.", env!("CARGO_PKG_VERSION")),
+                None => "Pas encore vérifié.".to_owned(),
+            },
+            UpdateStatus::Checking => "Recherche en cours…".to_owned(),
+            UpdateStatus::UpToDate => format!("TitanFox {} est à jour.", env!("CARGO_PKG_VERSION")),
+            UpdateStatus::Available(releases) => {
+                format!("Version {} disponible.", releases.first().map(|r| r.version.to_string()).unwrap_or_default())
+            },
+            UpdateStatus::Downloading { .. } => "Téléchargement en cours…".to_owned(),
+            UpdateStatus::Ready => "Mise à jour prête : redémarrez TitanFox.".to_owned(),
+            UpdateStatus::Failed(error) => format!("Échec : {error}"),
+        };
+        let _ = window;
+        Block {
+            id: "updates",
+            title: "Mises à jour",
+            rows: vec![
+                Row::new("Rechercher automatiquement", "Une fois par jour, au démarrage.").keywords("auto").control(
+                    switch("check-updates", settings.check_updates, theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.update_settings(cx, |s| s.check_updates = !s.check_updates)
+                    })),
+                ),
+                Row::new("État", status).keywords("version nouveautes changelog").control(
+                    text_button("open-updates", "Voir", theme.primary)
+                        .on_click(cx.listener(|this, _, window, cx| this.show_page(InternalPage::Updates, window, cx))),
+                ),
+            ],
+            advanced: vec![Row::new("Préversions", "Recevoir aussi les versions de test.").keywords("beta canal").control(
+                switch("prereleases", settings.include_prereleases, theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.update_settings(cx, |s| s.include_prereleases = !s.include_prereleases)
+                })),
+            )],
+        }
+    }
+
+    fn developer_block(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Block {
+        let settings = self.settings().clone();
+        let status = match self.mcp_address {
+            Some(address) => format!("Actif : http://{address}/mcp"),
+            None if settings.mcp_enabled => "Sera actif au prochain démarrage de TitanFox.".to_owned(),
+            None => "Serveur local protégé par jeton ; désactivé par défaut.".to_owned(),
+        };
+        Block {
+            id: "developer",
+            title: "Pilotage par MCP",
+            rows: vec![Row::new("Autoriser le contrôle par un assistant", status).keywords("mcp debug api automatisation").control(
+                switch("mcp-switch", settings.mcp_enabled, theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.update_settings(cx, |s| s.mcp_enabled = !s.mcp_enabled)
+                })),
+            )],
+            advanced: vec![Row::new(
+                "Connexion",
+                format!(
+                    "Port {} · en-tête Authorization: Bearer <jeton>, jeton dans {}",
+                    settings.mcp_port,
+                    self.profile.data_dir.join("mcp-token").display()
+                ),
+            )
+            .keywords("port jeton token")],
+        }
+    }
+
+    fn about_block(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Block {
+        Block {
+            id: "about",
+            title: "TitanFox",
+            rows: vec![Row::new("Version", format!("TitanFox {} — GPUI 0.3, Servo 0.9", env!("CARGO_PKG_VERSION")))
+                .keywords("a propos version")
+                .control(
+                    text_button("whats-new", "Nouveautés", theme.primary)
+                        .on_click(cx.listener(|this, _, window, cx| this.show_page(InternalPage::Updates, window, cx))),
+                )],
+            advanced: vec![],
+        }
+    }
+
+    pub(super) fn set_gpu_preference(&mut self, preference: GpuPreference, cx: &mut Context<Self>) {
+        let mut executables = Vec::new();
+        if let Ok(shell) = std::env::current_exe() {
+            let engine = shell.with_file_name(format!("titanfox-engine{}", std::env::consts::EXE_SUFFIX));
+            executables.push(shell);
+            executables.push(engine);
+        }
+        match platform::apply_gpu_preference(preference, &executables) {
+            Ok(()) => {
+                self.update_settings(cx, |settings| settings.gpu = preference);
+                self.notice = Some("Choix enregistré : redémarrez TitanFox pour l'appliquer.".into());
+            },
+            Err(error) => {
+                log::error!("préférence de GPU non enregistrée : {error:#}");
+                self.notice = Some(format!("Le choix n'a pas pu être enregistré : {error}"));
+            },
+        }
+        cx.notify();
+    }
+
+    // --- Dessin -----------------------------------------------------------
+
+    fn render_row(theme: &Theme, row: Row) -> Div {
+        let Row { title, description, control, wide, .. } = row;
+        let mut element = setting_row(title, description, theme);
+        if let Some(control) = control {
+            element = if wide { element.child(div().w_full().child(control)) } else { element.child(control) };
+        }
+        element
+    }
+
+    fn render_block(&self, theme: &Theme, block: Block, force_open: bool, cx: &mut Context<Self>) -> Div {
+        let Block { id, title, rows, advanced } = block;
+        let open = force_open || self.expanded.contains(id);
+        let mut body = card(theme);
+        let mut first = true;
+        for row in rows {
+            if !first {
+                body = body.child(divider(theme));
+            }
+            first = false;
+            body = body.child(Self::render_row(theme, row));
+        }
+        if !advanced.is_empty() {
+            let hover = theme.hover(theme.on_surface_variant);
+            if !first {
+                body = body.child(divider(theme));
+            }
+            body = body.child(
+                div()
+                    .id(SharedString::from(format!("advanced-{id}")))
+                    .h(px(48.))
+                    .px(px(16.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .label_large()
+                    .text_color(theme.on_surface_variant)
+                    .hover(move |style| style.bg(hover))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.expanded.remove(id) {
+                            this.expanded.insert(id);
+                        }
+                        cx.notify();
+                    }))
+                    .child(icon(Icon::Settings, px(18.), theme.on_surface_variant))
+                    .child(div().flex_1().child("Avancé"))
+                    .child(icon(if open { Icon::ExpandLess } else { Icon::ExpandMore }, px(20.), theme.on_surface_variant)),
+            );
+            if open {
+                let mut details = div().w_full().flex().flex_col().bg(theme.surface_container_lowest);
+                for (index, row) in advanced.into_iter().enumerate() {
+                    if index > 0 {
+                        details = details.child(divider(theme));
+                    }
+                    details = details.child(Self::render_row(theme, row));
+                }
+                body = body.child(details);
+            }
+        }
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(div().pt(px(20.)).pb(px(8.)).px(px(4.)).title_small().text_color(theme.primary).child(title))
+            .child(body)
+    }
+
+    pub(super) fn render_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let theme = Theme::get(cx);
+        let categories = self.categories(window, cx);
+        let query = query_words(self.settings_search.read(cx).text());
+        let selected = self.settings_category.min(categories.len() - 1);
+
+        // Menu des catégories.
+        let mut nav = div()
+            .w(px(248.))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .p(px(12.))
+            .child(div().px(px(12.)).pt(px(12.)).pb(px(16.)).headline_small().text_color(theme.on_surface).child("Réglages"))
+            .child(
+                div()
+                    .h(px(40.))
+                    .mb(px(12.))
+                    .px(px(14.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .rounded_full()
+                    .bg(theme.surface_container_high)
+                    .text_color(theme.on_surface)
+                    .child(icon(Icon::Search, px(18.), theme.on_surface_variant))
+                    .child(self.settings_search.clone()),
+            );
+        for (index, category) in categories.iter().enumerate() {
+            let active = query.is_empty() && index == selected;
+            let content = if active { theme.on_secondary_container } else { theme.on_surface_variant };
+            let hover = theme.hover(content);
+            let mut item = div()
+                .id(("settings-category", index))
+                .h(px(44.))
+                .px(px(16.))
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .rounded_full()
+                .label_large()
+                .text_color(content)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.settings_category = index;
+                    this.settings_search.update(cx, |input, cx| input.set_text("", cx));
+                    cx.notify();
+                }))
+                .child(icon(category.icon, px(20.), content))
+                .child(category.title);
+            item = if active { item.bg(theme.secondary_container) } else { item.hover(move |style| style.bg(hover)) };
+            nav = nav.child(item);
+        }
+
+        // Contenu : la catégorie choisie, ou les résultats de la recherche.
+        let mut content = div().w_full().max_w(px(760.)).flex().flex_col().pb(px(40.));
+        if let Some(notice) = self.notice.clone() {
+            content = content.child(
+                div()
+                    .mt(px(16.))
+                    .p(px(12.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .rounded(shape::SMALL)
+                    .bg(theme.primary_container)
+                    .text_color(theme.on_primary_container)
+                    .body_medium()
+                    .child(icon(Icon::Info, px(18.), theme.on_primary_container))
+                    .child(notice),
+            );
+        }
+        if query.is_empty() {
+            let category = categories.into_iter().nth(selected).expect("catégorie existante");
+            content = content.child(div().pt(px(24.)).title_large().text_color(theme.on_surface).child(category.title));
+            for block in category.blocks {
+                content = content.child(self.render_block(&theme, block, false, cx));
+            }
+        } else {
+            let mut found = false;
+            for category in categories {
+                for block in category.blocks {
+                    let title = format!("{} {}", category.title, block.title);
+                    let rows: Vec<Row> = block.rows.into_iter().filter(|row| row.matches(&title, &query)).collect();
+                    let advanced: Vec<Row> = block.advanced.into_iter().filter(|row| row.matches(&title, &query)).collect();
+                    if rows.is_empty() && advanced.is_empty() {
+                        continue;
+                    }
+                    found = true;
+                    // Les réglages avancés trouvés sont montrés dépliés.
+                    content = content.child(self.render_block(&theme, Block { rows, advanced, ..block }, true, cx));
+                }
+            }
+            if !found {
+                content = content.child(Self::empty_state(&theme, Icon::Search, "Aucun réglage ne correspond"));
+            }
+        }
+
+        div()
+            .size_full()
+            .flex()
+            .child(nav)
+            .child(
+                div()
+                    .id("settings-scroll")
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .child(div().w_full().flex().justify_center().px(px(24.)).child(content)),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_ignores_case_and_accents() {
+        let row = Row::new("Mettre en veille les onglets", "Libère la mémoire").keywords("hiberner");
+        assert!(row.matches("Onglets", &query_words("memoire")));
+        assert!(row.matches("Onglets", &query_words("VEILLE onglet")));
+        assert!(row.matches("Onglets", &query_words("hibern")));
+        assert!(!row.matches("Onglets", &query_words("veille gpu")));
+    }
+
+    #[test]
+    fn sizes_are_human_readable() {
+        assert_eq!(human_size(512), "512 o");
+        assert_eq!(human_size(1536), "1,5 Ko");
+        assert_eq!(human_size(250 * 1024 * 1024), "250,0 Mo");
+        assert_eq!(human_size(3 * 1024 * 1024 * 1024), "3,0 Go");
+    }
+}

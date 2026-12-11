@@ -1,10 +1,11 @@
 //! Ce qui dépend du système d'exploitation : identifiant natif de la fenêtre,
-//! focus clavier, choix du GPU, couleur d'accentuation.
+//! focus clavier, choix du GPU, couleur d'accentuation, lancement avec le
+//! système, raccourcis.
 //!
 //! Seul Windows est implémenté. Les autres systèmes compilent avec des
 //! fonctions neutres, pour que le reste du code n'ait pas à s'en soucier.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::Window;
 use serde::{Deserialize, Serialize};
@@ -21,24 +22,6 @@ pub enum GpuPreference {
     PowerSaving,
     /// GPU le plus puissant (en général la carte dédiée).
     HighPerformance,
-}
-
-/// Dossier des données de l'utilisateur. `TITANFOX_PROFILE_DIR` permet d'en
-/// utiliser un autre (tests, profils séparés).
-pub fn profile_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("TITANFOX_PROFILE_DIR").filter(|d| !d.is_empty()) {
-        return PathBuf::from(dir);
-    }
-    let base = if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
-    } else if cfg!(target_os = "macos") {
-        std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support"))
-    } else {
-        std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-    };
-    base.unwrap_or_else(std::env::temp_dir).join("TitanFox")
 }
 
 #[cfg(windows)]
@@ -114,6 +97,73 @@ mod imp {
         Ok(())
     }
 
+    pub fn show_window(id: isize, visible: bool) {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            IsIconic, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+        };
+        let hwnd = HWND(id as *mut _);
+        // SAFETY: identifiant de la fenêtre du shell ; périmé, l'appel échoue.
+        unsafe {
+            if visible {
+                let command = if IsIconic(hwnd).as_bool() { SW_RESTORE } else { SW_SHOW };
+                let _ = ShowWindow(hwnd, command);
+                let _ = SetForegroundWindow(hwnd);
+            } else {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+    }
+
+    const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    const RUN_VALUE: &str = "TitanFox";
+
+    pub fn set_launch_at_login(command: Option<&str>) -> anyhow::Result<()> {
+        let key = CURRENT_USER.create(RUN_KEY)?;
+        match command {
+            Some(command) => key.set_string(RUN_VALUE, command)?,
+            None => {
+                let _ = key.remove_value(RUN_VALUE);
+            },
+        }
+        Ok(())
+    }
+
+    pub fn launch_at_login() -> Option<String> {
+        CURRENT_USER.open(RUN_KEY).ok()?.get_string(RUN_VALUE).ok()
+    }
+
+    pub fn create_shortcut(
+        path: &Path,
+        target: &Path,
+        arguments: &str,
+        icon: &Path,
+        description: &str,
+    ) -> anyhow::Result<()> {
+        use windows::Win32::System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+            IPersistFile,
+        };
+        use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+        use windows::core::{HSTRING, Interface};
+
+        // SAFETY: appels COM classiques ; les chaînes vivent jusqu'à la fin
+        // des appels. COM peut déjà être initialisé sur ce thread (GPUI) : le
+        // résultat de CoInitializeEx est alors ignoré.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            link.SetPath(&HSTRING::from(target.as_os_str()))?;
+            link.SetArguments(&HSTRING::from(arguments))?;
+            if let Some(dir) = target.parent() {
+                link.SetWorkingDirectory(&HSTRING::from(dir.as_os_str()))?;
+            }
+            link.SetIconLocation(&HSTRING::from(icon.as_os_str()), 0)?;
+            link.SetDescription(&HSTRING::from(description))?;
+            link.cast::<IPersistFile>()?.Save(&HSTRING::from(path.as_os_str()), true)?;
+        }
+        Ok(())
+    }
+
     /// Couleur d'accentuation de Windows, en 0xRRGGBB.
     pub fn accent_color() -> Option<u32> {
         let key = CURRENT_USER.open(r"Software\Microsoft\Windows\DWM").ok()?;
@@ -145,6 +195,20 @@ mod imp {
     pub fn accent_color() -> Option<u32> {
         None
     }
+
+    pub fn show_window(_id: isize, _visible: bool) {}
+
+    pub fn set_launch_at_login(_command: Option<&str>) -> anyhow::Result<()> {
+        anyhow::bail!("le lancement avec le système n'est pas encore disponible ici")
+    }
+
+    pub fn launch_at_login() -> Option<String> {
+        None
+    }
+
+    pub fn create_shortcut(_: &Path, _: &Path, _: &str, _: &Path, _: &str) -> anyhow::Result<()> {
+        anyhow::bail!("les raccourcis d'application ne sont pas encore disponibles ici")
+    }
 }
 
 /// Identifiant natif de la fenêtre (HWND), transmis au moteur.
@@ -170,4 +234,63 @@ pub fn apply_gpu_preference(preference: GpuPreference, executables: &[PathBuf]) 
 /// Couleur d'accentuation du système (0xRRGGBB), si elle est connue.
 pub fn accent_color() -> Option<u32> {
     imp::accent_color()
+}
+
+/// Affiche (et met au premier plan) ou masque la fenêtre.
+pub fn show_window(id: isize, visible: bool) {
+    imp::show_window(id, visible)
+}
+
+/// Lance `command` à l'ouverture de session, ou ne lance plus rien (`None`).
+pub fn set_launch_at_login(command: Option<&str>) -> anyhow::Result<()> {
+    imp::set_launch_at_login(command)
+}
+
+/// Commande lancée à l'ouverture de session, si TitanFox y est inscrit.
+pub fn launch_at_login() -> Option<String> {
+    imp::launch_at_login()
+}
+
+/// Crée un raccourci (.lnk) vers `target`.
+pub fn create_shortcut(path: &Path, target: &Path, arguments: &str, icon: &Path, description: &str) -> anyhow::Result<()> {
+    imp::create_shortcut(path, target, arguments, icon, description)
+}
+
+/// Exécutable du moteur à lancer pour un GPU donné.
+///
+/// Windows retient le GPU par chemin d'exécutable : pour qu'une application
+/// web ait son propre GPU, son moteur est lancé depuis un lien physique
+/// (même fichier, autre chemin) rangé dans `data/gpu/`, auquel la préférence
+/// est attachée.
+pub fn engine_for_gpu(engine: &Path, data_dir: &Path, gpu: GpuPreference) -> PathBuf {
+    let folder = match gpu {
+        GpuPreference::Auto => return engine.to_path_buf(),
+        GpuPreference::PowerSaving => "power-saving",
+        GpuPreference::HighPerformance => "high-performance",
+    };
+    let Some(name) = engine.file_name() else { return engine.to_path_buf() };
+    let alias = data_dir.join("gpu").join(folder).join(name);
+    let result = (|| -> anyhow::Result<()> {
+        let source = std::fs::metadata(engine)?;
+        let current = std::fs::metadata(&alias).ok();
+        // Après une mise à jour, le lien désigne encore l'ancien fichier.
+        let stale = current.is_none_or(|meta| {
+            meta.len() != source.len() || meta.modified().ok() != source.modified().ok()
+        });
+        if stale {
+            std::fs::create_dir_all(alias.parent().unwrap_or(data_dir))?;
+            let _ = std::fs::remove_file(&alias);
+            if std::fs::hard_link(engine, &alias).is_err() {
+                std::fs::copy(engine, &alias)?;
+            }
+        }
+        apply_gpu_preference(gpu, std::slice::from_ref(&alias))
+    })();
+    match result {
+        Ok(()) => alias,
+        Err(error) => {
+            log::warn!("moteur dédié au GPU indisponible : {error:#}");
+            engine.to_path_buf()
+        },
+    }
 }

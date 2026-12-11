@@ -1,8 +1,10 @@
 //! Composants Material 3 réutilisés par les écrans.
 
+use std::sync::Arc;
+
 use gpui::{
-    App, Div, ElementId, Hsla, Pixels, SharedString, Stateful, Svg, Window, div, prelude::*, px,
-    svg,
+    App, Div, ElementId, Hsla, Image, ImageFormat, Pixels, SharedString, Stateful, Svg, Window,
+    div, prelude::*, px, svg,
 };
 
 use crate::assets::Icon;
@@ -212,4 +214,9 @@ pub fn setting_row(
 /// Séparateur horizontal entre deux lignes d'une carte.
 pub fn divider(theme: &Theme) -> Div {
     div().w_full().h(px(1.)).flex_none().bg(theme.outline_variant)
+}
+
+/// Image PNG pour l'élément `img()` ; `None` si les octets sont vides.
+pub fn png_image(bytes: &[u8]) -> Option<Arc<Image>> {
+    (!bytes.is_empty()).then(|| Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec())))
 }

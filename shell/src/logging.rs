@@ -25,19 +25,18 @@ impl Log for Logger {
         }
         let line = format!("[{}] {}: {}\n", record.level(), record.target(), record.args());
         eprint!("{line}");
-        if let Ok(mut file) = self.file.lock() {
-            if let Some(file) = file.as_mut() {
-                let _ = file.write_all(line.as_bytes());
-            }
+        if let Ok(mut file) = self.file.lock()
+            && let Some(file) = file.as_mut()
+        {
+            let _ = file.write_all(line.as_bytes());
         }
     }
 
     fn flush(&self) {}
 }
 
-pub fn init(profile_dir: &Path) {
-    let dir = profile_dir.join("logs");
-    let file = fs::create_dir_all(&dir).and_then(|()| File::create(dir.join("shell.log"))).ok();
+pub fn init(logs_dir: &Path) {
+    let file = fs::create_dir_all(logs_dir).and_then(|()| File::create(logs_dir.join("shell.log"))).ok();
     let logger = Logger { file: Mutex::new(file) };
     if log::set_boxed_logger(Box::new(logger)).is_ok() {
         log::set_max_level(LevelFilter::Info);

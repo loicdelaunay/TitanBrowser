@@ -1,11 +1,14 @@
 //! Bloqueur de publicités : filtrage réseau avec adblock-rust (le moteur de
 //! Brave), alimenté par des listes au format Adblock Plus.
+//!
+//! Les listes téléchargées sont conservées dans la base de TitanFox (table
+//! `filter_lists`), à côté du cache HTTP de Servo.
 
-use std::fs;
-use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use rusqlite::{Connection, OptionalExtension, params};
 
 use adblock::Engine;
 use adblock::lists::{FilterSet, ParseOptions, RuleTypes};
@@ -107,28 +110,35 @@ pub fn count_network_rules(list: &str) -> u32 {
 ///
 /// Deux passes : d'abord les règles intégrées et les listes déjà en cache
 /// (résultat immédiat), puis, si des listes manquent ou sont périmées, un
-/// téléchargement suivi d'une reconstruction.
+/// téléchargement suivi d'une reconstruction. Sans base, les listes sont
+/// téléchargées à chaque démarrage.
 pub fn spawn_loader(
-    profile_dir: PathBuf,
+    database: Option<PathBuf>,
     list_urls: Vec<String>,
     generation: u64,
     proxy: EventLoopProxy<UserEvent>,
 ) {
     let spawned = thread::Builder::new().name("titanfox-adblock".into()).spawn(move || {
-        let dir = profile_dir.join("adblock");
-        if let Err(error) = fs::create_dir_all(&dir) {
-            eprintln!("titanfox-engine : dossier des listes inaccessible : {error}");
-        }
+        let cache = database.and_then(|path| match ListCache::open(&path) {
+            Ok(cache) => Some(cache),
+            Err(error) => {
+                eprintln!("titanfox-engine : cache des listes indisponible : {error}");
+                None
+            },
+        });
 
+        let now = unix_now();
         let mut lists: Vec<Option<String>> = Vec::new();
         let mut stale: Vec<usize> = Vec::new();
         for (index, url) in list_urls.iter().enumerate() {
-            let path = cache_path(&dir, url);
-            let text = fs::read_to_string(&path).ok();
-            if text.is_none() || !is_fresh(&path) {
+            let cached = cache.as_ref().and_then(|cache| cache.get(url));
+            let fresh = cached.as_ref().is_some_and(|(_, fetched_at)| {
+                now.saturating_sub(*fetched_at) < LIST_MAX_AGE.as_secs() as i64
+            });
+            if !fresh {
                 stale.push(index);
             }
-            lists.push(text);
+            lists.push(cached.map(|(body, _)| body));
         }
         send(&proxy, &lists, generation);
 
@@ -140,8 +150,10 @@ pub fn spawn_loader(
             let url = &list_urls[index];
             match download(url) {
                 Ok(text) => {
-                    if let Err(error) = write_atomically(&cache_path(&dir, url), &text) {
-                        eprintln!("titanfox-engine : cache de {url} non écrit : {error}");
+                    if let Some(cache) = &cache
+                        && let Err(error) = cache.put(url, &text, unix_now())
+                    {
+                        eprintln!("titanfox-engine : liste {url} non mise en cache : {error}");
                     }
                     lists[index] = Some(text);
                     changed = true;
@@ -157,6 +169,57 @@ pub fn spawn_loader(
     });
     if let Err(error) = spawned {
         eprintln!("titanfox-engine : thread du bloqueur non démarré : {error}");
+    }
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Listes de filtres conservées dans la base.
+pub struct ListCache {
+    conn: Connection,
+}
+
+impl ListCache {
+    pub fn open(path: &std::path::Path) -> rusqlite::Result<Self> {
+        let conn = Connection::open(path)?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        Self::with_connection(conn)
+    }
+
+    fn with_connection(conn: Connection) -> rusqlite::Result<Self> {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS filter_lists (
+                 url TEXT PRIMARY KEY,
+                 fetched_at INTEGER NOT NULL,
+                 body TEXT NOT NULL
+             )",
+        )?;
+        Ok(Self { conn })
+    }
+
+    /// Texte de la liste et date du téléchargement.
+    pub fn get(&self, url: &str) -> Option<(String, i64)> {
+        self.conn
+            .query_row(
+                "SELECT body, fetched_at FROM filter_lists WHERE url = ?1",
+                params![url],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn put(&self, url: &str, body: &str, fetched_at: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO filter_lists (url, fetched_at, body) VALUES (?1, ?2, ?3)
+             ON CONFLICT(url) DO UPDATE SET fetched_at = excluded.fetched_at, body = excluded.body",
+            params![url, fetched_at, body],
+        )?;
+        Ok(())
     }
 }
 
@@ -176,24 +239,6 @@ pub fn build<'a>(lists: impl Iterator<Item = &'a str>) -> (Engine, u32) {
         set.add_filter_list(list.to_owned(), options);
     }
     (Engine::new_with_filter_set(set), rules)
-}
-
-fn cache_path(dir: &Path, url: &str) -> PathBuf {
-    let name: String = url
-        .trim_start_matches("https://")
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' })
-        .take(120)
-        .collect();
-    dir.join(name)
-}
-
-fn is_fresh(path: &Path) -> bool {
-    fs::metadata(path)
-        .and_then(|meta| meta.modified())
-        .ok()
-        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
-        .is_some_and(|age| age < LIST_MAX_AGE)
 }
 
 fn download(url: &str) -> Result<String, String> {
@@ -217,12 +262,6 @@ fn download(url: &str) -> Result<String, String> {
         return Err("la réponse n'est pas une liste de filtres".into());
     }
     Ok(text)
-}
-
-fn write_atomically(path: &Path, text: &str) -> io::Result<()> {
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, text)?;
-    fs::rename(&tmp, path)
 }
 
 #[cfg(test)]
@@ -303,9 +342,13 @@ mod tests {
     }
 
     #[test]
-    fn cache_names_stay_inside_the_directory() {
-        let path = cache_path(Path::new("cache"), "https://easylist.to/../../x/easylist.txt?a=1");
-        assert_eq!(path.parent(), Some(Path::new("cache")));
-        assert!(!path.file_name().unwrap().to_string_lossy().contains('/'));
+    fn lists_are_cached_in_the_database() {
+        let cache = ListCache::with_connection(Connection::open_in_memory().unwrap()).unwrap();
+        assert_eq!(cache.get("https://lists.test/a.txt"), None);
+        cache.put("https://lists.test/a.txt", "||a.test^", 100).unwrap();
+        cache.put("https://lists.test/a.txt", "||b.test^", 200).unwrap();
+        assert_eq!(cache.get("https://lists.test/a.txt"), Some(("||b.test^".into(), 200)));
+        // La table peut déjà exister (créée par un lancement précédent).
+        ListCache::with_connection(cache.conn).unwrap();
     }
 }

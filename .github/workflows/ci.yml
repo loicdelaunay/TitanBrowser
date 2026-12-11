@@ -51,7 +51,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist/TitanFox | Out-Null
           Copy-Item target/release/titanfox.exe, target/release/titanfox-engine.exe dist/TitanFox/
-          Copy-Item README.md dist/TitanFox/
+          Copy-Item README.md, CHANGELOG.md dist/TitanFox/
 
       - uses: actions/upload-artifact@v4
         with:

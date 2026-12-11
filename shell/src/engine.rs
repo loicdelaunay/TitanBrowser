@@ -14,12 +14,15 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use titanfox_ipc::{
-    ENV_PARENT_WINDOW, ENV_PORT, ENV_PROFILE_DIR, ENV_TOKEN, EngineMsg, ShellMsg, read_msg,
-    write_msg,
+    ENV_CACHE_SIZE_MB, ENV_DATABASE, ENV_PARENT_WINDOW, ENV_PORT, ENV_PROFILE_DIR, ENV_TOKEN,
+    EngineMsg, ShellMsg, read_msg, write_msg,
 };
 
+use crate::profile::Profile;
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
+/// Le moteur écrit son cache HTTP dans la base avant de s'arrêter.
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Ce que le moteur signale au shell.
 #[derive(Debug)]
@@ -40,25 +43,30 @@ impl Engine {
     /// dans laquelle il affichera les pages.
     pub fn spawn(
         parent_window: isize,
-        profile_dir: &Path,
+        executable: &Path,
+        profile: &Profile,
+        cache_size_mb: u64,
+        // Un journal par fenêtre : chaque application web a son moteur.
+        log_name: &str,
     ) -> Result<(Self, UnboundedReceiver<EngineEvent>)> {
-        let executable = engine_executable()?;
         let listener = TcpListener::bind(("127.0.0.1", 0)).context("ouverture du port local")?;
         let port = listener.local_addr()?.port();
         let token = random_token();
 
-        let log_dir = profile_dir.join("logs");
+        let log_dir = profile.logs_dir();
         fs::create_dir_all(&log_dir).ok();
-        let stderr = File::create(log_dir.join("engine.log"))
+        let stderr = File::create(log_dir.join(log_name))
             .map(Stdio::from)
             .unwrap_or_else(|_| Stdio::null());
 
-        let mut command = Command::new(&executable);
+        let mut command = Command::new(executable);
         command
             .env(ENV_PORT, port.to_string())
             .env(ENV_TOKEN, &token)
             .env(ENV_PARENT_WINDOW, parent_window.to_string())
-            .env(ENV_PROFILE_DIR, profile_dir)
+            .env(ENV_PROFILE_DIR, &profile.data_dir)
+            .env(ENV_DATABASE, &profile.database)
+            .env(ENV_CACHE_SIZE_MB, cache_size_mb.to_string())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(stderr);
@@ -78,7 +86,11 @@ impl Engine {
         {
             let child = child.clone();
             thread::Builder::new().name("titanfox-engine-ipc".into()).spawn(move || {
-                let reason = match connect(&listener, &token, &child) {
+                let exited = || {
+                    let status = child.lock().ok()?.try_wait().ok()??;
+                    Some(status.to_string())
+                };
+                let reason = match connect(&listener, &token, exited) {
                     Ok(stream) => serve(stream, outgoing_rx, &events_tx),
                     Err(error) => format!("{error:#}"),
                 };
@@ -113,7 +125,7 @@ impl Drop for Engine {
 }
 
 /// Le moteur est installé à côté du shell.
-fn engine_executable() -> Result<PathBuf> {
+pub fn engine_executable() -> Result<PathBuf> {
     let name = format!("titanfox-engine{}", std::env::consts::EXE_SUFFIX);
     let directory = std::env::current_exe()?
         .parent()
@@ -135,7 +147,8 @@ pub(crate) fn random_token() -> String {
 
 /// Attend la connexion du moteur et vérifie son jeton. Une connexion qui ne
 /// présente pas le bon jeton est fermée et l'attente continue.
-fn connect(listener: &TcpListener, token: &str, child: &Mutex<Child>) -> Result<TcpStream> {
+/// `exited` renvoie le code de sortie du moteur s'il s'est déjà arrêté.
+fn connect(listener: &TcpListener, token: &str, exited: impl Fn() -> Option<String>) -> Result<TcpStream> {
     listener.set_nonblocking(true)?;
     let deadline = Instant::now() + CONNECT_TIMEOUT;
     loop {
@@ -156,7 +169,7 @@ fn connect(listener: &TcpListener, token: &str, child: &Mutex<Child>) -> Result<
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {},
             Err(error) => return Err(error).context("attente du moteur"),
         }
-        if let Ok(Some(status)) = child.lock().map_err(|_| ()).and_then(|mut c| c.try_wait().map_err(|_| ())) {
+        if let Some(status) = exited() {
             bail!("le moteur s'est arrêté au démarrage ({status})");
         }
         if Instant::now() >= deadline {
@@ -224,8 +237,6 @@ mod tests {
     fn handshake_then_messages_both_ways() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
-        // Un processus quelconque qui reste en vie le temps du test.
-        let child = Mutex::new(sleeper());
 
         let fake_engine = thread::spawn(move || {
             // Première connexion avec un mauvais jeton : elle doit être refusée.
@@ -241,7 +252,9 @@ mod tests {
             write_msg(&mut writer, &EngineMsg::ContentFocused).unwrap();
         });
 
-        let stream = connect(&listener, "secret", &child).unwrap();
+        // Aucun processus réel : un processus enfant lancé pendant que d'autres
+        // tests acceptent des connexions pourrait hériter de leurs sockets.
+        let stream = connect(&listener, "secret", || None).unwrap();
         let (events_tx, mut events_rx) = unbounded();
         let (outgoing_tx, outgoing_rx) = mpsc::channel();
         outgoing_tx.send(ShellMsg::FocusContent).unwrap();
@@ -253,21 +266,12 @@ mod tests {
             Ok(EngineEvent::Msg(EngineMsg::ContentFocused))
         ));
         assert!(reason.contains("fermé") || reason.contains("perdue"), "{reason}");
-        let mut child = child.into_inner().unwrap();
-        let _ = child.kill();
-        let _ = child.wait();
     }
 
-    fn sleeper() -> Child {
-        let mut command = if cfg!(windows) {
-            let mut c = Command::new("cmd");
-            c.args(["/C", "ping -n 20 127.0.0.1 >NUL"]);
-            c
-        } else {
-            let mut c = Command::new("sleep");
-            c.arg("20");
-            c
-        };
-        command.stdout(Stdio::null()).spawn().unwrap()
+    #[test]
+    fn a_dead_engine_stops_the_wait() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let error = connect(&listener, "secret", || Some("code 1".into())).unwrap_err();
+        assert!(format!("{error:#}").contains("code 1"));
     }
 }

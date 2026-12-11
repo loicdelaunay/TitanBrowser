@@ -16,7 +16,10 @@ use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use titanfox_ipc::{ENV_PARENT_WINDOW, ENV_PORT, ENV_PROFILE_DIR, ENV_TOKEN, EngineMsg, ShellMsg};
+use titanfox_ipc::{
+    ENV_CACHE_SIZE_MB, ENV_DATABASE, ENV_PARENT_WINDOW, ENV_PORT, ENV_PROFILE_DIR, ENV_TOKEN,
+    EngineMsg, ShellMsg,
+};
 use winit::event_loop::EventLoop;
 
 /// Événements postés dans la boucle winit depuis d'autres threads.
@@ -48,6 +51,9 @@ pub struct Config {
     /// Identifiant natif de la fenêtre du shell (HWND sous Windows).
     parent_window: isize,
     profile_dir: PathBuf,
+    /// Base partagée avec le shell ; absente, le cache HTTP reste en mémoire.
+    database: Option<PathBuf>,
+    cache_size_mb: u64,
 }
 
 impl Config {
@@ -60,6 +66,11 @@ impl Config {
                 .parse()
                 .map_err(|_| format!("{ENV_PARENT_WINDOW} invalide"))?,
             profile_dir: PathBuf::from(var(ENV_PROFILE_DIR)?),
+            database: std::env::var_os(ENV_DATABASE).filter(|v| !v.is_empty()).map(PathBuf::from),
+            cache_size_mb: std::env::var(ENV_CACHE_SIZE_MB)
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(100),
         })
     }
 }

@@ -1,30 +1,38 @@
-//! La fenêtre du navigateur : onglets, navigation, liaison avec le moteur.
+//! Une fenêtre de TitanFox : le navigateur, ou une application web
+//! installée. Onglets, navigation, liaison avec le moteur.
 
 mod chrome;
+mod install;
 mod pages;
+mod session;
+mod settings_page;
+mod tools;
+mod updates_page;
 
 use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use futures::StreamExt;
 use gpui::{
     Action, App, Context, Entity, FocusHandle, Focusable, KeyBinding, Subscription, Task, Window,
     WindowAppearance, actions, prelude::*,
 };
-use serde_json::{Value, json};
 use titanfox_ipc::{EngineMsg, LoadState, Rect, ShellMsg, Shortcut, TabId};
 
-use crate::engine::{Engine, EngineEvent};
-use crate::mcp;
+use crate::engine::{Engine, EngineEvent, engine_executable};
+use crate::import;
 use crate::omnibox::{self, Destination, InternalPage};
-use crate::platform;
+use crate::platform::{self, GpuPreference};
+use crate::profile::Profile;
 use crate::settings::{Settings, SettingsFile};
-use crate::store::{Bookmark, HistoryEntry, Store};
+use crate::store::{Bookmark, CacheUsage, HistoryEntry, InstalledApp, SessionTab, Store};
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::{BASELINE_SEED, ColorSource, Theme, ThemeMode, ThemeSpec};
+
+pub use self::updates_page::UpdateStatus;
 
 actions!(
     browser,
@@ -54,6 +62,7 @@ actions!(
         SelectTab7,
         SelectTab8,
         SelectLastTab,
+        Quit,
     ]
 );
 
@@ -62,7 +71,7 @@ actions!(
 /// [`EngineMsg::Shortcut`].
 pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
     // « secondary » : Commande sur macOS, Ctrl ailleurs.
-    let bindings: [(&str, Box<dyn Action>); 32] = [
+    let bindings: [(&str, Box<dyn Action>); 33] = [
         ("secondary-t", Box::new(NewTab)),
         ("secondary-w", Box::new(CloseTab)),
         ("secondary-f4", Box::new(CloseTab)),
@@ -95,6 +104,7 @@ pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
         ("secondary-7", Box::new(SelectTab7)),
         ("secondary-8", Box::new(SelectTab8)),
         ("secondary-9", Box::new(SelectLastTab)),
+        ("secondary-shift-q", Box::new(Quit)),
     ];
     bindings
         .into_iter()
@@ -130,6 +140,15 @@ fn host_of(url: &str) -> Option<String> {
     url::Url::parse(url).ok()?.host_str().map(|host| host.trim_start_matches("www.").to_owned())
 }
 
+/// Ce que montre la fenêtre.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Mode {
+    /// Le navigateur, avec ses onglets.
+    Main,
+    /// Une application web installée, dans sa propre fenêtre.
+    App(InstalledApp),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum TabContent {
     /// Page dessinée par le shell.
@@ -152,6 +171,11 @@ struct Tab {
     zoom: f32,
     /// Le moteur connaît cet onglet.
     in_engine: bool,
+    /// En veille : la page a été retirée du moteur pour libérer la mémoire,
+    /// elle sera rechargée à l'affichage.
+    hibernated: bool,
+    /// Dernière fois que l'onglet était affiché.
+    last_active: Instant,
     crashed: Option<String>,
 }
 
@@ -168,6 +192,8 @@ impl Tab {
             blocked: 0,
             zoom: 1.0,
             in_engine: false,
+            hibernated: false,
+            last_active: Instant::now(),
             crashed: None,
         }
     }
@@ -179,6 +205,21 @@ impl Tab {
             url,
             loading: true,
             ..Self::page(id, InternalPage::NewTab)
+        }
+    }
+
+    /// Onglet restauré d'une session.
+    fn restored(id: TabId, saved: &SessionTab) -> Self {
+        match InternalPage::from_url(&saved.url) {
+            Some(page) => Self::page(id, page),
+            None => Self {
+                title: saved.title.clone(),
+                zoom: saved.zoom,
+                // Rechargé seulement quand on l'affiche.
+                hibernated: true,
+                loading: false,
+                ..Self::web(id, saved.url.clone())
+            },
         }
     }
 
@@ -211,12 +252,25 @@ struct PageData {
     top_sites: Vec<HistoryEntry>,
     history: Vec<HistoryEntry>,
     bookmarks: Vec<Bookmark>,
+    apps: Vec<InstalledApp>,
+    cache: CacheUsage,
+}
+
+/// Import de marque-pages en cours ou terminé.
+#[derive(Default)]
+struct ImportState {
+    sources: Vec<import::Source>,
+    detected: bool,
+    message: Option<(bool, String)>,
 }
 
 pub struct Browser {
+    mode: Mode,
     focus_handle: FocusHandle,
     window_id: Option<isize>,
-    profile_dir: PathBuf,
+    /// La fenêtre est affichée (elle est masquée en arrière-plan).
+    visible: bool,
+    profile: Profile,
     settings: SettingsFile,
     store: Option<Store>,
 
@@ -236,8 +290,13 @@ pub struct Browser {
     address: Entity<TextInput>,
     page_search: Entity<TextInput>,
     new_tab_search: Entity<TextInput>,
+    settings_search: Entity<TextInput>,
     page_data: PageData,
     confirm_clear_history: bool,
+    settings_category: usize,
+    /// Sections « Avancé » dépliées dans les réglages.
+    expanded: HashSet<&'static str>,
+    import: ImportState,
 
     /// Emplacement de la zone de page, mesuré à chaque dessin.
     content_rect: Rc<Cell<Rect>>,
@@ -245,22 +304,40 @@ pub struct Browser {
     sent_bounds: Option<(Rect, bool)>,
 
     gpu_names: Vec<String>,
-    /// Message affiché après un changement de GPU.
-    gpu_notice: Option<String>,
-    /// Adresse du serveur MCP, s'il est démarré.
+    /// Message affiché après un changement de réglage qui demande un redémarrage.
+    notice: Option<String>,
+
+    /// Session telle qu'enregistrée la dernière fois.
+    saved_session: Vec<SessionTab>,
+    /// Tâche périodique : enregistrement de la session, mise en veille.
+    _tick: Option<Task<()>>,
+
+    /// Requêtes envoyées au moteur dont on attend la réponse.
+    pending: HashMap<u64, tools::Pending>,
+    next_request: u64,
     mcp_address: Option<SocketAddr>,
     mcp_task: Option<Task<()>>,
+
+    update: UpdateStatus,
+    update_task: Option<Task<()>>,
+    install: Option<install::InstallDialog>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Browser {
-    /// `initial` : adresses ou recherches à ouvrir, une par onglet (arguments
-    /// de la ligne de commande). Vide : un « Nouvel onglet ».
-    pub fn new(initial: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let profile_dir = platform::profile_dir();
-        let settings = SettingsFile::load(&profile_dir);
-        let store = Store::open(&profile_dir.join("titanfox.db"))
-            .inspect_err(|error| log::error!("marque-pages et historique indisponibles : {error:#}"))
+    /// `initial` : adresses ou recherches à ouvrir, une par onglet. Vide :
+    /// la session précédente (si l'option est active) ou un « Nouvel onglet ».
+    pub fn new(
+        mode: Mode,
+        initial: Vec<String>,
+        visible: bool,
+        profile: Profile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let settings = SettingsFile::load(&profile.data_dir);
+        let store = Store::open(&profile.database)
+            .inspect_err(|error| log::error!("base de données indisponible : {error:#}"))
             .ok();
 
         let address = cx.new(|cx| {
@@ -269,18 +346,36 @@ impl Browser {
         let page_search = cx.new(|cx| TextInput::new("Rechercher", window, cx));
         let new_tab_search =
             cx.new(|cx| TextInput::new("Rechercher sur le Web ou saisir une adresse", window, cx));
+        let settings_search = cx.new(|cx| TextInput::new("Rechercher un réglage", window, cx));
 
         let subscriptions = vec![
             cx.subscribe_in(&address, window, Self::on_address_event),
             cx.subscribe_in(&new_tab_search, window, Self::on_new_tab_search_event),
             cx.subscribe_in(&page_search, window, Self::on_page_search_event),
+            cx.subscribe_in(&settings_search, window, |_, _, event, _, cx| {
+                if let TextInputEvent::Changed(_) = event {
+                    cx.notify();
+                }
+            }),
             cx.observe_window_appearance(window, |this, window, cx| this.apply_theme(window, cx)),
+            cx.on_app_quit(|this, _| {
+                this.save_session(true);
+                async {}
+            }),
         ];
 
+        // Fermer la fenêtre du navigateur en mode arrière-plan la masque.
+        let weak = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            weak.update(cx, |this, cx| this.should_close(window, cx)).unwrap_or(true)
+        });
+
         let mut this = Self {
+            mode,
             focus_handle: cx.focus_handle(),
             window_id: platform::window_id(window),
-            profile_dir,
+            visible,
+            profile,
             settings,
             store,
             engine: None,
@@ -295,40 +390,91 @@ impl Browser {
             address,
             page_search,
             new_tab_search,
+            settings_search,
             page_data: PageData::default(),
             confirm_clear_history: false,
+            settings_category: 0,
+            expanded: HashSet::new(),
+            import: ImportState::default(),
             content_rect: Rc::default(),
             sent_bounds: None,
             gpu_names: platform::gpu_names(),
-            gpu_notice: None,
+            notice: None,
+            saved_session: Vec::new(),
+            _tick: None,
+            pending: HashMap::new(),
+            next_request: 1,
             mcp_address: None,
             mcp_task: None,
+            update: UpdateStatus::Idle,
+            update_task: None,
+            install: None,
             _subscriptions: subscriptions,
         };
         this.apply_theme(window, cx);
-        this.open_initial_tabs(initial);
+        match &this.mode {
+            Mode::App(app) => {
+                let url = app.start_url.clone();
+                this.tabs = vec![Tab::web(1, url)];
+            },
+            Mode::Main => {
+                this.open_initial_tabs(initial);
+                this.start_mcp(window, cx);
+                this.show_whats_new();
+                if this.settings().check_updates {
+                    this.check_for_updates(false, window, cx);
+                }
+                this.refresh_launch_at_login();
+            },
+        }
+        this.saved_session = this.session_snapshot();
         this.spawn_engine(window, cx);
-        this.start_mcp(window, cx);
-        this.activate(0, window, cx);
+        this.start_tick(window, cx);
+        this.activate(this.active, window, cx);
         this
     }
 
-    /// Remplace l'onglet de départ par ceux demandés au lancement.
+    /// Onglets de départ : ceux demandés, sinon la session précédente.
     fn open_initial_tabs(&mut self, initial: Vec<String>) {
         let engine = self.settings().search_engine;
-        let tabs: Vec<Tab> = initial
-            .iter()
-            .filter_map(|input| omnibox::resolve(input, engine))
-            .map(|destination| {
+        let mut tabs: Vec<Tab> = Vec::new();
+        let mut active = 0;
+        if self.settings().restore_session
+            && let Some(saved) = self.store.as_ref().and_then(|s| s.load_session().ok())
+        {
+            for (index, entry) in saved.iter().enumerate() {
                 let id = self.allocate_tab_id();
-                match destination {
+                tabs.push(Tab::restored(id, entry));
+                if entry.active {
+                    active = index;
+                }
+            }
+        }
+        for input in &initial {
+            if let Some(destination) = omnibox::resolve(input, engine) {
+                let id = self.allocate_tab_id();
+                tabs.push(match destination {
                     Destination::Url(url) => Tab::web(id, url),
                     Destination::Internal(page) => Tab::page(id, page),
-                }
-            })
-            .collect();
+                });
+                active = tabs.len() - 1;
+            }
+        }
         if !tabs.is_empty() {
             self.tabs = tabs;
+            self.active = active;
+        }
+    }
+
+    fn is_app(&self) -> bool {
+        matches!(self.mode, Mode::App(_))
+    }
+
+    /// Identifiant de l'application web montrée par cette fenêtre.
+    pub fn app_id(&self) -> Option<i64> {
+        match &self.mode {
+            Mode::App(app) => Some(app.id),
+            Mode::Main => None,
         }
     }
 
@@ -341,6 +487,56 @@ impl Browser {
         change(&mut self.settings.settings);
         self.settings.save();
         cx.notify();
+    }
+
+    // --- Fenêtre ---------------------------------------------------------
+
+    /// Appelé quand l'utilisateur ferme la fenêtre. `false` : elle reste
+    /// ouverte (masquée, en mode arrière-plan).
+    fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.is_app() {
+            return true;
+        }
+        self.save_session(true);
+        if !self.settings().background_mode {
+            return true;
+        }
+        // On garde le processus et le moteur prêts, sans pages chargées.
+        for index in 0..self.tabs.len() {
+            self.hibernate(index, true);
+        }
+        self.visible = false;
+        self.sync_content();
+        if let Some(id) = self.window_id {
+            platform::show_window(id, false);
+        }
+        let _ = window;
+        cx.notify();
+        false
+    }
+
+    /// Affiche la fenêtre (lancement suivant, ou clic sur l'icône quand
+    /// TitanFox tourne en arrière-plan) et ouvre les adresses demandées.
+    pub fn reveal(&mut self, urls: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let engine = self.settings().search_engine;
+        for input in urls {
+            match omnibox::resolve(&input, engine) {
+                Some(Destination::Url(url)) => self.open_url_in_new_tab(url, window, cx),
+                Some(Destination::Internal(page)) => self.show_page(page, window, cx),
+                None => {},
+            }
+        }
+        self.visible = true;
+        if let Some(id) = self.window_id {
+            platform::show_window(id, true);
+        }
+        window.activate_window();
+        self.activate(self.active, window, cx);
+    }
+
+    fn quit(&mut self, cx: &mut Context<Self>) {
+        self.save_session(true);
+        cx.quit();
     }
 
     // --- Thème -----------------------------------------------------------
@@ -385,7 +581,16 @@ impl Browser {
                 EngineState::Failed("identifiant de la fenêtre indisponible sur ce système".into());
             return;
         };
-        match Engine::spawn(window_id, &self.profile_dir) {
+        let (gpu, log_name) = match &self.mode {
+            Mode::Main => (GpuPreference::Auto, "engine.log".to_owned()),
+            Mode::App(app) => (app.gpu, format!("engine-app-{}.log", app.id)),
+        };
+        let spawned = engine_executable().and_then(|executable| {
+            // Une application web peut demander son propre GPU.
+            let executable = platform::engine_for_gpu(&executable, &self.profile.data_dir, gpu);
+            Engine::spawn(window_id, &executable, &self.profile, self.settings().cache_size_mb, &log_name)
+        });
+        match spawned {
             Ok((engine, mut events)) => {
                 self.engine = Some(engine);
                 self.engine_state = EngineState::Starting;
@@ -425,20 +630,23 @@ impl Browser {
         self.send(msg);
     }
 
-    /// Crée l'onglet côté moteur s'il ne l'est pas encore.
+    /// Crée l'onglet côté moteur s'il ne l'est pas encore. Un onglet en
+    /// veille n'y est recréé que lorsqu'il est affiché.
     fn ensure_in_engine(&mut self, index: usize) {
         if !self.engine_ready() {
             return;
         }
-        let background = index != self.active;
+        let active = index == self.active;
         let Some(tab) = self.tabs.get_mut(index) else { return };
-        if !tab.is_web() || tab.in_engine {
+        if !tab.is_web() || tab.in_engine || (tab.hibernated && !active) {
             return;
         }
         tab.in_engine = true;
+        tab.hibernated = false;
         tab.crashed = None;
+        tab.loading = true;
         let (id, url, zoom) = (tab.id, tab.url.clone(), tab.zoom);
-        self.send(ShellMsg::CreateTab { id, url, background });
+        self.send(ShellMsg::CreateTab { id, url, background: !active });
         if zoom != 1.0 {
             self.send(ShellMsg::SetZoom { id, zoom });
         }
@@ -446,7 +654,9 @@ impl Browser {
 
     /// La zone de page du moteur est-elle ce qu'il faut montrer ?
     fn shows_web_content(&self) -> bool {
-        self.engine_ready()
+        self.visible
+            && self.install.is_none()
+            && self.engine_ready()
             && self.tabs.get(self.active).is_some_and(|tab| tab.is_web() && tab.crashed.is_none())
     }
 
@@ -472,6 +682,7 @@ impl Browser {
                     tab.in_engine = false;
                     tab.loading = false;
                 }
+                self.fail_pending("le moteur s'est arrêté", cx);
                 cx.notify();
                 return;
             },
@@ -555,13 +766,23 @@ impl Browser {
                 // La page a pris le clavier : la barre d'adresse le perd.
                 window.focus(&self.focus_handle, cx);
             },
-            EngineMsg::CloseRequested => window.remove_window(),
+            EngineMsg::CloseRequested => {
+                if self.should_close(window, cx) {
+                    window.remove_window();
+                }
+            },
             EngineMsg::Crashed { id, reason } => {
                 if let Some(index) = self.index_of(id) {
                     self.tabs[index].crashed = Some(reason);
                     self.tabs[index].loading = false;
                     self.sync_content();
                 }
+            },
+            EngineMsg::EvalResult { request, result } => {
+                self.on_engine_result(request, result, window, cx)
+            },
+            EngineMsg::ScreenshotResult { request, result } => {
+                self.on_engine_result(request, result, window, cx)
             },
         }
         self.update_window_title(window);
@@ -590,131 +811,14 @@ impl Browser {
         }
     }
 
-    // --- Pilotage par MCP ------------------------------------------------
-
-    /// Démarre le serveur MCP s'il est activé dans les réglages, ou si
-    /// `TITANFOX_MCP_PORT` est définie (développement).
-    fn start_mcp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let forced = std::env::var("TITANFOX_MCP_PORT").ok().and_then(|port| port.parse::<u16>().ok());
-        let Some(port) = forced.or(self.settings().mcp_enabled.then_some(self.settings().mcp_port))
-        else {
-            return;
-        };
-        let started = mcp::load_or_create_token(&self.profile_dir)
-            .and_then(|token| mcp::start(port, token));
-        match started {
-            Ok((address, mut calls)) => {
-                log::info!("serveur MCP : http://{address}/mcp");
-                self.mcp_address = Some(address);
-                self.mcp_task = Some(cx.spawn_in(window, async move |this, cx| {
-                    while let Some(call) = calls.next().await {
-                        let result = this.update_in(cx, |this, window, cx| {
-                            this.mcp_call(&call.tool, &call.args, window, cx)
-                        });
-                        match result {
-                            Ok(result) => drop(call.reply.send(result)),
-                            Err(_) => break,
-                        }
-                    }
-                }));
-            },
-            Err(error) => log::error!("serveur MCP non démarré sur le port {port} : {error}"),
-        }
-    }
-
-    fn tab_json(&self, index: usize) -> Value {
-        let tab = &self.tabs[index];
-        json!({
-            "id": tab.id,
-            "index": index,
-            "active": index == self.active,
-            "kind": if tab.is_web() { "web" } else { "internal" },
-            "url": tab.url,
-            "title": tab.display_title(),
-            "loading": tab.loading,
-            "can_go_back": tab.can_go_back,
-            "can_go_forward": tab.can_go_forward,
-            "blocked_requests": tab.blocked,
-            "zoom": tab.zoom,
-            "crashed": tab.crashed,
-        })
-    }
-
-    fn mcp_call(
-        &mut self,
-        tool: &str,
-        args: &Value,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<Value, String> {
-        let tab_index = |this: &Self| -> Result<usize, String> {
-            let id = args.get("id").and_then(Value::as_u64).ok_or("paramètre « id » manquant")?;
-            this.index_of(id).ok_or_else(|| format!("onglet {id} introuvable"))
-        };
-        match tool {
-            "get_state" => {
-                return Ok(json!({
-                    "engine": match &self.engine_state {
-                        EngineState::Starting => "starting".to_owned(),
-                        EngineState::Ready => "ready".to_owned(),
-                        EngineState::Failed(reason) => format!("failed: {reason}"),
-                    },
-                    "pages_gpu": self.engine_gpu,
-                    "adblock_enabled": self.settings().adblock_enabled,
-                    "adblock_rules": self.adblock_rules,
-                    "tab_layout": self.settings().tab_layout,
-                    "dark": Theme::get(cx).dark,
-                    "tab_count": self.tabs.len(),
-                    "active_tab": self.tab_json(self.active),
-                    "profile_dir": self.profile_dir,
-                }));
-            },
-            "list_tabs" => {
-                return Ok(Value::Array((0..self.tabs.len()).map(|i| self.tab_json(i)).collect()));
-            },
-            "open_tab" => match args.get("url").and_then(Value::as_str) {
-                Some(input) => {
-                    match omnibox::resolve(input, self.settings().search_engine) {
-                        Some(Destination::Url(url)) => self.open_url_in_new_tab(url, window, cx),
-                        Some(Destination::Internal(page)) => self.show_page(page, window, cx),
-                        None => return Err("url vide".into()),
-                    }
-                },
-                None => self.new_tab(window, cx),
-            },
-            "close_tab" => {
-                let index = tab_index(self)?;
-                self.close_tab(index, window, cx);
-            },
-            "activate_tab" => {
-                let index = tab_index(self)?;
-                self.activate(index, window, cx);
-            },
-            "navigate" => {
-                let input = args.get("url").and_then(Value::as_str).ok_or("paramètre « url » manquant")?;
-                if args.get("id").is_some() {
-                    let index = tab_index(self)?;
-                    self.activate(index, window, cx);
-                }
-                let destination = omnibox::resolve(input, self.settings().search_engine).ok_or("url vide")?;
-                self.navigate(destination, window, cx);
-            },
-            "reload" => self.reload(cx),
-            "go_back" => self.go_back(cx),
-            "go_forward" => self.go_forward(cx),
-            _ => return Err(format!("outil inconnu : {tool}")),
-        }
-        Ok(self.tab_json(self.active))
-    }
-
     // --- Données ---------------------------------------------------------
 
     /// Exécute une opération sur la base ; une erreur est consignée, pas fatale.
     fn with_store(&self, operation: impl FnOnce(&Store) -> anyhow::Result<()>) {
-        if let Some(store) = &self.store {
-            if let Err(error) = operation(store) {
-                log::error!("base de données : {error:#}");
-            }
+        if let Some(store) = &self.store
+            && let Err(error) = operation(store)
+        {
+            log::error!("base de données : {error:#}");
         }
     }
 
@@ -731,9 +835,13 @@ impl Browser {
                 store.history(&query, 300).map(|entries| self.page_data.history = entries)
             },
             InternalPage::Bookmarks => {
-                store.bookmarks(&query, 500).map(|entries| self.page_data.bookmarks = entries)
+                store.bookmarks(&query, 2000).map(|entries| self.page_data.bookmarks = entries)
             },
-            InternalPage::Settings => Ok(()),
+            InternalPage::Settings => {
+                self.page_data.cache = store.cache_usage();
+                store.apps().map(|apps| self.page_data.apps = apps)
+            },
+            InternalPage::Updates => Ok(()),
         };
         if let Err(error) = result {
             log::error!("lecture de la base : {error:#}");
@@ -786,9 +894,13 @@ impl Browser {
         if index >= self.tabs.len() {
             return;
         }
+        if let Some(previous) = self.tabs.get_mut(self.active) {
+            previous.last_active = Instant::now();
+        }
         self.active = index;
+        self.tabs[index].last_active = Instant::now();
         self.confirm_clear_history = false;
-        self.gpu_notice = None;
+        self.notice = None;
         self.ensure_in_engine(index);
         let tab = &self.tabs[index];
         if tab.is_web() {
@@ -803,7 +915,7 @@ impl Browser {
         self.address.update(cx, |input, cx| {
             input.set_text(omnibox::display_url(&self.tabs[index].url), cx)
         });
-        if is_new_tab {
+        if is_new_tab && self.visible {
             self.new_tab_search.update(cx, |input, cx| input.focus_and_select_all(window, cx));
         } else {
             self.focus_content(window, cx);
@@ -814,9 +926,10 @@ impl Browser {
 
     /// Titre de la fenêtre (barre des tâches, Alt+Tab) : celui de l'onglet actif.
     fn update_window_title(&self, window: &mut Window) {
-        let title = match self.tabs.get(self.active) {
-            Some(tab) => format!("{} — TitanFox", tab.display_title()),
-            None => "TitanFox".into(),
+        let title = match (&self.mode, self.tabs.get(self.active)) {
+            (Mode::App(app), _) => app.name.clone(),
+            (Mode::Main, Some(tab)) => format!("{} — TitanFox", tab.display_title()),
+            (Mode::Main, None) => "TitanFox".into(),
         };
         window.set_window_title(&title);
     }
@@ -829,6 +942,11 @@ impl Browser {
 
     fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index >= self.tabs.len() {
+            return;
+        }
+        if self.is_app() && self.tabs.len() == 1 {
+            // Fermer le dernier onglet d'une application ferme sa fenêtre.
+            window.remove_window();
             return;
         }
         let tab = self.tabs.remove(index);
@@ -845,9 +963,11 @@ impl Browser {
             // La fenêtre garde toujours un onglet.
             let id = self.allocate_tab_id();
             self.tabs.push(Tab::page(id, InternalPage::NewTab));
+            self.active = 0;
             self.activate(0, window, cx);
         } else if index == self.active {
-            self.activate(index.min(self.tabs.len() - 1), window, cx);
+            self.active = index.min(self.tabs.len() - 1);
+            self.activate(self.active, window, cx);
         } else {
             if index < self.active {
                 self.active -= 1;
@@ -940,7 +1060,6 @@ impl Browser {
             let id = self.tabs[index].id;
             self.send(ShellMsg::CloseTab { id });
             self.tabs[index].in_engine = false;
-            self.tabs[index].loading = true;
             self.ensure_in_engine(index);
             self.send(ShellMsg::ActivateTab { id });
             self.sync_content();
@@ -974,6 +1093,9 @@ impl Browser {
     // --- Focus et barre d'adresse ----------------------------------------
 
     fn focus_address_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_app() {
+            return;
+        }
         if let Some(id) = self.window_id {
             platform::focus_window(id);
         }
@@ -1059,7 +1181,11 @@ impl Render for Browser {
         self.render_window(window, cx)
             .key_context("Browser")
             .track_focus(&self.focus_handle)
-            .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
+            .on_action(cx.listener(|this, _: &NewTab, window, cx| {
+                if !this.is_app() {
+                    this.new_tab(window, cx)
+                }
+            }))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 this.close_tab(this.active, window, cx)
             }))
@@ -1100,6 +1226,7 @@ impl Render for Browser {
             .on_action(cx.listener(|this, _: &SelectLastTab, window, cx| {
                 this.select_tab(usize::MAX, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &Quit, _, cx| this.quit(cx)))
     }
 }
 
@@ -1126,6 +1253,22 @@ mod tests {
         assert_eq!(tab.display_title(), "Exemple");
         assert_eq!(Tab::page(2, InternalPage::Settings).display_title(), "Réglages");
         assert_eq!(Tab::web(3, "about:blank".into()).display_title(), "about:blank");
+    }
+
+    #[test]
+    fn restored_tabs_start_hibernated() {
+        let saved = SessionTab {
+            url: "https://a.test/".into(),
+            title: "A".into(),
+            active: false,
+            hibernated: false,
+            zoom: 1.5,
+        };
+        let tab = Tab::restored(7, &saved);
+        assert!(tab.is_web() && tab.hibernated && !tab.loading);
+        assert_eq!((tab.title.as_str(), tab.zoom), ("A", 1.5));
+        let page = Tab::restored(8, &SessionTab { url: "titanfox://history".into(), ..saved });
+        assert_eq!(page.content, TabContent::Page(InternalPage::History));
     }
 
     #[test]

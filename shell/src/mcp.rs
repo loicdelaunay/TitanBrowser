@@ -78,6 +78,12 @@ fn tools() -> Value {
         { "name": "reload", "description": "Recharge l'onglet actif.", "inputSchema": no_args },
         { "name": "go_back", "description": "Page précédente de l'onglet actif.", "inputSchema": no_args },
         { "name": "go_forward", "description": "Page suivante de l'onglet actif.", "inputSchema": no_args },
+        { "name": "hibernate_tab", "description": "Met un onglet en veille (sa page est retirée du moteur).",
+          "inputSchema": { "type": "object", "properties": { "id": tab_id }, "required": ["id"] } },
+        { "name": "eval_js", "description": "Exécute du JavaScript dans la page (onglet actif ou id) et renvoie sa valeur en JSON.",
+          "inputSchema": { "type": "object", "properties": { "script": { "type": "string" }, "id": tab_id }, "required": ["script"] } },
+        { "name": "screenshot", "description": "Capture la page (onglet actif ou id) en PNG.",
+          "inputSchema": { "type": "object", "properties": { "id": tab_id } } },
     ])
 }
 
@@ -118,6 +124,11 @@ fn handle_rpc(message: &Value, dispatch: &dyn Fn(&str, Value) -> Result<Value, S
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
             // Une erreur d'outil est un résultat (isError), pas une erreur de protocole.
             match dispatch(name, args) {
+                // Une image est renvoyée comme contenu image, pas comme texte.
+                Ok(Value::Object(map)) if map.contains_key("image_png") => json!({
+                    "content": [{ "type": "image", "data": map["image_png"], "mimeType": "image/png" }],
+                    "isError": false,
+                }),
                 Ok(value) => {
                     let text = serde_json::to_string_pretty(&value).unwrap_or_default();
                     json!({ "content": [{ "type": "text", "text": text }], "isError": false })
@@ -172,6 +183,13 @@ fn serve_connection(mut stream: TcpStream, token: &str, calls: &UnboundedSender<
         }
     }
 
+    if length > MAX_BODY_BYTES {
+        return respond(&mut stream, "413 Payload Too Large", r#"{"error":"requête trop grande"}"#);
+    }
+    // Le corps est lu avant toute réponse : fermer la connexion avec des
+    // données non lues ferait perdre la réponse au client (RST sous Windows).
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body)?;
     if !origin_ok {
         return respond(&mut stream, "403 Forbidden", r#"{"error":"origine refusée"}"#);
     }
@@ -181,11 +199,6 @@ fn serve_connection(mut stream: TcpStream, token: &str, calls: &UnboundedSender<
     if method != "POST" || path != "/mcp" {
         return respond(&mut stream, "405 Method Not Allowed", r#"{"error":"POST /mcp attendu"}"#);
     }
-    if length > MAX_BODY_BYTES {
-        return respond(&mut stream, "413 Payload Too Large", r#"{"error":"requête trop grande"}"#);
-    }
-    let mut body = vec![0; length];
-    reader.read_exact(&mut body)?;
     let Ok(message) = serde_json::from_slice::<Value>(&body) else {
         let error = json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": "JSON invalide" } });
         return respond(&mut stream, "400 Bad Request", &error.to_string());
@@ -211,6 +224,7 @@ mod tests {
     fn rpc(message: Value) -> Option<Value> {
         handle_rpc(&message, &|tool, args| match tool {
             "list_tabs" => Ok(json!([{ "id": 1 }])),
+            "screenshot" => Ok(json!({ "image_png": "iVBOR" })),
             "close_tab" => Err(format!("onglet {} introuvable", args["id"])),
             _ => Ok(Value::Null),
         })
@@ -247,6 +261,15 @@ mod tests {
         let failed = rpc(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "close_tab", "arguments": { "id": 9 } } })).unwrap();
         assert_eq!(failed["result"]["isError"], true);
         assert_eq!(failed["result"]["content"][0]["text"], "onglet 9 introuvable");
+    }
+
+    #[test]
+    fn screenshots_are_image_content() {
+        let reply = rpc(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "screenshot" } })).unwrap();
+        let content = &reply["result"]["content"][0];
+        assert_eq!(content["type"], "image");
+        assert_eq!(content["mimeType"], "image/png");
+        assert_eq!(content["data"], "iVBOR");
     }
 
     #[test]

@@ -10,7 +10,7 @@ use gpui::{
 };
 use titanfox_ipc::Rect;
 
-use super::{Browser, EngineState, Tab, TabContent, is_web_url};
+use super::{Browser, EngineState, Mode, Tab, TabContent, UpdateStatus, is_web_url};
 use crate::assets::Icon;
 use crate::omnibox::InternalPage;
 use crate::settings::TabLayout;
@@ -41,13 +41,24 @@ impl Browser {
     pub(super) fn render_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let theme = Theme::get(cx);
         let root = div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
             .bg(theme.surface_container)
             .text_color(theme.on_surface)
             .body_medium();
-        match self.settings().tab_layout {
+        // Dessinée en dernier, la boîte de dialogue recouvre le reste.
+        let overlay = self.render_install_dialog(window, cx);
+        if let Mode::App(_) = &self.mode {
+            let strip = (self.tabs.len() > 1).then(|| self.render_tab_strip_compact(cx));
+            return root
+                .child(self.render_app_bar(window, cx))
+                .children(strip)
+                .child(self.render_content(false, window, cx))
+                .children(overlay);
+        }
+        let root = match self.settings().tab_layout {
             TabLayout::Horizontal => root
                 .child(self.render_tab_strip(window, cx))
                 .child(self.render_toolbar(false, window, cx))
@@ -60,7 +71,8 @@ impl Browser {
                     .child(self.render_rail(cx))
                     .child(self.render_content(true, window, cx)),
             ),
-        }
+        };
+        root.children(overlay)
     }
 
     // --- Onglets ---------------------------------------------------------
@@ -81,7 +93,9 @@ impl Browser {
             TabContent::Page(InternalPage::History) => Icon::History,
             TabContent::Page(InternalPage::Bookmarks) => Icon::Bookmarks,
             TabContent::Page(InternalPage::Settings) => Icon::Settings,
+            TabContent::Page(InternalPage::Updates) => Icon::NewReleases,
             TabContent::Web if tab.crashed.is_some() => Icon::Error,
+            TabContent::Web if tab.hibernated => Icon::Bedtime,
             TabContent::Web => Icon::Public,
         };
         icon(glyph, px(16.), color).into_any_element()
@@ -94,6 +108,8 @@ impl Browser {
         let id = tab.id;
         let active = index == self.active;
         let content = if active { theme.on_secondary_container } else { theme.on_surface_variant };
+        // Un onglet en veille est estompé.
+        let content = if tab.hibernated && !active { content.opacity(0.6) } else { content };
         let hover = theme.hover(content);
 
         let mut element = div()
@@ -172,6 +188,62 @@ impl Browser {
             )
             // Toujours un peu de place pour attraper la fenêtre.
             .child(div().w(px(40.)).flex_none())
+            .child(Self::window_controls(&theme, window))
+    }
+
+    /// Onglets d'une application web, quand elle en ouvre plusieurs.
+    fn render_tab_strip_compact(&mut self, cx: &mut Context<Self>) -> Div {
+        let tabs: Vec<_> = (0..self.tabs.len())
+            .map(|index| self.render_tab(index, false, cx).flex_1().min_w(px(40.)).max_w(px(200.)))
+            .collect();
+        div().h(px(40.)).w_full().flex_none().flex().items_center().gap(px(4.)).px(px(8.)).children(tabs)
+    }
+
+    /// Barre de titre d'une application web : icône, titre, navigation.
+    fn render_app_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let theme = Theme::get(cx);
+        let Mode::App(app) = &self.mode else { return div() };
+        let tab = &self.tabs[self.active];
+        let title = if tab.title.trim().is_empty() { app.name.clone() } else { tab.title.clone() };
+        let (can_back, can_reload) = (tab.can_go_back, tab.is_web());
+        let icon_image = crate::ui::png_image(&app.icon_png);
+        div()
+            .h(px(40.))
+            .w_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .pl(px(10.))
+            .window_control_area(WindowControlArea::Drag)
+            .child(match icon_image {
+                Some(image) => gpui::img(image).size(px(20.)).flex_none().into_any_element(),
+                None => icon(Icon::Web, px(20.), theme.primary).into_any_element(),
+            })
+            .child(Self::nav_button(
+                &theme,
+                "back",
+                Icon::ArrowBack,
+                can_back,
+                cx.listener(|this, _, _, cx| this.go_back(cx)),
+            ))
+            .child(Self::nav_button(
+                &theme,
+                "reload",
+                Icon::Refresh,
+                can_reload,
+                cx.listener(|this, _, _, cx| this.reload(cx)),
+            ))
+            .child(div().flex_1().min_w_0().truncate().title_small().text_color(theme.on_surface).child(title))
+            .child(
+                icon_button("open-in-browser", Icon::OpenInNew, &theme).occlude().on_click(cx.listener(
+                    |this, _, _, cx| {
+                        let url = this.tabs[this.active].url.clone();
+                        crate::open_in_main_window(url, cx);
+                    },
+                )),
+            )
+            .child(div().w(px(24.)).flex_none())
             .child(Self::window_controls(&theme, window))
     }
 
@@ -273,6 +345,7 @@ impl Browser {
                 cx.listener(|this, _, _, cx| this.reload(cx)),
             ))
             .child(self.render_address_bar(window, cx))
+            .children(self.render_update_chip(cx))
             .child(self.render_shield(cx))
             .child(
                 icon_button("bookmarks", Icon::Bookmarks, &theme).occlude().on_click(cx.listener(
@@ -363,6 +436,22 @@ impl Browser {
                     .child(format!("{} %", (tab.zoom * 100.0).round() as i32)),
             );
         }
+        if tab.is_web() && is_web_url(&tab.url) && !tab.hibernated {
+            let hover = theme.hover(theme.on_surface_variant);
+            bar = bar.child(
+                div()
+                    .id("install-app")
+                    .size(px(28.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .hover(move |style| style.bg(hover))
+                    .on_click(cx.listener(|this, _, window, cx| this.start_install(window, cx)))
+                    .child(icon(Icon::Install, px(20.), theme.on_surface_variant)),
+            );
+        }
         if tab.is_web() && is_web_url(&tab.url) {
             let (glyph, color) = if self.is_bookmarked(&tab.url) {
                 (Icon::StarFill, theme.primary)
@@ -385,6 +474,36 @@ impl Browser {
             );
         }
         bar
+    }
+
+    /// Puce « Mise à jour » quand une nouvelle version est disponible.
+    fn render_update_chip(&mut self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let UpdateStatus::Available(releases) = &self.update else { return None };
+        let theme = Theme::get(cx);
+        let version = releases.first()?.version.to_string();
+        let hover = theme.hovered(theme.tertiary, theme.surface);
+        Some(
+            div()
+                .id("update-chip")
+                .occlude()
+                .h(px(32.))
+                .px(px(12.))
+                .mx(px(4.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .rounded_full()
+                .bg(theme.tertiary)
+                .text_color(theme.surface)
+                .label_medium()
+                .hover(move |style| style.bg(hover))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.show_page(InternalPage::Updates, window, cx)
+                }))
+                .child(icon(Icon::Update, px(18.), theme.surface))
+                .child(format!("Version {version}")),
+        )
     }
 
     /// Bouclier du bloqueur, avec le nombre de requêtes bloquées sur la page.
@@ -478,6 +597,9 @@ impl Browser {
 
         let inner = match (&tab.content, &self.engine_state) {
             (TabContent::Page(page), _) => panel.child(self.render_page(*page, window, cx)),
+            // La boîte de dialogue d'installation recouvre la page : le
+            // moteur, dessiné au-dessus de la fenêtre, est masqué pendant ce temps.
+            (TabContent::Web, _) if self.install.is_some() => panel,
             (TabContent::Web, EngineState::Failed(reason)) => panel.child(Self::message_panel(
                 &theme,
                 Icon::Error,

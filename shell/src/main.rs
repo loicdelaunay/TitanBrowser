@@ -1,36 +1,66 @@
-//! TitanFox — le shell : fenêtre, onglets et réglages, dessinés avec GPUI en
+//! TitanFox — le shell : fenêtres, onglets et réglages, dessinés avec GPUI en
 //! Material Design 3. Les pages web sont affichées par un second processus,
 //! `titanfox-engine` (Servo), piloté par les messages de `titanfox-ipc`.
 
 // Pas de console derrière la fenêtre dans la version publiée.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod apps;
 mod assets;
 mod browser;
 mod engine;
+mod import;
+mod instance;
 mod keys;
 mod logging;
 mod mcp;
 mod omnibox;
 mod platform;
+mod profile;
 mod settings;
 mod store;
 mod text_input;
 mod theme;
 mod ui;
+mod update;
 
+use futures::StreamExt;
 use gpui::{
-    App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size,
+    App, Bounds, Global, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, prelude::*, px,
+    size,
 };
 use gpui_platform::application;
 
-use crate::browser::Browser;
+use crate::browser::{Browser, Mode};
+use crate::instance::Request;
+use crate::profile::Profile;
+use crate::store::Store;
 use crate::theme::{BASELINE_SEED, Contrast, Theme, ThemeSpec, ThemeStyle};
 
-fn main() {
-    logging::init(&platform::profile_dir());
+/// Profil de l'instance, partagé par toutes les fenêtres.
+struct AppProfile(Profile);
 
-    application().with_assets(assets::Assets).run(|cx: &mut App| {
+impl Global for AppProfile {}
+
+fn main() {
+    let profile = Profile::detect();
+    let request = Request::from_args(std::env::args().skip(1));
+
+    // TitanFox tourne déjà (peut-être en arrière-plan) : il prend la demande.
+    if instance::forward(&profile.data_dir, &request) {
+        return;
+    }
+
+    logging::init(&profile.logs_dir());
+    if let Some(dir) = profile::exe_dir() {
+        update::cleanup(&dir);
+    }
+    let requests = instance::listen(&profile.data_dir)
+        .inspect_err(|error| log::warn!("instance unique indisponible : {error}"))
+        .ok();
+
+    application().with_assets(assets::Assets).run(move |cx: &mut App| {
+        cx.set_global(AppProfile(profile));
         cx.bind_keys(text_input::key_bindings(cx));
         cx.bind_keys(browser::key_bindings(cx));
         // Thème provisoire : la fenêtre installe celui des réglages en s'ouvrant.
@@ -46,31 +76,104 @@ fn main() {
             }
         })
         .detach();
+        cx.on_app_quit(|cx| {
+            instance::release(&cx.global::<AppProfile>().0.data_dir);
+            async {}
+        })
+        .detach();
 
-        // Pour les essais automatisés : ouvrir la fenêtre sans prendre le
-        // focus de l'application en cours d'utilisation.
-        let activate = std::env::var_os("TITANFOX_NO_ACTIVATE").is_none();
-        let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some("TitanFox".into()),
-                // La barre d'onglets tient lieu de barre de titre.
-                appears_transparent: true,
-                traffic_light_position: None,
-            }),
-            window_min_size: Some(size(px(520.), px(360.))),
-            focus: activate,
-            app_id: Some("TitanFox".into()),
-            ..Default::default()
-        };
-        // Les arguments sont des adresses à ouvrir ; les options (« --… »)
-        // ne nous concernent pas.
-        let initial: Vec<String> = std::env::args().skip(1).filter(|arg| !arg.starts_with("--")).collect();
-        cx.open_window(options, |window, cx| cx.new(|cx| Browser::new(initial, window, cx)))
-            .detach_and_log_err(cx);
-        if activate {
-            cx.activate(true);
+        handle_request(request, cx);
+        if let Some(mut requests) = requests {
+            cx.spawn(async move |cx| {
+                while let Some(request) = requests.next().await {
+                    cx.update(|cx| handle_request(request, cx));
+                }
+            })
+            .detach();
         }
     });
+}
+
+/// Fenêtre principale du navigateur, si elle existe.
+fn main_window(cx: &mut App) -> Option<WindowHandle<Browser>> {
+    cx.windows().into_iter().filter_map(|w| w.downcast::<Browser>()).find(|w| {
+        w.read(cx).is_ok_and(|browser| browser.app_id().is_none())
+    })
+}
+
+fn handle_request(request: Request, cx: &mut App) {
+    if let Some(id) = request.app {
+        open_app_window(id, cx);
+        return;
+    }
+    match main_window(cx) {
+        Some(window) => {
+            let _ = window.update(cx, |browser, window, cx| browser.reveal(request.urls, window, cx));
+        },
+        None => open_main_window(request.urls, !request.background, cx),
+    }
+}
+
+fn window_options(title: &str, visible: bool, cx: &mut App) -> WindowOptions {
+    // Pour les essais automatisés : ne pas prendre le focus de
+    // l'application en cours d'utilisation.
+    let activate = visible && std::env::var_os("TITANFOX_NO_ACTIVATE").is_none();
+    let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.to_owned().into()),
+            // La barre d'onglets tient lieu de barre de titre.
+            appears_transparent: true,
+            traffic_light_position: None,
+        }),
+        window_min_size: Some(size(px(520.), px(360.))),
+        focus: activate,
+        show: visible,
+        app_id: Some("TitanFox".into()),
+        ..Default::default()
+    }
+}
+
+fn open_main_window(urls: Vec<String>, visible: bool, cx: &mut App) {
+    let profile = cx.global::<AppProfile>().0.clone();
+    let options = window_options("TitanFox", visible, cx);
+    cx.open_window(options, move |window, cx| {
+        cx.new(|cx| Browser::new(Mode::Main, urls, visible, profile, window, cx))
+    })
+    .detach_and_log_err(cx);
+    if visible && std::env::var_os("TITANFOX_NO_ACTIVATE").is_none() {
+        cx.activate(true);
+    }
+}
+
+/// Ouvre (ou montre) la fenêtre d'une application web installée.
+pub fn open_app_window(id: i64, cx: &mut App) {
+    let existing = cx.windows().into_iter().filter_map(|w| w.downcast::<Browser>()).find(|w| {
+        w.read(cx).is_ok_and(|browser| browser.app_id() == Some(id))
+    });
+    if let Some(window) = existing {
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+        return;
+    }
+    let profile = cx.global::<AppProfile>().0.clone();
+    let app = Store::open(&profile.database).ok().and_then(|store| store.app(id).ok().flatten());
+    let Some(app) = app else {
+        log::warn!("application {id} introuvable");
+        // Le raccourci pointe vers une application désinstallée : on ouvre
+        // le navigateur à la place.
+        handle_request(Request::default(), cx);
+        return;
+    };
+    let options = window_options(&app.name, true, cx);
+    cx.open_window(options, move |window, cx| {
+        cx.new(|cx| Browser::new(Mode::App(app), Vec::new(), true, profile, window, cx))
+    })
+    .detach_and_log_err(cx);
+    cx.activate(true);
+}
+
+/// Ouvre une adresse dans la fenêtre principale (depuis une application web).
+pub fn open_in_main_window(url: String, cx: &mut App) {
+    cx.defer(move |cx| handle_request(Request { urls: vec![url], app: None, background: false }, cx));
 }

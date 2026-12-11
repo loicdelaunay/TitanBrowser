@@ -1,12 +1,19 @@
-//! Marque-pages et historique, dans une base SQLite du profil.
+//! Base SQLite de TitanFox (`titanfox.db`, à côté de l'exécutable en mode
+//! portable) : marque-pages, historique, session et onglets en veille,
+//! applications installées.
+//!
+//! Le moteur écrit dans la même base : son cache HTTP (table `disk_cache`,
+//! gérée par Servo) et les listes de filtres du bloqueur (`filter_lists`).
+//! Le shell ne lit ces tables que pour en afficher la taille.
 
 use std::path::Path;
+use std::time::Duration;
 
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// Version du schéma, dans `PRAGMA user_version`.
-const SCHEMA_VERSION: i32 = 1;
+const SCHEMA_VERSION: i32 = 2;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct HistoryEntry {
@@ -23,7 +30,49 @@ pub struct Bookmark {
     pub id: i64,
     pub url: String,
     pub title: String,
+    /// Dossier d'origine (« Barre de favoris/Dev »), vide pour la racine.
+    pub folder: String,
     pub created: i64,
+}
+
+/// Marque-page à importer d'un autre navigateur.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewBookmark {
+    pub url: String,
+    pub title: String,
+    pub folder: String,
+    pub created: i64,
+}
+
+/// Onglet de la session, conservé entre deux lancements.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionTab {
+    pub url: String,
+    pub title: String,
+    pub active: bool,
+    /// En veille : la page n'est pas chargée dans le moteur.
+    pub hibernated: bool,
+    pub zoom: f32,
+}
+
+/// Application web installée (PWA).
+#[derive(Clone, Debug, PartialEq)]
+pub struct InstalledApp {
+    pub id: i64,
+    pub name: String,
+    pub start_url: String,
+    /// Icône carrée en PNG.
+    pub icon_png: Vec<u8>,
+    pub theme_color: Option<u32>,
+    pub gpu: crate::platform::GpuPreference,
+    pub created: i64,
+}
+
+/// Espace occupé par les données du moteur dans la base.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CacheUsage {
+    pub http_cache_bytes: u64,
+    pub filter_lists_bytes: u64,
 }
 
 pub struct Store {
@@ -36,9 +85,12 @@ impl Store {
             std::fs::create_dir_all(dir)?;
         }
         let conn = Connection::open(path)?;
-        // WAL : les écritures ne bloquent pas, et une coupure ne corrompt pas la base.
+        // WAL : les lectures ne bloquent pas les écritures, et une coupure ne
+        // corrompt pas la base. Le moteur écrit dans la même base : on
+        // patiente plutôt que d'échouer quand il tient le verrou.
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.busy_timeout(Duration::from_secs(5))?;
         Self::with_connection(conn)
     }
 
@@ -75,7 +127,159 @@ impl Store {
                  COMMIT;",
             )?;
         }
+        if version < 2 {
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE bookmarks ADD COLUMN folder TEXT NOT NULL DEFAULT '';
+                 CREATE TABLE session_tabs (
+                     position INTEGER PRIMARY KEY,
+                     url TEXT NOT NULL,
+                     title TEXT NOT NULL DEFAULT '',
+                     active INTEGER NOT NULL DEFAULT 0,
+                     hibernated INTEGER NOT NULL DEFAULT 0,
+                     zoom REAL NOT NULL DEFAULT 1.0
+                 );
+                 CREATE TABLE apps (
+                     id INTEGER PRIMARY KEY,
+                     name TEXT NOT NULL,
+                     start_url TEXT NOT NULL UNIQUE,
+                     icon_png BLOB NOT NULL,
+                     theme_color INTEGER,
+                     gpu TEXT NOT NULL DEFAULT 'auto',
+                     created INTEGER NOT NULL
+                 );
+                 CREATE TABLE kv (
+                     key TEXT PRIMARY KEY,
+                     value TEXT NOT NULL
+                 );
+                 PRAGMA user_version = 2;
+                 COMMIT;",
+            )?;
+        }
         Ok(Self { conn })
+    }
+
+    // --- Session ---------------------------------------------------------
+
+    /// Remplace la session enregistrée.
+    pub fn save_session(&mut self, tabs: &[SessionTab]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM session_tabs", [])?;
+        {
+            let mut insert = tx.prepare_cached(
+                "INSERT INTO session_tabs (position, url, title, active, hibernated, zoom)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            for (position, tab) in tabs.iter().enumerate() {
+                insert.execute(params![
+                    position as i64,
+                    tab.url,
+                    tab.title,
+                    tab.active,
+                    tab.hibernated,
+                    tab.zoom as f64
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn load_session(&self) -> Result<Vec<SessionTab>> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT url, title, active, hibernated, zoom FROM session_tabs ORDER BY position",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(SessionTab {
+                url: row.get(0)?,
+                title: row.get(1)?,
+                active: row.get(2)?,
+                hibernated: row.get(3)?,
+                zoom: row.get::<_, f64>(4)? as f32,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    // --- Valeurs diverses ------------------------------------------------
+
+    pub fn get_value(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT value FROM kv WHERE key = ?1")?
+            .query_row(params![key], |row| row.get(0))
+            .optional()?)
+    }
+
+    pub fn set_value(&self, key: &str, value: &str) -> Result<()> {
+        self.conn
+            .prepare_cached(
+                "INSERT INTO kv (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            )?
+            .execute(params![key, value])?;
+        Ok(())
+    }
+
+    // --- Cache -----------------------------------------------------------
+
+    /// Taille des données du moteur. Les tables n'existent qu'une fois que
+    /// le moteur les a créées : absentes, elles comptent pour zéro.
+    pub fn cache_usage(&self) -> CacheUsage {
+        let sum = |sql: &str| -> u64 {
+            self.conn.query_row(sql, [], |row| row.get::<_, Option<i64>>(0)).ok().flatten().unwrap_or(0).max(0) as u64
+        };
+        CacheUsage {
+            http_cache_bytes: sum("SELECT SUM(size) FROM disk_cache"),
+            filter_lists_bytes: sum("SELECT SUM(LENGTH(body)) FROM filter_lists"),
+        }
+    }
+
+    // --- Applications ----------------------------------------------------
+
+    /// Enregistre une application ; la réinstaller remplace l'ancienne.
+    pub fn save_app(&self, app: &InstalledApp) -> Result<i64> {
+        let id = self.conn.query_row(
+            "INSERT INTO apps (name, start_url, icon_png, theme_color, gpu, created)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(start_url) DO UPDATE SET
+                 name = excluded.name, icon_png = excluded.icon_png,
+                 theme_color = excluded.theme_color, gpu = excluded.gpu
+             RETURNING id",
+            params![
+                app.name,
+                app.start_url,
+                app.icon_png,
+                app.theme_color.map(i64::from),
+                gpu_to_str(app.gpu),
+                app.created
+            ],
+            |row| row.get(0),
+        )?;
+        Ok(id)
+    }
+
+    pub fn apps(&self) -> Result<Vec<InstalledApp>> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT id, name, start_url, icon_png, theme_color, gpu, created FROM apps ORDER BY name COLLATE NOCASE",
+        )?;
+        let rows = statement.query_map([], app_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn app(&self, id: i64) -> Result<Option<InstalledApp>> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT id, name, start_url, icon_png, theme_color, gpu, created FROM apps WHERE id = ?1",
+            )?
+            .query_row(params![id], app_row)
+            .optional()?)
+    }
+
+    pub fn remove_app(&self, id: i64) -> Result<()> {
+        self.conn.execute("DELETE FROM apps WHERE id = ?1", params![id])?;
+        Ok(())
     }
 
     /// Enregistre une visite : une ligne par adresse, avec un compteur.
@@ -154,18 +358,78 @@ impl Store {
         Ok(found.is_some())
     }
 
-    /// Marque-pages les plus récents d'abord.
+    /// Marque-pages groupés par dossier (la racine d'abord), les plus récents
+    /// d'abord dans chaque dossier.
     pub fn bookmarks(&self, query: &str, limit: usize) -> Result<Vec<Bookmark>> {
         let mut statement = self.conn.prepare_cached(
-            "SELECT id, url, title, created FROM bookmarks
+            "SELECT id, url, title, folder, created FROM bookmarks
              WHERE ?1 = '' OR url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\'
-             ORDER BY created DESC, id DESC LIMIT ?2",
+                OR folder LIKE ?1 ESCAPE '\\'
+             ORDER BY folder <> '', folder COLLATE NOCASE, created DESC, id DESC LIMIT ?2",
         )?;
         let rows = statement.query_map(params![like_pattern(query), limit as i64], |row| {
-            Ok(Bookmark { id: row.get(0)?, url: row.get(1)?, title: row.get(2)?, created: row.get(3)? })
+            Ok(Bookmark {
+                id: row.get(0)?,
+                url: row.get(1)?,
+                title: row.get(2)?,
+                folder: row.get(3)?,
+                created: row.get(4)?,
+            })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
+
+    /// Importe des marque-pages ; une adresse déjà présente est ignorée.
+    /// Renvoie le nombre de marque-pages ajoutés.
+    pub fn import_bookmarks(&mut self, bookmarks: &[NewBookmark]) -> Result<usize> {
+        let tx = self.conn.transaction()?;
+        let mut added = 0;
+        {
+            let mut insert = tx.prepare_cached(
+                "INSERT OR IGNORE INTO bookmarks (url, title, folder, created) VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for bookmark in bookmarks {
+                added += insert.execute(params![
+                    bookmark.url,
+                    bookmark.title,
+                    bookmark.folder,
+                    bookmark.created
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(added)
+    }
+}
+
+fn gpu_to_str(gpu: crate::platform::GpuPreference) -> &'static str {
+    use crate::platform::GpuPreference;
+    match gpu {
+        GpuPreference::Auto => "auto",
+        GpuPreference::PowerSaving => "power_saving",
+        GpuPreference::HighPerformance => "high_performance",
+    }
+}
+
+fn gpu_from_str(text: &str) -> crate::platform::GpuPreference {
+    use crate::platform::GpuPreference;
+    match text {
+        "power_saving" => GpuPreference::PowerSaving,
+        "high_performance" => GpuPreference::HighPerformance,
+        _ => GpuPreference::Auto,
+    }
+}
+
+fn app_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<InstalledApp> {
+    Ok(InstalledApp {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        start_url: row.get(2)?,
+        icon_png: row.get(3)?,
+        theme_color: row.get::<_, Option<i64>>(4)?.map(|color| color as u32),
+        gpu: gpu_from_str(&row.get::<_, String>(5)?),
+        created: row.get(6)?,
+    })
 }
 
 fn history_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryEntry> {
@@ -289,6 +553,95 @@ mod tests {
 
         s.remove_bookmark("https://a.test/").unwrap();
         assert!(!s.is_bookmarked("https://a.test/").unwrap());
+    }
+
+    #[test]
+    fn bookmarks_are_grouped_by_folder_and_imports_skip_duplicates() {
+        let mut s = store();
+        s.add_bookmark("https://root.test/", "Racine", 5).unwrap();
+        let imported = vec![
+            NewBookmark { url: "https://root.test/".into(), title: "Doublon".into(), folder: "Barre".into(), created: 1 },
+            NewBookmark { url: "https://b.test/".into(), title: "B".into(), folder: "Barre/Dev".into(), created: 2 },
+            NewBookmark { url: "https://a.test/".into(), title: "A".into(), folder: "Barre".into(), created: 3 },
+        ];
+        assert_eq!(s.import_bookmarks(&imported).unwrap(), 2);
+        assert_eq!(s.import_bookmarks(&imported).unwrap(), 0);
+
+        let all = s.bookmarks("", 10).unwrap();
+        let order: Vec<_> = all.iter().map(|b| (b.folder.as_str(), b.title.as_str())).collect();
+        assert_eq!(order, [("", "Racine"), ("Barre", "A"), ("Barre/Dev", "B")]);
+        assert_eq!(s.bookmarks("dev", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn session_round_trips_in_order() {
+        let mut s = store();
+        let tabs = vec![
+            SessionTab { url: "titanfox://settings".into(), title: "Réglages".into(), active: false, hibernated: false, zoom: 1.0 },
+            SessionTab { url: "https://a.test/".into(), title: "A".into(), active: true, hibernated: false, zoom: 1.25 },
+            SessionTab { url: "https://b.test/".into(), title: "B".into(), active: false, hibernated: true, zoom: 1.0 },
+        ];
+        s.save_session(&tabs).unwrap();
+        assert_eq!(s.load_session().unwrap(), tabs);
+        s.save_session(&tabs[..1]).unwrap();
+        assert_eq!(s.load_session().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn apps_are_saved_replaced_and_removed() {
+        use crate::platform::GpuPreference;
+        let s = store();
+        let mut app = InstalledApp {
+            id: 0,
+            name: "Notes".into(),
+            start_url: "https://notes.test/".into(),
+            icon_png: vec![1, 2, 3],
+            theme_color: Some(0x123456),
+            gpu: GpuPreference::HighPerformance,
+            created: 10,
+        };
+        let id = s.save_app(&app).unwrap();
+        app.name = "Mes notes".into();
+        assert_eq!(s.save_app(&app).unwrap(), id);
+        let saved = s.app(id).unwrap().unwrap();
+        assert_eq!((saved.name.as_str(), saved.gpu, saved.theme_color), ("Mes notes", GpuPreference::HighPerformance, Some(0x123456)));
+        assert_eq!(s.apps().unwrap().len(), 1);
+        s.remove_app(id).unwrap();
+        assert!(s.app(id).unwrap().is_none());
+    }
+
+    #[test]
+    fn values_and_cache_usage() {
+        let s = store();
+        assert_eq!(s.get_value("x").unwrap(), None);
+        s.set_value("x", "1").unwrap();
+        s.set_value("x", "2").unwrap();
+        assert_eq!(s.get_value("x").unwrap().as_deref(), Some("2"));
+
+        // Tables du moteur absentes : zéro.
+        assert_eq!(s.cache_usage(), CacheUsage::default());
+        s.conn.execute_batch(
+            "CREATE TABLE disk_cache (key TEXT PRIMARY KEY, data BLOB, size INTEGER, insertion_timestamp INTEGER);
+             INSERT INTO disk_cache VALUES ('a', x'00', 1500, 0), ('b', x'00', 500, 0);
+             CREATE TABLE filter_lists (url TEXT PRIMARY KEY, fetched_at INTEGER, body TEXT);
+             INSERT INTO filter_lists VALUES ('u', 0, 'abcd');",
+        ).unwrap();
+        assert_eq!(s.cache_usage(), CacheUsage { http_cache_bytes: 2000, filter_lists_bytes: 4 });
+    }
+
+    #[test]
+    fn version_1_databases_are_migrated() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE history (id INTEGER PRIMARY KEY, url TEXT NOT NULL UNIQUE, title TEXT NOT NULL DEFAULT '', visit_count INTEGER NOT NULL DEFAULT 0, last_visit INTEGER NOT NULL);
+             CREATE TABLE bookmarks (id INTEGER PRIMARY KEY, url TEXT NOT NULL UNIQUE, title TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);
+             INSERT INTO bookmarks (url, title, created) VALUES ('https://old.test/', 'Ancien', 1);
+             PRAGMA user_version = 1;",
+        ).unwrap();
+        let s = Store::with_connection(conn).unwrap();
+        let bookmarks = s.bookmarks("", 10).unwrap();
+        assert_eq!(bookmarks[0].folder, "");
+        assert!(s.load_session().unwrap().is_empty());
     }
 
     #[test]

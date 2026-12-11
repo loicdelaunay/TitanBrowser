@@ -16,8 +16,12 @@ pub const ENV_PORT: &str = "TITANFOX_IPC_PORT";
 pub const ENV_TOKEN: &str = "TITANFOX_IPC_TOKEN";
 /// Variable d'environnement : HWND (décimal) de la fenêtre du shell.
 pub const ENV_PARENT_WINDOW: &str = "TITANFOX_PARENT_WINDOW";
-/// Variable d'environnement : dossier du profil utilisateur.
+/// Variable d'environnement : dossier des données du moteur (stockage des sites).
 pub const ENV_PROFILE_DIR: &str = "TITANFOX_PROFILE_DIR";
+/// Variable d'environnement : base SQLite partagée (cache HTTP, listes de filtres).
+pub const ENV_DATABASE: &str = "TITANFOX_DATABASE";
+/// Variable d'environnement : taille maximale du cache HTTP, en mégaoctets.
+pub const ENV_CACHE_SIZE_MB: &str = "TITANFOX_CACHE_SIZE_MB";
 
 /// Identifiant d'onglet. Le shell alloue les identifiants sous
 /// [`ENGINE_TAB_ID_BASE`], le moteur ceux au-dessus (onglets ouverts par une
@@ -59,6 +63,12 @@ pub enum ShellMsg {
     SetAdblock { enabled: bool, lists: Vec<String> },
     /// Donne le focus clavier à la page.
     FocusContent,
+    /// Vide le cache HTTP.
+    ClearCache,
+    /// Exécute du JavaScript dans la page ; réponse : [`EngineMsg::EvalResult`].
+    EvalJs { id: TabId, request: u64, script: String },
+    /// Capture la page en PNG ; réponse : [`EngineMsg::ScreenshotResult`].
+    Screenshot { id: TabId, request: u64 },
     Shutdown,
 }
 
@@ -124,6 +134,10 @@ pub enum EngineMsg {
     /// (Alt+F4).
     CloseRequested,
     Crashed { id: TabId, reason: String },
+    /// Résultat de [`ShellMsg::EvalJs`] : la valeur renvoyée par le script, en JSON.
+    EvalResult { request: u64, result: Result<String, String> },
+    /// Résultat de [`ShellMsg::Screenshot`] : l'image PNG encodée en base64.
+    ScreenshotResult { request: u64, result: Result<String, String> },
 }
 
 /// Écrit un message sur une ligne et vide le tampon.
@@ -180,6 +194,15 @@ mod tests {
     #[test]
     fn engine_msgs_round_trip() {
         let msg = EngineMsg::Shortcut { shortcut: Shortcut::SelectTab(3) };
+        let mut buf = Vec::new();
+        write_msg(&mut buf, &msg).unwrap();
+        let back: EngineMsg = read_msg(&mut io::BufReader::new(&buf[..])).unwrap().unwrap();
+        assert_eq!(back, msg);
+    }
+
+    #[test]
+    fn results_round_trip() {
+        let msg = EngineMsg::EvalResult { request: 4, result: Err("échec".into()) };
         let mut buf = Vec::new();
         write_msg(&mut buf, &msg).unwrap();
         let back: EngineMsg = read_msg(&mut io::BufReader::new(&buf[..])).unwrap().unwrap();

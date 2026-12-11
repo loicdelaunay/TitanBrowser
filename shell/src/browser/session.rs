@@ -1,0 +1,163 @@
+//! Session (onglets rouverts au démarrage), mise en veille des onglets
+//! inactifs et lancement en arrière-plan.
+
+use std::time::{Duration, Instant};
+
+use gpui::{Context, Window};
+use titanfox_ipc::ShellMsg;
+
+use super::{Browser, Mode, TabContent};
+use crate::omnibox::InternalPage;
+use crate::platform;
+use crate::store::SessionTab;
+use crate::update::Version;
+
+/// Période de la tâche de fond (enregistrement, mise en veille).
+const TICK: Duration = Duration::from_secs(5);
+/// Clé de la dernière version dont on a montré les nouveautés.
+const LAST_SEEN_VERSION: &str = "update.last_seen_version";
+
+impl Browser {
+    /// État des onglets tel qu'il sera enregistré.
+    pub(super) fn session_snapshot(&self) -> Vec<SessionTab> {
+        self.tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| !tab.url.is_empty())
+            .map(|(index, tab)| SessionTab {
+                url: tab.url.clone(),
+                title: if tab.is_web() { tab.title.clone() } else { String::new() },
+                active: index == self.active,
+                hibernated: tab.hibernated,
+                zoom: tab.zoom,
+            })
+            .collect()
+    }
+
+    /// Enregistre la session si elle a changé (ou toujours avec `force`).
+    /// Les fenêtres d'applications web n'ont pas de session.
+    pub(super) fn save_session(&mut self, force: bool) {
+        if self.mode != Mode::Main {
+            return;
+        }
+        let snapshot = self.session_snapshot();
+        if !force && snapshot == self.saved_session {
+            return;
+        }
+        if let Some(store) = self.store.as_mut() {
+            match store.save_session(&snapshot) {
+                Ok(()) => self.saved_session = snapshot,
+                Err(error) => log::error!("session non enregistrée : {error:#}"),
+            }
+        }
+    }
+
+    pub(super) fn start_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self._tick = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                let alive = this.update(cx, |this, cx| {
+                    this.save_session(false);
+                    if this.hibernate_idle_tabs() {
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// Met en veille les onglets restés en arrière-plan trop longtemps.
+    /// Renvoie `true` si un onglet a changé.
+    fn hibernate_idle_tabs(&mut self) -> bool {
+        let minutes = self.settings().hibernate_after_minutes;
+        if minutes == 0 {
+            return false;
+        }
+        let limit = Duration::from_secs(u64::from(minutes) * 60);
+        let now = Instant::now();
+        let idle: Vec<usize> = (0..self.tabs.len())
+            .filter(|&index| {
+                let tab = &self.tabs[index];
+                index != self.active && tab.in_engine && now.duration_since(tab.last_active) >= limit
+            })
+            .collect();
+        for &index in &idle {
+            self.hibernate(index, false);
+        }
+        !idle.is_empty()
+    }
+
+    /// Retire la page du moteur ; elle sera rechargée à l'affichage.
+    /// L'onglet actif n'est mis en veille qu'avec `force` (fenêtre masquée).
+    pub(super) fn hibernate(&mut self, index: usize, force: bool) -> bool {
+        let active = index == self.active;
+        let Some(tab) = self.tabs.get_mut(index) else { return false };
+        if tab.content != TabContent::Web || !tab.in_engine || (active && !force) {
+            return false;
+        }
+        let id = tab.id;
+        tab.in_engine = false;
+        tab.hibernated = true;
+        tab.loading = false;
+        tab.can_go_back = false;
+        tab.can_go_forward = false;
+        tab.blocked = 0;
+        self.send(ShellMsg::CloseTab { id });
+        true
+    }
+
+    /// Après une mise à jour, ouvre la page des nouveautés une fois.
+    pub(super) fn show_whats_new(&mut self) {
+        let Some(store) = &self.store else { return };
+        let current = Version::current();
+        let seen = store.get_value(LAST_SEEN_VERSION).ok().flatten();
+        let _ = store.set_value(LAST_SEEN_VERSION, &current.to_string());
+        let Some(seen) = seen.and_then(|v| Version::parse(&v)) else {
+            // Premier lancement : rien à annoncer.
+            return;
+        };
+        if seen < current {
+            let id = self.allocate_tab_id();
+            self.tabs.push(super::Tab::page(id, InternalPage::Updates));
+            self.active = self.tabs.len() - 1;
+        }
+    }
+
+    /// Commande inscrite au démarrage du système.
+    fn launch_command() -> Option<String> {
+        let exe = std::env::current_exe().ok()?;
+        Some(format!("\"{}\" --background", exe.display()))
+    }
+
+    /// En mode portable, le dossier peut avoir été déplacé : l'inscription
+    /// au démarrage est remise à jour à chaque lancement.
+    pub(super) fn refresh_launch_at_login(&self) {
+        if self.settings().background_mode
+            && let Some(command) = Self::launch_command()
+            && platform::launch_at_login().as_deref() != Some(command.as_str())
+        {
+            let _ = platform::set_launch_at_login(Some(&command));
+        }
+    }
+
+    /// Active ou coupe le lancement en arrière-plan.
+    pub(super) fn set_background_mode(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let command = if enabled { Self::launch_command() } else { None };
+        match platform::set_launch_at_login(command.as_deref()) {
+            Ok(()) => {
+                self.update_settings(cx, |settings| {
+                    settings.background_mode = enabled;
+                    settings.background_prompt_done = true;
+                });
+            },
+            Err(error) => {
+                log::error!("lancement au démarrage : {error:#}");
+                self.notice = Some(format!("Impossible de modifier le démarrage : {error}"));
+                self.update_settings(cx, |settings| settings.background_prompt_done = true);
+            },
+        }
+    }
+}
