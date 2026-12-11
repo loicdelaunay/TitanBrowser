@@ -1,0 +1,34 @@
+! Title: TitanFox — filtres intégrés
+! Petit socle de règles actif dès le premier lancement, avant que les listes
+! complètes (EasyList, EasyPrivacy) soient téléchargées, et hors connexion.
+||doubleclick.net^
+||googlesyndication.com^
+||googleadservices.com^
+||adservice.google.com^
+||google-analytics.com^
+||googletagservices.com^
+||amazon-adsystem.com^
+||adnxs.com^
+||adsrvr.org^
+||taboola.com^$third-party
+||outbrain.com^$third-party
+||criteo.com^$third-party
+||criteo.net^$third-party
+||scorecardresearch.com^
+||quantserve.com^
+||moatads.com^
+||pubmatic.com^$third-party
+||rubiconproject.com^$third-party
+||openx.net^$third-party
+||casalemedia.com^$third-party
+||smartadserver.com^$third-party
+||adform.net^$third-party
+||bidswitch.net^$third-party
+||hotjar.com^$third-party
+||connect.facebook.net^$third-party
+||facebook.com/tr^$third-party
+||ads-twitter.com^
+||analytics.twitter.com^
+||bat.bing.com^
+||zedo.com^
+||teads.tv^$third-party

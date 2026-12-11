@@ -1,0 +1,273 @@
+//! Lancement du processus moteur et échange de messages avec lui.
+
+use std::fs::{self, File};
+use std::hash::{BuildHasher, Hasher};
+use std::io::{BufReader, BufWriter};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context as _, Result, bail};
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use titanfox_ipc::{
+    ENV_PARENT_WINDOW, ENV_PORT, ENV_PROFILE_DIR, ENV_TOKEN, EngineMsg, ShellMsg, read_msg,
+    write_msg,
+};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Ce que le moteur signale au shell.
+#[derive(Debug)]
+pub enum EngineEvent {
+    Msg(EngineMsg),
+    /// Le moteur s'est arrêté ou n'a pas pu démarrer.
+    Exited(String),
+}
+
+/// Le processus moteur. Le détruire arrête le moteur.
+pub struct Engine {
+    child: Arc<Mutex<Child>>,
+    outgoing: Sender<ShellMsg>,
+}
+
+impl Engine {
+    /// Lance le moteur ; `parent_window` est l'identifiant natif de la fenêtre
+    /// dans laquelle il affichera les pages.
+    pub fn spawn(
+        parent_window: isize,
+        profile_dir: &Path,
+    ) -> Result<(Self, UnboundedReceiver<EngineEvent>)> {
+        let executable = engine_executable()?;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).context("ouverture du port local")?;
+        let port = listener.local_addr()?.port();
+        let token = random_token();
+
+        let log_dir = profile_dir.join("logs");
+        fs::create_dir_all(&log_dir).ok();
+        let stderr = File::create(log_dir.join("engine.log"))
+            .map(Stdio::from)
+            .unwrap_or_else(|_| Stdio::null());
+
+        let mut command = Command::new(&executable);
+        command
+            .env(ENV_PORT, port.to_string())
+            .env(ENV_TOKEN, &token)
+            .env(ENV_PARENT_WINDOW, parent_window.to_string())
+            .env(ENV_PROFILE_DIR, profile_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(stderr);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // CREATE_NO_WINDOW : pas de console pour le moteur.
+            command.creation_flags(0x0800_0000);
+        }
+        let child = command
+            .spawn()
+            .with_context(|| format!("lancement de {}", executable.display()))?;
+        let child = Arc::new(Mutex::new(child));
+
+        let (events_tx, events_rx) = unbounded();
+        let (outgoing_tx, outgoing_rx) = mpsc::channel();
+        {
+            let child = child.clone();
+            thread::Builder::new().name("titanfox-engine-ipc".into()).spawn(move || {
+                let reason = match connect(&listener, &token, &child) {
+                    Ok(stream) => serve(stream, outgoing_rx, &events_tx),
+                    Err(error) => format!("{error:#}"),
+                };
+                let _ = events_tx.unbounded_send(EngineEvent::Exited(reason));
+            })?;
+        }
+
+        Ok((Self { child, outgoing: outgoing_tx }, events_rx))
+    }
+
+    /// Les messages envoyés avant la connexion du moteur sont mis en attente.
+    pub fn send(&self, msg: ShellMsg) {
+        let _ = self.outgoing.send(msg);
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.send(ShellMsg::Shutdown);
+        let Ok(mut child) = self.child.lock() else { return };
+        let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) | Err(_) => return,
+                Ok(None) if Instant::now() >= deadline => break,
+                Ok(None) => thread::sleep(Duration::from_millis(20)),
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+/// Le moteur est installé à côté du shell.
+fn engine_executable() -> Result<PathBuf> {
+    let name = format!("titanfox-engine{}", std::env::consts::EXE_SUFFIX);
+    let directory = std::env::current_exe()?
+        .parent()
+        .map(Path::to_path_buf)
+        .context("dossier de l'exécutable introuvable")?;
+    let path = directory.join(&name);
+    if !path.is_file() {
+        bail!("{name} est introuvable dans {}", directory.display());
+    }
+    Ok(path)
+}
+
+/// Jeton imprévisible, tiré des clés aléatoires que la bibliothèque standard
+/// demande au système pour ses tables de hachage.
+fn random_token() -> String {
+    let part = || std::collections::hash_map::RandomState::new().build_hasher().finish();
+    format!("{:016x}{:016x}", part(), part())
+}
+
+/// Attend la connexion du moteur et vérifie son jeton. Une connexion qui ne
+/// présente pas le bon jeton est fermée et l'attente continue.
+fn connect(listener: &TcpListener, token: &str, child: &Mutex<Child>) -> Result<TcpStream> {
+    listener.set_nonblocking(true)?;
+    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    loop {
+        match listener.accept() {
+            Ok((stream, peer)) if peer.ip().is_loopback() => {
+                stream.set_nonblocking(false)?;
+                stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+                let mut reader = BufReader::new(stream.try_clone()?);
+                let hello = read_msg::<_, EngineMsg>(&mut reader);
+                if matches!(&hello, Ok(Some(EngineMsg::Hello { token: t, .. })) if t == token) {
+                    stream.set_read_timeout(None)?;
+                    stream.set_nodelay(true).ok();
+                    return Ok(stream);
+                }
+                log::warn!("connexion locale refusée : jeton absent ou incorrect");
+            },
+            Ok(_) => {},
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {},
+            Err(error) => return Err(error).context("attente du moteur"),
+        }
+        if let Ok(Some(status)) = child.lock().map_err(|_| ()).and_then(|mut c| c.try_wait().map_err(|_| ())) {
+            bail!("le moteur s'est arrêté au démarrage ({status})");
+        }
+        if Instant::now() >= deadline {
+            bail!("le moteur ne s'est pas connecté");
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+}
+
+/// Relaie les messages dans les deux sens jusqu'à la fermeture de la
+/// connexion. Renvoie la raison de l'arrêt.
+fn serve(
+    stream: TcpStream,
+    outgoing: Receiver<ShellMsg>,
+    events: &UnboundedSender<EngineEvent>,
+) -> String {
+    match stream.try_clone() {
+        Ok(write_half) => {
+            let spawned = thread::Builder::new().name("titanfox-engine-out".into()).spawn(move || {
+                let mut writer = BufWriter::new(write_half);
+                for msg in outgoing {
+                    let last = matches!(msg, ShellMsg::Shutdown);
+                    if write_msg(&mut writer, &msg).is_err() || last {
+                        break;
+                    }
+                }
+            });
+            if let Err(error) = spawned {
+                return format!("thread d'envoi : {error}");
+            }
+        },
+        Err(error) => return format!("connexion au moteur : {error}"),
+    }
+
+    let mut reader = BufReader::new(stream);
+    loop {
+        match read_msg::<_, EngineMsg>(&mut reader) {
+            Ok(Some(msg)) => {
+                if events.unbounded_send(EngineEvent::Msg(msg)).is_err() {
+                    return "shell fermé".into();
+                }
+            },
+            Ok(None) => return "le moteur a fermé la connexion".into(),
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                log::warn!("message du moteur illisible, ignoré : {error}");
+            },
+            Err(error) => return format!("connexion au moteur perdue : {error}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokens_are_long_and_differ() {
+        let (a, b) = (random_token(), random_token());
+        assert_eq!(a.len(), 32);
+        assert_ne!(a, b);
+    }
+
+    /// Un faux moteur : se connecte, se présente, puis répond à un message.
+    #[test]
+    fn handshake_then_messages_both_ways() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // Un processus quelconque qui reste en vie le temps du test.
+        let child = Mutex::new(sleeper());
+
+        let fake_engine = thread::spawn(move || {
+            // Première connexion avec un mauvais jeton : elle doit être refusée.
+            let mut bad = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write_msg(&mut bad, &EngineMsg::Hello { token: "faux".into(), pid: 1 }).unwrap();
+
+            let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let mut writer = stream.try_clone().unwrap();
+            write_msg(&mut writer, &EngineMsg::Hello { token: "secret".into(), pid: 2 }).unwrap();
+            let mut reader = BufReader::new(stream);
+            let msg: ShellMsg = read_msg(&mut reader).unwrap().unwrap();
+            assert_eq!(msg, ShellMsg::FocusContent);
+            write_msg(&mut writer, &EngineMsg::ContentFocused).unwrap();
+        });
+
+        let stream = connect(&listener, "secret", &child).unwrap();
+        let (events_tx, mut events_rx) = unbounded();
+        let (outgoing_tx, outgoing_rx) = mpsc::channel();
+        outgoing_tx.send(ShellMsg::FocusContent).unwrap();
+        let reason = serve(stream, outgoing_rx, &events_tx);
+        fake_engine.join().unwrap();
+
+        assert!(matches!(
+            events_rx.try_next(),
+            Ok(Some(EngineEvent::Msg(EngineMsg::ContentFocused)))
+        ));
+        assert!(reason.contains("fermé") || reason.contains("perdue"), "{reason}");
+        let mut child = child.into_inner().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    fn sleeper() -> Child {
+        let mut command = if cfg!(windows) {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "ping -n 20 127.0.0.1 >NUL"]);
+            c
+        } else {
+            let mut c = Command::new("sleep");
+            c.arg("20");
+            c
+        };
+        command.stdout(Stdio::null()).spawn().unwrap()
+    }
+}

@@ -1,0 +1,24 @@
+# Workspace du shell (interface GPUI) et des crates partagées.
+#
+# Le moteur (engine/) est un workspace séparé : Servo (via mozjs) et GPUI
+# exigent des versions incompatibles d'ICU4X (icu_collections ~2.1 contre
+# ~2.3), donc ils ne peuvent pas partager un même Cargo.lock. Les deux
+# exécutables communiquent par IPC (shared/ipc).
+[workspace]
+resolver = "3"
+members = ["shell", "shared/ipc"]
+exclude = ["engine", ".scratch"]
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+strip = true

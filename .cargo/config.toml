@@ -1,0 +1,5 @@
+# Les deux workspaces (shell GPUI et moteur Servo) ont des Cargo.lock séparés
+# mais partagent le même dossier de sortie : les deux exécutables se retrouvent
+# côte à côte dans target/<profil>/.
+[build]
+target-dir = "target"

@@ -1,0 +1,7 @@
+# GPUI 0.3 suit la dernière version stable de Rust (il utilise des API
+# stabilisées après la 1.98). La version est épinglée pour que le shell et le
+# moteur se compilent de façon reproductible.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
