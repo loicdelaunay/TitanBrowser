@@ -38,7 +38,15 @@ impl Request {
             } else if let Some(id) = arg.strip_prefix("--app=") {
                 request.app = id.parse().ok();
             } else if !arg.starts_with("--") && !arg.trim().is_empty() {
-                request.urls.push(arg);
+                let path = Path::new(&arg);
+                if path.is_file()
+                    && let Ok(abs) = path.canonicalize().or_else(|_| Ok::<_, std::io::Error>(path.to_path_buf()))
+                    && let Ok(url) = url::Url::from_file_path(&abs)
+                {
+                    request.urls.push(url.into());
+                } else {
+                    request.urls.push(arg);
+                }
             }
         }
         request
@@ -129,6 +137,17 @@ mod tests {
         assert_eq!(request.app, Some(12));
         assert_eq!(request.urls, ["example.org", "rust gpui"]);
         assert_eq!(Request::from_args(["--app=x".to_owned()]).app, None);
+    }
+
+    #[test]
+    fn local_file_arguments_become_file_urls() {
+        let path = std::env::temp_dir().join(format!("titanfox-test-{}.html", std::process::id()));
+        fs::write(&path, "<h1>ok</h1>").unwrap();
+        let request = Request::from_args([path.to_string_lossy().into_owned()]);
+        let _ = fs::remove_file(&path);
+        assert_eq!(request.urls.len(), 1);
+        assert!(request.urls[0].starts_with("file:///"), "url obtenue : {}", request.urls[0]);
+        assert!(request.urls[0].ends_with(".html"));
     }
 
     #[test]

@@ -28,6 +28,7 @@ publicités.
 - Groupes d'onglets façon Chrome : création, 9 couleurs, renommage et édition en panneau flottant, repliage/dépliage au clic, déplacement du groupe entier (dans la barre ou entre fenêtres) et sauvegarde dans la session.
 - Clic molette et `Ctrl+clic` sur un lien (pages web, barre de favoris, dossiers, marque-pages et historique) pour l'ouvrir dans un nouvel onglet en arrière-plan ; focus automatique sur la barre de recherche à l'ouverture d'un nouvel onglet, avec largeur maximale centrée.
 - Menu d'onglet : option « Ne jamais mettre en veille », conservée dans la session.
+- Navigateur par défaut sous Windows (Réglages › Démarrage) : inscription automatique dans le système (liens `http`/`https` et fichiers `.html`/`.pdf`), ouverture directe de la page TitanFox dans les Paramètres Windows et détection de l'état.
 
 ### Améliorations
 - Connexion Google et popups `window.open` (WebView2) : lien `window.opener` conservé pour les flux OAuth / Google Sign-In.

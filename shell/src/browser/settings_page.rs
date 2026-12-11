@@ -996,14 +996,79 @@ impl Browser {
 
     fn startup_block(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Block {
         let enabled = self.settings().background_mode;
-        let mut rows = vec![Row::new(
-            "Lancer en arrière-plan avec Windows",
-            "La fenêtre s'ouvre instantanément ; la fermer la masque sans quitter TitanFox.",
-        )
-        .keywords("demarrage rapide fond")
-        .control(switch("background-switch", enabled, theme).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.set_background_mode(!enabled, cx)
-        })))];
+        let is_default = platform::is_default_browser();
+        let default_row = if is_default {
+            Row::new(
+                "Navigateur par défaut",
+                "TitanFox est actuellement votre navigateur par défaut pour les liens web.",
+            )
+            .keywords("defaut default browser http https html pdf")
+            .control(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .h(px(32.))
+                            .px(px(12.))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .rounded_full()
+                            .bg(theme.secondary_container)
+                            .text_color(theme.on_secondary_container)
+                            .label_medium()
+                            .child(icon(Icon::CheckCircle, px(16.), theme.primary))
+                            .child("Par défaut"),
+                    )
+                    .child(
+                        text_button("default-browser-settings", "Réglages Windows", theme.primary).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                if let Err(error) = platform::open_default_apps_settings() {
+                                    this.notice = Some(format!("Impossible d'ouvrir les réglages Windows : {error}"));
+                                    cx.notify();
+                                }
+                            }),
+                        ),
+                    ),
+            )
+        } else {
+            Row::new(
+                "Navigateur par défaut",
+                "Ouvrir les liens web et fichiers HTML/PDF avec TitanFox. Enregistre TitanFox puis ouvre les paramètres Windows.",
+            )
+            .keywords("defaut default browser http https html pdf")
+            .control(
+                filled_button("set-default-browser", "Définir par défaut", theme).on_click(cx.listener(
+                    |this, _, _, cx| match platform::open_default_apps_settings() {
+                        Ok(()) => {
+                            this.notice = Some(
+                                "TitanFox est enregistré dans Windows : cliquez sur « Définir par défaut » dans la fenêtre Paramètres qui vient de s'ouvrir."
+                                    .into(),
+                            );
+                            cx.notify();
+                        },
+                        Err(error) => {
+                            log::error!("navigateur par défaut : {error:#}");
+                            this.notice = Some(format!("Impossible de définir comme navigateur par défaut : {error}"));
+                            cx.notify();
+                        },
+                    },
+                )),
+            )
+        };
+        let mut rows = vec![
+            default_row,
+            Row::new(
+                "Lancer en arrière-plan avec Windows",
+                "La fenêtre s'ouvre instantanément ; la fermer la masque sans quitter TitanFox.",
+            )
+            .keywords("demarrage rapide fond")
+            .control(switch("background-switch", enabled, theme).on_click(cx.listener(
+                move |this, _: &ClickEvent, _, cx| this.set_background_mode(!enabled, cx),
+            ))),
+        ];
         if enabled {
             rows.push(
                 Row::new("Quitter complètement", "Arrête TitanFox jusqu'au prochain démarrage (Ctrl+Maj+Q).")
@@ -1011,7 +1076,7 @@ impl Browser {
                     .control(text_button("quit-app", "Quitter", theme.error).on_click(cx.listener(|this, _, _, cx| this.quit(cx)))),
             );
         }
-        Block { id: "startup", title: "Démarrage", rows, advanced: vec![] }
+        Block { id: "startup", title: "Démarrage et navigateur par défaut", rows, advanced: vec![] }
     }
 
     fn graphics_block(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Block {

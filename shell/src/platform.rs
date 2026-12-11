@@ -295,6 +295,147 @@ mod imp {
         let (r, g, b) = (abgr & 0xff, (abgr >> 8) & 0xff, (abgr >> 16) & 0xff);
         Some((r << 16) | (g << 8) | b)
     }
+
+    const REGISTERED_APPS_KEY: &str = r"Software\RegisteredApplications";
+    const APP_NAME: &str = "TitanFox";
+    const CAPABILITIES_KEY: &str = r"Software\Clients\StartMenuInternet\TitanFox\Capabilities";
+    const URL_PROG_ID: &str = "TitanFoxURL";
+    const HTML_PROG_ID: &str = "TitanFoxHTML";
+
+    fn user_choice_prog_id(scheme: &str) -> Option<String> {
+        // Windows 11 24H2+ utilise `UserChoiceLatest\ProgId` ; Windows 10/11 antérieurs utilisent `UserChoice`.
+        let latest = format!(
+            r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\{scheme}\UserChoiceLatest\ProgId"
+        );
+        if let Ok(prog_id) = CURRENT_USER.open(&latest).and_then(|k| k.get_string("ProgId"))
+            && !prog_id.is_empty()
+        {
+            return Some(prog_id);
+        }
+        let classic = format!(
+            r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\{scheme}\UserChoice"
+        );
+        CURRENT_USER.open(&classic).and_then(|k| k.get_string("ProgId")).ok().filter(|s| !s.is_empty())
+    }
+
+    pub fn is_default_browser() -> bool {
+        let http = user_choice_prog_id("http");
+        let https = user_choice_prog_id("https");
+        http.as_deref() == Some(URL_PROG_ID) && https.as_deref() == Some(URL_PROG_ID)
+    }
+
+    /// Inscrit TitanFox comme navigateur capable dans HKCU (sans privilèges administrateur).
+    pub fn register_default_browser(exe: &Path) -> anyhow::Result<()> {
+        use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
+
+        let exe_str = exe.to_string_lossy();
+        let icon = format!("{exe_str},0");
+        let open_cmd = format!("\"{exe_str}\" \"%1\"");
+        let launch_cmd = format!("\"{exe_str}\"");
+
+        // 1. ProgID pour les liens http / https.
+        let url_key = CURRENT_USER.create(format!(r"Software\Classes\{URL_PROG_ID}"))?;
+        url_key.set_string("", "Lien TitanFox")?;
+        url_key.set_string("URL Protocol", "")?;
+        CURRENT_USER
+            .create(format!(r"Software\Classes\{URL_PROG_ID}\DefaultIcon"))?
+            .set_string("", &icon)?;
+        CURRENT_USER
+            .create(format!(r"Software\Classes\{URL_PROG_ID}\shell\open\command"))?
+            .set_string("", &open_cmd)?;
+        let url_app = CURRENT_USER.create(format!(r"Software\Classes\{URL_PROG_ID}\Application"))?;
+        url_app.set_string("ApplicationName", APP_NAME)?;
+        url_app.set_string("ApplicationDescription", "Navigateur web TitanFox")?;
+        url_app.set_string("ApplicationIcon", &icon)?;
+
+        // 2. ProgID pour les fichiers web locaux (.html, .htm, .pdf…).
+        let html_key = CURRENT_USER.create(format!(r"Software\Classes\{HTML_PROG_ID}"))?;
+        html_key.set_string("", "Document web TitanFox")?;
+        CURRENT_USER
+            .create(format!(r"Software\Classes\{HTML_PROG_ID}\DefaultIcon"))?
+            .set_string("", &icon)?;
+        CURRENT_USER
+            .create(format!(r"Software\Classes\{HTML_PROG_ID}\shell\open\command"))?
+            .set_string("", &open_cmd)?;
+        let html_app = CURRENT_USER.create(format!(r"Software\Classes\{HTML_PROG_ID}\Application"))?;
+        html_app.set_string("ApplicationName", APP_NAME)?;
+        html_app.set_string("ApplicationDescription", "Navigateur web TitanFox")?;
+        html_app.set_string("ApplicationIcon", &icon)?;
+
+        // 3. Déclaration du navigateur dans StartMenuInternet + Capabilities.
+        let client_base = r"Software\Clients\StartMenuInternet\TitanFox";
+        CURRENT_USER.create(client_base)?.set_string("", APP_NAME)?;
+        CURRENT_USER.create(format!(r"{client_base}\DefaultIcon"))?.set_string("", &icon)?;
+        CURRENT_USER.create(format!(r"{client_base}\shell\open\command"))?.set_string("", &launch_cmd)?;
+
+        let caps = CURRENT_USER.create(CAPABILITIES_KEY)?;
+        caps.set_string("ApplicationName", APP_NAME)?;
+        caps.set_string("ApplicationDescription", "Navigateur web rapide, léger et respectueux de la vie privée.")?;
+        caps.set_string("ApplicationIcon", &icon)?;
+
+        let urls = CURRENT_USER.create(format!(r"{CAPABILITIES_KEY}\URLAssociations"))?;
+        urls.set_string("http", URL_PROG_ID)?;
+        urls.set_string("https", URL_PROG_ID)?;
+
+        let files = CURRENT_USER.create(format!(r"{CAPABILITIES_KEY}\FileAssociations"))?;
+        for ext in [".htm", ".html", ".shtml", ".xhtml", ".xht", ".pdf"] {
+            files.set_string(ext, HTML_PROG_ID)?;
+        }
+
+        CURRENT_USER
+            .create(format!(r"{CAPABILITIES_KEY}\Startmenu"))?
+            .set_string("StartMenuInternet", APP_NAME)?;
+
+        // 4. Référencement dans RegisteredApplications.
+        CURRENT_USER.create(REGISTERED_APPS_KEY)?.set_string(APP_NAME, CAPABILITIES_KEY)?;
+
+        // Prévenir l'Explorateur / Paramètres Windows immédiatement.
+        // SAFETY: appel Win32 standard sans pointeur.
+        unsafe {
+            SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
+        }
+        Ok(())
+    }
+
+    pub fn refresh_default_browser_registration() {
+        let registered = CURRENT_USER
+            .open(REGISTERED_APPS_KEY)
+            .and_then(|k| k.get_string(APP_NAME))
+            .is_ok();
+        if !registered {
+            return;
+        }
+        let Ok(exe) = std::env::current_exe() else { return };
+        let expected = format!("\"{}\" \"%1\"", exe.to_string_lossy());
+        let current = CURRENT_USER
+            .open(format!(r"Software\Classes\{URL_PROG_ID}\shell\open\command"))
+            .and_then(|k| k.get_string(""))
+            .ok();
+        if current.as_deref() != Some(expected.as_str()) {
+            let _ = register_default_browser(&exe);
+        }
+    }
+
+    pub fn open_default_apps_settings() -> anyhow::Result<()> {
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        use windows::core::{HSTRING, w};
+
+        let exe = std::env::current_exe()?;
+        register_default_browser(&exe)?;
+
+        let deep_link = HSTRING::from(format!("ms-settings:defaultapps?registeredAppUser={APP_NAME}"));
+        // SAFETY: chaînes nul-terminées valides le temps de l'appel.
+        let res = unsafe { ShellExecuteW(None, w!("open"), &deep_link, None, None, SW_SHOWNORMAL) };
+        if (res.0 as isize) <= 32 {
+            let fallback = w!("ms-settings:defaultapps");
+            let res = unsafe { ShellExecuteW(None, w!("open"), fallback, None, None, SW_SHOWNORMAL) };
+            if (res.0 as isize) <= 32 {
+                anyhow::bail!("impossible d'ouvrir les paramètres d'applications par défaut de Windows");
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(not(windows))]
@@ -347,6 +488,16 @@ mod imp {
 
     pub fn create_shortcut(_: &Path, _: &Path, _: &str, _: &Path, _: &str) -> anyhow::Result<()> {
         anyhow::bail!("les raccourcis d'application ne sont pas encore disponibles ici")
+    }
+
+    pub fn is_default_browser() -> bool {
+        false
+    }
+
+    pub fn refresh_default_browser_registration() {}
+
+    pub fn open_default_apps_settings() -> anyhow::Result<()> {
+        anyhow::bail!("le réglage du navigateur par défaut n'est pas encore disponible sur ce système")
     }
 }
 
@@ -465,6 +616,21 @@ pub fn find_window_at(
     exclude: Option<isize>,
 ) -> Option<(isize, (i32, i32))> {
     imp::find_window_at(screen_px, candidates, exclude)
+}
+
+/// Indique si TitanFox est actuellement le navigateur par défaut du système (`http` et `https`).
+pub fn is_default_browser() -> bool {
+    imp::is_default_browser()
+}
+
+/// Enregistre TitanFox dans le système puis ouvre les paramètres d'applications par défaut.
+pub fn open_default_apps_settings() -> anyhow::Result<()> {
+    imp::open_default_apps_settings()
+}
+
+/// Met à jour le chemin inscrit dans le registre si l'exécutable portable a été déplacé.
+pub fn refresh_default_browser_registration() {
+    imp::refresh_default_browser_registration();
 }
 
 /// Dossier « Téléchargements » de l'utilisateur.

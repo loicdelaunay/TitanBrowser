@@ -721,6 +721,7 @@ impl Browser {
                         this.check_for_updates(false, window, cx);
                     }
                     this.refresh_launch_at_login();
+                    platform::refresh_default_browser_registration();
                 },
                 Mode::Window | Mode::Private | Mode::Viewer { .. } => this.open_initial_tabs(initial),
             }
