@@ -7,6 +7,7 @@ mod dialogs;
 mod extensions_page;
 mod downloads;
 mod find;
+mod groups;
 mod inspector;
 mod inspector_js;
 mod install;
@@ -20,7 +21,7 @@ mod settings_page;
 mod tools;
 mod updates_page;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::rc::Rc;
@@ -41,10 +42,11 @@ use crate::omnibox::{self, Destination, InternalPage};
 use crate::platform::{self, GpuPreference};
 use crate::profile::Profile;
 use crate::settings::{EngineKind, Settings, SettingsFile};
-use crate::store::{Bookmark, CacheUsage, HistoryEntry, InstalledApp, SessionTab, Store};
+use crate::store::{Bookmark, CacheUsage, HistoryEntry, InstalledApp, SessionGroup, SessionTab, Store};
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::{BASELINE_SEED, ColorSource, Theme, ThemeMode, ThemeSpec};
 
+pub use self::groups::TabTransfer;
 pub use self::updates_page::UpdateStatus;
 
 actions!(
@@ -197,6 +199,33 @@ fn host_of(url: &str) -> Option<String> {
     url::Url::parse(url).ok()?.host_str().map(|host| host.trim_start_matches("www.").to_owned())
 }
 
+/// Cible d'un glisser-déposer d'onglet(s) ou de groupe dans la barre.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum TabDrop {
+    /// Insertion à l'indice `0..=tabs.len()`.
+    At(usize),
+    /// Dépôt direct sur la pastille d'un groupe existant.
+    IntoGroup(groups::GroupId),
+}
+
+/// Ce qui est en cours de glisser-déposer depuis la barre d'onglets.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum DragPayload {
+    /// Un ou plusieurs onglets sélectionnés.
+    Tabs(Vec<TabId>),
+    /// Un groupe entier (et tous ses onglets).
+    Group(groups::GroupId),
+}
+
+/// Emplacement mesuré d'un onglet ou d'une pastille de groupe dans la barre.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct TabSlotRect {
+    /// Indice de l'onglet (ou du premier onglet du groupe).
+    pub index: usize,
+    /// Si `Some`, cet élément est l'en-tête du groupe indiqué.
+    pub group_header: Option<groups::GroupId>,
+    pub bounds: Bounds<Pixels>,
+}
 /// Plein écran en cours.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Fullscreen {
@@ -260,6 +289,8 @@ struct Tab {
     audible: bool,
     /// Son coupé par l'utilisateur.
     muted: bool,
+    /// Groupe d'onglets auquel appartient cet onglet.
+    group: Option<groups::GroupId>,
 }
 
 impl Tab {
@@ -283,6 +314,7 @@ impl Tab {
             keep_awake: false,
             audible: false,
             muted: false,
+            group: None,
         }
     }
 
@@ -298,7 +330,7 @@ impl Tab {
 
     /// Onglet restauré d'une session.
     fn restored(id: TabId, saved: &SessionTab) -> Self {
-        match InternalPage::from_url(&saved.url) {
+        let mut tab = match InternalPage::from_url(&saved.url) {
             Some(page) => Self::page(id, page),
             None => Self {
                 title: saved.title.clone(),
@@ -310,7 +342,9 @@ impl Tab {
                 loading: false,
                 ..Self::web(id, saved.url.clone())
             },
-        }
+        };
+        tab.group = saved.group_id;
+        tab
     }
 
     fn is_web(&self) -> bool {
@@ -383,6 +417,16 @@ pub struct Browser {
     active: usize,
     next_tab_id: TabId,
     closed_tabs: Vec<String>,
+    /// Groupes d'onglets ouverts dans cette fenêtre.
+    groups: Vec<groups::TabGroup>,
+    next_group_id: groups::GroupId,
+    /// Champ de saisie de l'éditeur de groupe ouvert.
+    group_editor_input: Option<Entity<TextInput>>,
+    group_editor_sub: Option<Subscription>,
+    /// Sélection multiple d'onglets (Ctrl+clic / Maj+clic) ; vide hors sélection multiple.
+    selected_tabs: HashSet<TabId>,
+    /// Onglet d'ancrage pour la sélection de plage (Maj+clic).
+    selection_anchor: Option<TabId>,
 
     address: Entity<TextInput>,
     page_search: Entity<TextInput>,
@@ -407,7 +451,7 @@ pub struct Browser {
     notice: Option<String>,
 
     /// Session telle qu'enregistrée la dernière fois.
-    saved_session: Vec<SessionTab>,
+    saved_session: (Vec<SessionTab>, Vec<SessionGroup>),
     /// Tâche périodique : enregistrement de la session, mise en veille.
     _tick: Option<Task<()>>,
 
@@ -452,10 +496,16 @@ pub struct Browser {
     /// Demandes d'autorisation des pages, en attente de réponse.
     permission_prompts: Vec<permissions::PermissionPrompt>,
     permission_rect: Rc<Cell<Option<Rect>>>,
-    /// Glisser-déposer d'un onglet : place d'insertion (0 … nombre d'onglets).
-    tab_drop: Option<usize>,
-    /// Onglet actuellement saisi en glisser-déposer (détaché si lâché hors de la barre).
-    dragging_tab: Rc<Cell<Option<TabId>>>,
+    /// Glisser-déposer d'onglets : place d'insertion locale dans la barre.
+    tab_drop: Option<TabDrop>,
+    /// Glisser-déposer provenant d'une autre fenêtre TitanFox survolant celle-ci.
+    external_tab_drop: Option<TabDrop>,
+    /// Onglets ou groupe actuellement saisis en glisser-déposer.
+    dragging_payload: Rc<RefCell<Option<DragPayload>>>,
+    /// Positions mesurées des onglets et en-têtes de groupes (pour dépôt inter-fenêtres).
+    tab_slot_bounds: Rc<RefCell<Vec<TabSlotRect>>>,
+    /// Fermeture provoquée par le transfert du dernier onglet vers une autre fenêtre.
+    closing_for_merge: bool,
     /// Glisser-déposer d'un favori dans la barre.
     bar_drop: Option<bookmarks_bar::BarDrop>,
     /// Navigation privée : autorisations accordées « toujours », le temps de la fenêtre.
@@ -483,6 +533,30 @@ impl Browser {
     pub fn new(
         mode: Mode,
         initial: Vec<String>,
+        visible: bool,
+        profile: Profile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::init(mode, initial, None, visible, profile, window, cx)
+    }
+
+    /// Ouvre une fenêtre déjà peuplée d'onglets et de groupes transférés.
+    pub fn new_with_transfer(
+        mode: Mode,
+        transfer: TabTransfer,
+        visible: bool,
+        profile: Profile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::init(mode, Vec::new(), Some(transfer), visible, profile, window, cx)
+    }
+
+    fn init(
+        mode: Mode,
+        initial: Vec<String>,
+        initial_transfer: Option<TabTransfer>,
         visible: bool,
         profile: Profile,
         window: &mut Window,
@@ -562,6 +636,12 @@ impl Browser {
             active: 0,
             next_tab_id: 2,
             closed_tabs: Vec::new(),
+            groups: Vec::new(),
+            next_group_id: 1,
+            group_editor_input: None,
+            group_editor_sub: None,
+            selected_tabs: HashSet::new(),
+            selection_anchor: None,
             address,
             page_search,
             new_tab_search,
@@ -576,7 +656,7 @@ impl Browser {
             sent_bounds: None,
             gpu_names: platform::gpu_names(),
             notice: None,
-            saved_session: Vec::new(),
+            saved_session: (Vec::new(), Vec::new()),
             _tick: None,
             pending: HashMap::new(),
             next_request: 1,
@@ -607,7 +687,10 @@ impl Browser {
             permission_prompts: Vec::new(),
             permission_rect: Rc::default(),
             tab_drop: None,
-            dragging_tab: Rc::default(),
+            external_tab_drop: None,
+            dragging_payload: Rc::default(),
+            tab_slot_bounds: Rc::default(),
+            closing_for_merge: false,
             bar_drop: None,
             private_permissions: HashMap::new(),
             downloads_seen: false,
@@ -622,21 +705,25 @@ impl Browser {
         };
         this.refresh_bar(cx);
         this.apply_theme(window, cx);
-        match &this.mode {
-            Mode::App(app) => {
-                let url = app.start_url.clone();
-                this.tabs = vec![Tab::web(1, url)];
-            },
-            Mode::Main => {
-                this.open_initial_tabs(initial);
-                this.start_mcp(window, cx);
-                this.show_whats_new();
-                if this.settings().check_updates {
-                    this.check_for_updates(false, window, cx);
-                }
-                this.refresh_launch_at_login();
-            },
-            Mode::Window | Mode::Private | Mode::Viewer { .. } => this.open_initial_tabs(initial),
+        if let Some(transfer) = initial_transfer {
+            this.load_initial_transfer(transfer);
+        } else {
+            match &this.mode {
+                Mode::App(app) => {
+                    let url = app.start_url.clone();
+                    this.tabs = vec![Tab::web(1, url)];
+                },
+                Mode::Main => {
+                    this.open_initial_tabs(initial);
+                    this.start_mcp(window, cx);
+                    this.show_whats_new();
+                    if this.settings().check_updates {
+                        this.check_for_updates(false, window, cx);
+                    }
+                    this.refresh_launch_at_login();
+                },
+                Mode::Window | Mode::Private | Mode::Viewer { .. } => this.open_initial_tabs(initial),
+            }
         }
         this.saved_session = this.session_snapshot();
         this.refresh_extensions();
@@ -680,9 +767,27 @@ impl Browser {
             && self.settings().restore_session
             && let Some(saved) = self.store.as_ref().and_then(|s| s.load_session().ok())
         {
+            if let Some(saved_groups) = self.store.as_ref().and_then(|s| s.load_session_groups().ok()) {
+                let mut max_gid = 0u64;
+                for g in saved_groups {
+                    max_gid = max_gid.max(g.id);
+                    self.groups.push(groups::TabGroup {
+                        id: g.id,
+                        title: g.title,
+                        color: groups::GroupColor::parse(&g.color),
+                        collapsed: g.collapsed,
+                    });
+                }
+                self.next_group_id = max_gid + 1;
+            }
+            let valid_groups: HashSet<groups::GroupId> = self.groups.iter().map(|g| g.id).collect();
             for (index, entry) in saved.iter().enumerate() {
                 let id = self.allocate_tab_id();
-                tabs.push(Tab::restored(id, entry));
+                let mut tab = Tab::restored(id, entry);
+                if tab.group.is_some_and(|gid| !valid_groups.contains(&gid)) {
+                    tab.group = None;
+                }
+                tabs.push(tab);
                 if entry.active {
                     active = index;
                 }
@@ -701,7 +806,50 @@ impl Browser {
         if !tabs.is_empty() {
             self.tabs = tabs;
             self.active = active;
+            self.ensure_groups_contiguous();
+            self.prune_empty_groups();
         }
+    }
+
+    /// Peuple la fenêtre à partir d'un transfert d'onglets/groupes avant démarrage du moteur.
+    fn load_initial_transfer(&mut self, transfer: TabTransfer) {
+        if transfer.tabs.is_empty() {
+            return;
+        }
+        let mut group_ids = Vec::with_capacity(transfer.groups.len());
+        for g in transfer.groups {
+            let gid = self.allocate_group_id();
+            self.groups.push(groups::TabGroup {
+                id: gid,
+                title: g.title,
+                color: g.color,
+                collapsed: g.collapsed,
+            });
+            group_ids.push(gid);
+        }
+        let mut tabs = Vec::with_capacity(transfer.tabs.len());
+        for t in transfer.tabs {
+            let id = self.allocate_tab_id();
+            let mut tab = match InternalPage::from_url(&t.url) {
+                Some(page) => Tab::page(id, page),
+                None if t.url.is_empty() => Tab::page(id, InternalPage::NewTab),
+                None => {
+                    let mut web = Tab::web(id, t.url);
+                    web.title = t.title;
+                    web.zoom = t.zoom;
+                    web.keep_awake = t.keep_awake;
+                    web.muted = t.muted;
+                    web.favicon = t.favicon;
+                    web
+                },
+            };
+            tab.group = t.group_index.and_then(|i| group_ids.get(i).copied());
+            tabs.push(tab);
+        }
+        self.tabs = tabs;
+        self.active = transfer.active_index.min(self.tabs.len().saturating_sub(1));
+        self.ensure_groups_contiguous();
+        self.prune_empty_groups();
     }
 
     fn is_app(&self) -> bool {
@@ -742,7 +890,7 @@ impl Browser {
     /// Appelé quand l'utilisateur ferme la fenêtre. `false` : elle reste
     /// ouverte (masquée, en mode arrière-plan).
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.mode != Mode::Main {
+        if self.closing_for_merge || self.mode != Mode::Main {
             return true;
         }
         self.save_session(true);
@@ -1156,9 +1304,12 @@ impl Browser {
             // Pas encore d'endroit où l'afficher sans recouvrir la page.
             EngineMsg::StatusText { .. } => return,
             EngineMsg::TabOpened { id, opener, background } => {
-                let position = self.index_of(opener).map_or(self.tabs.len(), |index| index + 1);
+                let opener_index = self.index_of(opener);
+                let position = opener_index.map_or(self.tabs.len(), |index| index + 1);
                 let mut tab = Tab::web(id, String::new());
                 tab.in_engine = true;
+                // Un lien ouvert depuis un onglet groupé rejoint son groupe (comme Chrome).
+                tab.group = opener_index.and_then(|i| self.tabs[i].group);
                 self.tabs.insert(position, tab);
                 if position <= self.active {
                     self.active += 1;
@@ -1166,6 +1317,7 @@ impl Browser {
                 if background {
                     self.save_session(false);
                 } else {
+                    self.clear_tab_selection();
                     self.activate(position, window, cx);
                 }
             },
@@ -1325,7 +1477,7 @@ impl Browser {
     fn on_shortcut(&mut self, shortcut: Shortcut, window: &mut Window, cx: &mut Context<Self>) {
         match shortcut {
             Shortcut::NewTab => self.new_tab(window, cx),
-            Shortcut::CloseTab => self.close_tab(self.active, window, cx),
+            Shortcut::CloseTab => self.close_selected_or_active(window, cx),
             Shortcut::ReopenClosedTab => self.reopen_closed_tab(window, cx),
             Shortcut::NextTab => self.cycle_tab(true, window, cx),
             Shortcut::PreviousTab => self.cycle_tab(false, window, cx),
@@ -1530,12 +1682,14 @@ impl Browser {
     }
 
     fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_tab_selection();
         let id = self.allocate_tab_id();
         self.tabs.push(Tab::page(id, InternalPage::NewTab));
         self.activate(self.tabs.len() - 1, window, cx);
     }
 
     fn open_url_in_new_tab(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_tab_selection();
         let id = self.allocate_tab_id();
         self.tabs.push(Tab::web(id, url));
         self.activate(self.tabs.len() - 1, window, cx);
@@ -1548,10 +1702,94 @@ impl Browser {
         let at = (self.active + 1).min(self.tabs.len());
         let mut tab = Tab::web(id, url);
         tab.loading = false;
+        tab.group = self.tabs.get(self.active).and_then(|t| t.group);
         self.tabs.insert(at, tab);
         self.ensure_in_engine(at);
         cx.notify();
     }
+
+    // --- Sélection multiple d'onglets (Ctrl+clic / Maj+clic) -------------
+
+    pub(super) fn clear_tab_selection(&mut self) {
+        self.selected_tabs.clear();
+        self.selection_anchor = None;
+    }
+
+    /// Vrai si au moins 2 onglets sont sélectionnés et que `id` en fait partie.
+    pub(super) fn is_multi_selected(&self, id: TabId) -> bool {
+        self.selected_tabs.len() > 1 && self.selected_tabs.contains(&id)
+    }
+
+    /// Onglets concernés par une action (glisser, menu contextuel) sur `clicked` :
+    /// toute la sélection multiple si `clicked` en fait partie, sinon `[clicked]`.
+    pub(super) fn effective_selected_ids(&self, clicked: TabId) -> Vec<TabId> {
+        if self.selected_tabs.len() > 1 && self.selected_tabs.contains(&clicked) {
+            self.tabs.iter().filter(|t| self.selected_tabs.contains(&t.id)).map(|t| t.id).collect()
+        } else {
+            vec![clicked]
+        }
+    }
+
+    /// Clic gauche sur un onglet : simple (active), Ctrl+clic (ajoute/retire), Maj+clic (plage).
+    pub(super) fn on_tab_click(
+        &mut self,
+        id: TabId,
+        modifiers: gpui::Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ctrl = modifiers.control || modifiers.platform;
+        let shift = modifiers.shift;
+        if !ctrl && !shift {
+            self.clear_tab_selection();
+            self.activate_id(id, window, cx);
+            return;
+        }
+        let Some(target) = self.index_of(id) else { return };
+        if shift {
+            let anchor = self.selection_anchor.and_then(|a| self.index_of(a)).unwrap_or(self.active);
+            if !ctrl {
+                self.selected_tabs.clear();
+            }
+            let (lo, hi) = (anchor.min(target), anchor.max(target));
+            for i in lo..=hi {
+                if !self.is_tab_collapsed(i) {
+                    self.selected_tabs.insert(self.tabs[i].id);
+                }
+            }
+            if self.selected_tabs.len() <= 1 {
+                self.selected_tabs.clear();
+            }
+            self.selection_anchor = Some(self.tabs[anchor].id);
+            cx.notify();
+            return;
+        }
+        // Ctrl+clic seul : bascule l'onglet dans la sélection.
+        if self.selected_tabs.is_empty()
+            && let Some(active_tab) = self.tabs.get(self.active)
+        {
+            self.selected_tabs.insert(active_tab.id);
+        }
+        if self.selected_tabs.contains(&id) {
+            if self.selected_tabs.len() > 1 {
+                self.selected_tabs.remove(&id);
+                if self.tabs.get(self.active).is_some_and(|t| t.id == id)
+                    && let Some(next_idx) = self.tabs.iter().position(|t| self.selected_tabs.contains(&t.id))
+                {
+                    self.activate(next_idx, window, cx);
+                }
+                if self.selected_tabs.len() <= 1 {
+                    self.clear_tab_selection();
+                }
+            }
+        } else {
+            self.selected_tabs.insert(id);
+            self.selection_anchor = Some(id);
+        }
+        cx.notify();
+    }
+
+    // --- Réorganisation et glisser-déposer inter-fenêtres ----------------
 
     /// Déplace l'onglet `from` à la place `to` ; l'onglet affiché ne change pas.
     fn move_tab(&mut self, from: usize, to: usize, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1561,45 +1799,571 @@ impl Browser {
         let tab = self.tabs.remove(from);
         self.tabs.insert(to, tab);
         self.active = moved_index(self.active, from, to);
+        self.ensure_groups_contiguous();
         cx.notify();
     }
 
-    /// Onglet lâché dans la barre : il va à la place marquée par le trait d'insertion.
-    fn drop_tab(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
-        self.dragging_tab.set(None);
-        let Some(at) = self.tab_drop.take() else { return };
-        let Some(from) = self.index_of(id) else { return };
-        let to = if at > from { at - 1 } else { at };
-        self.move_tab(from, to.min(self.tabs.len().saturating_sub(1)), window, cx);
-        cx.notify();
+    /// Onglet(s) ou groupe lâché(s) dans la barre locale.
+    pub(super) fn drop_payload(&mut self, payload: DragPayload, cx: &mut Context<Self>) {
+        *self.dragging_payload.borrow_mut() = None;
+        self.clear_external_drag_hovers(cx);
+        let Some(drop) = self.tab_drop.take() else { return };
+        match payload {
+            DragPayload::Tabs(ids) => match drop {
+                TabDrop::IntoGroup(gid) => self.add_tabs_to_group(ids, gid, cx),
+                TabDrop::At(at) => self.move_tabs_to(ids, at, cx),
+            },
+            DragPayload::Group(gid) => {
+                let at = match drop {
+                    TabDrop::At(at) => at,
+                    TabDrop::IntoGroup(other) => {
+                        if other == gid {
+                            return;
+                        }
+                        self.group_range(other).map_or(self.tabs.len(), |(_, last)| last + 1)
+                    },
+                };
+                self.move_group_to(gid, at, cx);
+            },
+        }
     }
 
-    /// Détache un onglet dans une nouvelle fenêtre du navigateur (glisser-déposer
-    /// hors de la barre d'onglets ou menu d'onglet).
-    fn detach_tab(&mut self, id: TabId, origin_px: Option<(i32, i32)>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_app() || self.tabs.len() <= 1 {
+    /// Déplace un ensemble d'onglets à l'indice `at` (0..=tabs.len()), en mettant à jour
+    /// leur appartenance à un groupe si l'insertion tombe à l'intérieur ou hors d'un groupe.
+    fn move_tabs_to(&mut self, ids: Vec<TabId>, at: usize, cx: &mut Context<Self>) {
+        let id_set: HashSet<TabId> = ids.into_iter().collect();
+        if id_set.is_empty() {
             return;
         }
-        let Some(index) = self.index_of(id) else { return };
-        let target_url = match &self.tabs[index].content {
-            TabContent::Web => self.tabs[index].url.clone(),
-            TabContent::Page(page) => page.url().to_owned(),
-        };
-        let urls = if target_url.is_empty() { Vec::new() } else { vec![target_url] };
-        let scale = window.scale_factor();
-        self.close_tab(index, window, cx);
-        if self.is_private() {
-            crate::open_private_window(urls, cx);
+        let active_id = self.tabs.get(self.active).map(|t| t.id);
+        let before_count = self
+            .tabs
+            .iter()
+            .take(at.min(self.tabs.len()))
+            .filter(|t| id_set.contains(&t.id))
+            .count();
+        let mut extracted = Vec::new();
+        let mut remaining = Vec::new();
+        for tab in self.tabs.drain(..) {
+            if id_set.contains(&tab.id) {
+                extracted.push(tab);
+            } else {
+                remaining.push(tab);
+            }
+        }
+        if extracted.is_empty() {
+            self.tabs = remaining;
+            return;
+        }
+        let insert_at = at.saturating_sub(before_count).min(remaining.len());
+        // Si on dépose entre deux onglets d'un même groupe, les onglets rejoignent ce groupe ;
+        // sinon, s'ils ne formaient pas un groupe complet déplacé ensemble, ils sortent de leur ancien groupe.
+        let surrounding_group = if insert_at > 0 && insert_at < remaining.len() {
+            let left = remaining[insert_at - 1].group;
+            let right = remaining[insert_at].group;
+            if left.is_some() && left == right { left } else { None }
         } else {
-            crate::open_detached_window(urls, origin_px, scale, cx);
+            None
+        };
+        for tab in &mut extracted {
+            if let Some(gid) = surrounding_group {
+                tab.group = Some(gid);
+            } else if let Some(old_gid) = tab.group {
+                // Garde le groupe si on reste immédiatement collé à un autre membre de ce groupe.
+                let touches_old = (insert_at > 0 && remaining[insert_at - 1].group == Some(old_gid))
+                    || (insert_at < remaining.len() && remaining[insert_at].group == Some(old_gid));
+                if !touches_old {
+                    tab.group = None;
+                }
+            }
+        }
+        remaining.splice(insert_at..insert_at, extracted);
+        self.tabs = remaining;
+        if let Some(aid) = active_id
+            && let Some(idx) = self.index_of(aid)
+        {
+            self.active = idx;
+        }
+        self.ensure_groups_contiguous();
+        self.prune_empty_groups();
+        self.save_session(true);
+        cx.notify();
+    }
+
+    /// Déplace un groupe entier (et tous ses onglets) à l'indice `at`, sans couper un autre groupe.
+    fn move_group_to(&mut self, gid: groups::GroupId, at: usize, cx: &mut Context<Self>) {
+        let active_id = self.tabs.get(self.active).map(|t| t.id);
+        let before_count = self
+            .tabs
+            .iter()
+            .take(at.min(self.tabs.len()))
+            .filter(|t| t.group == Some(gid))
+            .count();
+        let mut extracted = Vec::new();
+        let mut remaining = Vec::new();
+        for tab in self.tabs.drain(..) {
+            if tab.group == Some(gid) {
+                extracted.push(tab);
+            } else {
+                remaining.push(tab);
+            }
+        }
+        if extracted.is_empty() {
+            self.tabs = remaining;
+            return;
+        }
+        let mut insert_at = at.saturating_sub(before_count).min(remaining.len());
+        // Ne jamais scinder un autre groupe en deux : on se place après lui.
+        if insert_at > 0
+            && insert_at < remaining.len()
+            && let Some(split_gid) = remaining[insert_at - 1].group
+            && remaining[insert_at].group == Some(split_gid)
+        {
+            while insert_at < remaining.len() && remaining[insert_at].group == Some(split_gid) {
+                insert_at += 1;
+            }
+        }
+        remaining.splice(insert_at..insert_at, extracted);
+        self.tabs = remaining;
+        if let Some(aid) = active_id
+            && let Some(idx) = self.index_of(aid)
+        {
+            self.active = idx;
+        }
+        self.save_session(true);
+        cx.notify();
+    }
+
+    /// Indique si cette fenêtre peut recevoir des onglets déplacés depuis une fenêtre `private`.
+    pub(super) fn can_accept_tabs_from(&self, private: bool) -> bool {
+        !self.is_app() && !matches!(self.mode, Mode::Viewer { .. }) && self.is_private() == private
+    }
+
+    /// Calcule la position de dépôt (`TabDrop`) correspondant à un point local client (pixels physiques).
+    pub(super) fn compute_external_drop(&self, client_px: (i32, i32), scale: f32) -> TabDrop {
+        let scale = scale.max(0.5);
+        let pos = gpui::point(gpui::px(client_px.0 as f32 / scale), gpui::px(client_px.1 as f32 / scale));
+        let vertical = self.settings().tab_layout == crate::settings::TabLayout::Vertical;
+        let slots = self.tab_slot_bounds.borrow();
+        // Si le curseur survole directement une pastille de groupe ou un onglet, on vise cet endroit exact.
+        for slot in slots.iter() {
+            if slot.bounds.contains(&pos) {
+                if let Some(gid) = slot.group_header {
+                    return TabDrop::IntoGroup(gid);
+                }
+                let center = slot.bounds.center();
+                let after = if vertical { pos.y > center.y } else { pos.x > center.x };
+                return TabDrop::At(if after { slot.index + 1 } else { slot.index });
+            }
+        }
+        // Sur la bande d'onglets (entre deux onglets ou après le dernier), on trouve l'onglet le plus proche.
+        let in_strip = if vertical { f32::from(pos.x) <= 260. } else { f32::from(pos.y) <= 56. };
+        if in_strip && !slots.is_empty() {
+            for slot in slots.iter() {
+                let center = slot.bounds.center();
+                if (!vertical && pos.x < center.x) || (vertical && pos.y < center.y) {
+                    return TabDrop::At(slot.index);
+                }
+            }
+        }
+        TabDrop::At(self.tabs.len())
+    }
+
+    /// Met à jour l'indicateur visuel de dépôt sur une autre fenêtre TitanFox survolée pendant le glisser.
+    pub(super) fn update_external_drag_hover(&mut self, cx: &mut Context<Self>) {
+        if self.is_app() || matches!(self.mode, Mode::Viewer { .. }) {
+            return;
+        }
+        let cursor = platform::cursor_position();
+        let private = self.is_private();
+        let my_hwnd = self.window_id;
+        let others: Vec<(isize, gpui::WindowHandle<Browser>)> = cx
+            .windows()
+            .into_iter()
+            .filter_map(|w| w.downcast::<Browser>())
+            .filter_map(|w| {
+                let (hwnd, ok) = w.read(cx).ok().map(|b| (b.window_id, b.can_accept_tabs_from(private)))?;
+                let hwnd = hwnd?;
+                (ok && Some(hwnd) != my_hwnd).then_some((hwnd, w))
+            })
+            .collect();
+        let candidate_hwnds: Vec<isize> = others.iter().map(|(h, _)| *h).collect();
+        let hovered = cursor.and_then(|pt| platform::find_window_at(pt, &candidate_hwnds, my_hwnd));
+
+        for (hwnd, handle) in others {
+            let wanted = hovered.filter(|(hit, _)| *hit == hwnd).map(|(_, local_px)| local_px);
+            let _ = handle.update(cx, |target, win, cx| {
+                let drop = wanted.map(|px_pt| target.compute_external_drop(px_pt, win.scale_factor()));
+                if target.external_tab_drop != drop {
+                    target.external_tab_drop = drop;
+                    cx.notify();
+                }
+            });
+        }
+    }
+
+    /// Efface tout indicateur de dépôt externe sur les autres fenêtres.
+    pub(super) fn clear_external_drag_hovers(&self, cx: &mut Context<Self>) {
+        let my_hwnd = self.window_id;
+        for w in cx.windows().into_iter().filter_map(|w| w.downcast::<Browser>()) {
+            if w.read(cx).ok().and_then(|b| b.window_id) == my_hwnd {
+                continue;
+            }
+            let _ = w.update(cx, |target, _, cx| {
+                if target.external_tab_drop.take().is_some() {
+                    cx.notify();
+                }
+            });
+        }
+    }
+
+    /// Reçoit un lot d'onglets (et groupes) déplacés depuis une autre fenêtre.
+    pub(super) fn accept_transfer(
+        &mut self,
+        transfer: TabTransfer,
+        drop: Option<TabDrop>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if transfer.tabs.is_empty() {
+            return;
+        }
+        self.external_tab_drop = None;
+        let mut group_ids = Vec::with_capacity(transfer.groups.len());
+        for g in transfer.groups {
+            let gid = self.allocate_group_id();
+            self.groups.push(groups::TabGroup {
+                id: gid,
+                title: g.title,
+                color: g.color,
+                collapsed: g.collapsed,
+            });
+            group_ids.push(gid);
+        }
+
+        let (mut insert_at, forced_group) = match drop {
+            Some(TabDrop::IntoGroup(gid)) if self.group(gid).is_some() => {
+                if let Some(g) = self.group_mut(gid) {
+                    g.collapsed = false;
+                }
+                let at = self.group_range(gid).map_or(self.tabs.len(), |(_, last)| last + 1);
+                (at, Some(gid))
+            },
+            Some(TabDrop::At(at)) => {
+                let at = at.min(self.tabs.len());
+                if at > 0 && at < self.tabs.len() {
+                    let left = self.tabs[at - 1].group;
+                    let right = self.tabs[at].group;
+                    if let Some(split_gid) = left
+                        && right == Some(split_gid)
+                    {
+                        if group_ids.is_empty() {
+                            (at, Some(split_gid))
+                        } else {
+                            // On transfère déjà un groupe : ne pas couper le groupe existant.
+                            let end = self.group_range(split_gid).map_or(at, |(_, last)| last + 1);
+                            (end, None)
+                        }
+                    } else {
+                        (at, None)
+                    }
+                } else {
+                    (at, None)
+                }
+            },
+            _ => (self.tabs.len(), None),
+        };
+        insert_at = insert_at.min(self.tabs.len());
+
+        let mut incoming = Vec::with_capacity(transfer.tabs.len());
+        for t in transfer.tabs {
+            let id = self.allocate_tab_id();
+            let mut tab = match InternalPage::from_url(&t.url) {
+                Some(page) => Tab::page(id, page),
+                None if t.url.is_empty() => Tab::page(id, InternalPage::NewTab),
+                None => {
+                    let mut web = Tab::web(id, t.url);
+                    web.title = t.title;
+                    web.zoom = t.zoom;
+                    web.keep_awake = t.keep_awake;
+                    web.muted = t.muted;
+                    web.favicon = t.favicon;
+                    web
+                },
+            };
+            tab.group = t.group_index.and_then(|i| group_ids.get(i).copied()).or(forced_group);
+            incoming.push(tab);
+        }
+
+        let incoming_len = incoming.len();
+        self.tabs.splice(insert_at..insert_at, incoming);
+        if insert_at <= self.active {
+            self.active += incoming_len;
+        }
+        let target_active = (insert_at + transfer.active_index).min(self.tabs.len().saturating_sub(1));
+        for i in insert_at..insert_at + incoming_len {
+            if i != target_active {
+                self.ensure_in_engine(i);
+            }
+        }
+        self.ensure_groups_contiguous();
+        self.clear_tab_selection();
+        self.activate(target_active, window, cx);
+        self.save_session(true);
+        window.activate_window();
+        if let Some(id) = self.window_id {
+            platform::focus_window(id);
+        }
+    }
+
+    /// Promeut une fenêtre secondaire en fenêtre principale quand l'ancienne principale
+    /// se ferme après transfert de son dernier onglet.
+    pub(super) fn promote_to_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode == Mode::Window {
+            self.mode = Mode::Main;
+            if self.mcp_task.is_none() {
+                self.start_mcp(window, cx);
+            }
+            self.save_session(true);
+        }
+    }
+
+    /// Termine un glisser-déposer lâché hors de la barre locale : fusion dans une autre
+    /// fenêtre TitanFox si survolée, sinon détachement dans une nouvelle fenêtre.
+    pub(super) fn finish_external_drag(
+        &mut self,
+        payload: DragPayload,
+        cursor: Option<(i32, i32)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_external_drag_hovers(cx);
+        if self.is_app() || matches!(self.mode, Mode::Viewer { .. }) {
+            return;
+        }
+        let indices: Vec<usize> = match &payload {
+            DragPayload::Tabs(ids) => {
+                let set: HashSet<TabId> = ids.iter().copied().collect();
+                self.tabs.iter().enumerate().filter_map(|(i, t)| set.contains(&t.id).then_some(i)).collect()
+            },
+            DragPayload::Group(gid) => {
+                self.tabs.iter().enumerate().filter_map(|(i, t)| (t.group == Some(*gid)).then_some(i)).collect()
+            },
+        };
+        if indices.is_empty() {
+            return;
+        }
+
+        // 1. Vérifie si le curseur est au-dessus d'une autre fenêtre TitanFox compatible.
+        let private = self.is_private();
+        let my_hwnd = self.window_id;
+        let others: Vec<(isize, gpui::WindowHandle<Browser>)> = cx
+            .windows()
+            .into_iter()
+            .filter_map(|w| w.downcast::<Browser>())
+            .filter_map(|w| {
+                let (hwnd, ok) = w.read(cx).ok().map(|b| (b.window_id, b.can_accept_tabs_from(private)))?;
+                let hwnd = hwnd?;
+                (ok && Some(hwnd) != my_hwnd).then_some((hwnd, w))
+            })
+            .collect();
+        let candidate_hwnds: Vec<isize> = others.iter().map(|(h, _)| *h).collect();
+        if let Some((hit_hwnd, local_px)) = cursor.and_then(|pt| platform::find_window_at(pt, &candidate_hwnds, my_hwnd))
+            && let Some((_, target_handle)) = others.into_iter().find(|(h, _)| *h == hit_hwnd)
+        {
+            let transfer = self.build_transfer(&indices);
+            let moved_ids: Vec<TabId> = indices.iter().map(|&i| self.tabs[i].id).collect();
+            let emptying = indices.len() == self.tabs.len();
+            let was_main = self.mode == Mode::Main;
+            let _ = target_handle.update(cx, |target, target_window, cx| {
+                let drop = Some(target.compute_external_drop(local_px, target_window.scale_factor()));
+                target.accept_transfer(transfer, drop, target_window, cx);
+                if emptying && was_main {
+                    target.promote_to_main(target_window, cx);
+                }
+            });
+            if emptying {
+                self.closing_for_merge = true;
+                for tab in &self.tabs {
+                    if tab.in_engine {
+                        self.send(ShellMsg::CloseTab { id: tab.id });
+                    }
+                }
+                window.remove_window();
+            } else {
+                self.remove_tabs_for_transfer(&moved_ids, window, cx);
+            }
+            return;
+        }
+
+        // 2. Sinon (lâché sur le bureau ou une autre application) : détachement dans une nouvelle fenêtre,
+        // seulement s'il reste au moins un onglet dans la fenêtre d'origine.
+        if indices.len() >= self.tabs.len() {
+            return;
+        }
+        let transfer = self.build_transfer(&indices);
+        let moved_ids: Vec<TabId> = indices.iter().map(|&i| self.tabs[i].id).collect();
+        let scale = window.scale_factor();
+        let is_private = self.is_private();
+        self.remove_tabs_for_transfer(&moved_ids, window, cx);
+        crate::open_detached_transfer(transfer, cursor, scale, is_private, cx);
+    }
+
+    /// Retire des onglets qui viennent d'être transférés vers une autre fenêtre (sans les mettre
+    /// dans l'historique des onglets fermés `Ctrl+Maj+T`).
+    fn remove_tabs_for_transfer(&mut self, ids: &[TabId], window: &mut Window, cx: &mut Context<Self>) {
+        let id_set: HashSet<TabId> = ids.iter().copied().collect();
+        let active_id = self.tabs.get(self.active).map(|t| t.id);
+        let old_active = self.active;
+        let mut remaining = Vec::with_capacity(self.tabs.len());
+        for tab in std::mem::take(&mut self.tabs) {
+            if id_set.contains(&tab.id) {
+                self.drop_permission_prompts(tab.id);
+                self.selected_tabs.remove(&tab.id);
+                if tab.in_engine {
+                    self.send(ShellMsg::CloseTab { id: tab.id });
+                }
+            } else {
+                remaining.push(tab);
+            }
+        }
+        self.tabs = remaining;
+        self.prune_empty_groups();
+        self.clear_tab_selection();
+        if self.tabs.is_empty() {
+            if matches!(self.mode, Mode::App(_) | Mode::Window | Mode::Private) {
+                self.closing_for_merge = true;
+                window.remove_window();
+                return;
+            }
+            let id = self.allocate_tab_id();
+            self.tabs.push(Tab::page(id, InternalPage::NewTab));
+            self.active = 0;
+            self.activate(0, window, cx);
+        } else if let Some(new_active) = active_id.and_then(|aid| self.index_of(aid)) {
+            self.active = new_active;
+            self.save_session(true);
+            cx.notify();
+        } else {
+            self.active = old_active.min(self.tabs.len() - 1);
+            self.activate(self.active, window, cx);
+            self.save_session(true);
+        }
+    }
+
+    /// Détache un ou plusieurs onglets dans une nouvelle fenêtre (menu contextuel).
+    pub(super) fn detach_tabs(
+        &mut self,
+        ids: Vec<TabId>,
+        origin_px: Option<(i32, i32)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_app() {
+            return;
+        }
+        let id_set: HashSet<TabId> = ids.into_iter().collect();
+        let indices: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| id_set.contains(&t.id).then_some(i))
+            .collect();
+        if indices.is_empty() || indices.len() >= self.tabs.len() {
+            return;
+        }
+        let transfer = self.build_transfer(&indices);
+        let moved_ids: Vec<TabId> = indices.iter().map(|&i| self.tabs[i].id).collect();
+        let scale = window.scale_factor();
+        let is_private = self.is_private();
+        self.remove_tabs_for_transfer(&moved_ids, window, cx);
+        crate::open_detached_transfer(transfer, origin_px, scale, is_private, cx);
+    }
+
+    /// Détache un groupe entier dans une nouvelle fenêtre.
+    pub(super) fn detach_group(
+        &mut self,
+        gid: groups::GroupId,
+        origin_px: Option<(i32, i32)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ids: Vec<TabId> = self.tabs.iter().filter(|t| t.group == Some(gid)).map(|t| t.id).collect();
+        self.detach_tabs(ids, origin_px, window, cx);
+    }
+
+    /// Ferme tous les onglets sélectionnés (ou l'onglet actif s'il n'y a pas de sélection multiple).
+    fn close_selected_or_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_tabs.len() > 1 {
+            let ids: Vec<TabId> = self
+                .tabs
+                .iter()
+                .filter(|t| self.selected_tabs.contains(&t.id))
+                .map(|t| t.id)
+                .collect();
+            self.close_tabs_by_ids(&ids, window, cx);
+        } else {
+            self.close_tab(self.active, window, cx);
+        }
+    }
+
+    /// Ferme un ensemble d'onglets par identifiant.
+    pub(super) fn close_tabs_by_ids(&mut self, ids: &[TabId], window: &mut Window, cx: &mut Context<Self>) {
+        let id_set: HashSet<TabId> = ids.iter().copied().collect();
+        if id_set.is_empty() {
+            return;
+        }
+        let count_to_close = self.tabs.iter().filter(|t| id_set.contains(&t.id)).count();
+        if matches!(self.mode, Mode::App(_) | Mode::Window) && count_to_close >= self.tabs.len() {
+            window.remove_window();
+            return;
+        }
+        let active_id = self.tabs.get(self.active).map(|t| t.id);
+        let old_active = self.active;
+        let mut remaining = Vec::with_capacity(self.tabs.len());
+        for tab in std::mem::take(&mut self.tabs) {
+            if id_set.contains(&tab.id) {
+                self.drop_permission_prompts(tab.id);
+                self.selected_tabs.remove(&tab.id);
+                if tab.in_engine {
+                    self.send(ShellMsg::CloseTab { id: tab.id });
+                }
+                if tab.is_web() && !tab.url.is_empty() {
+                    self.closed_tabs.push(tab.url);
+                    if self.closed_tabs.len() > MAX_CLOSED_TABS {
+                        self.closed_tabs.remove(0);
+                    }
+                }
+            } else {
+                remaining.push(tab);
+            }
+        }
+        self.tabs = remaining;
+        self.prune_empty_groups();
+        if self.selected_tabs.len() <= 1 {
+            self.clear_tab_selection();
+        }
+        if self.tabs.is_empty() {
+            let id = self.allocate_tab_id();
+            self.tabs.push(Tab::page(id, InternalPage::NewTab));
+            self.active = 0;
+            self.activate(0, window, cx);
+        } else if let Some(new_active) = active_id.and_then(|aid| self.index_of(aid)) {
+            self.active = new_active;
+            self.save_session(true);
+            cx.notify();
+        } else {
+            self.active = old_active.min(self.tabs.len() - 1);
+            self.activate(self.active, window, cx);
+            self.save_session(true);
         }
     }
 
     fn duplicate_tab(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.index_of(id) else { return };
-        let (content, url, zoom) = {
+        let (content, url, zoom, group) = {
             let source = &self.tabs[index];
-            (source.content.clone(), source.url.clone(), source.zoom)
+            (source.content.clone(), source.url.clone(), source.zoom, source.group)
         };
         let new_id = self.allocate_tab_id();
         let mut copy = match content {
@@ -1607,10 +2371,12 @@ impl Browser {
             TabContent::Page(page) => Tab::page(new_id, page),
         };
         copy.zoom = zoom;
+        copy.group = group;
         self.tabs.insert(index + 1, copy);
         if index < self.active {
             self.active += 1;
         }
+        self.clear_tab_selection();
         self.activate(index + 1, window, cx);
     }
 
@@ -1729,6 +2495,11 @@ impl Browser {
         }
         let tab = self.tabs.remove(index);
         self.drop_permission_prompts(tab.id);
+        self.selected_tabs.remove(&tab.id);
+        if self.selected_tabs.len() <= 1 {
+            self.clear_tab_selection();
+        }
+        self.prune_empty_groups();
         if tab.in_engine {
             self.send(ShellMsg::CloseTab { id: tab.id });
         }
@@ -1768,6 +2539,7 @@ impl Browser {
     }
 
     fn cycle_tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_tab_selection();
         let count = self.tabs.len();
         let next = if forward { (self.active + 1) % count } else { (self.active + count - 1) % count };
         self.activate(next, window, cx);
@@ -1775,6 +2547,7 @@ impl Browser {
 
     /// `index` à partir de 0 ; au-delà du nombre d'onglets : le dernier.
     fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_tab_selection();
         self.activate(index.min(self.tabs.len() - 1), window, cx);
     }
 
@@ -2027,7 +2800,7 @@ impl Render for Browser {
                 }
             }))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
-                this.close_tab(this.active, window, cx)
+                this.close_selected_or_active(window, cx)
             }))
             .on_action(cx.listener(|this, _: &ReopenClosedTab, window, cx| {
                 this.reopen_closed_tab(window, cx)
@@ -2083,7 +2856,12 @@ impl Render for Browser {
                 this.on_shortcut(Shortcut::ShowDownloads, window, cx)
             }))
             .on_action(cx.listener(|this, _: &DismissOverlay, _, cx| {
-                this.close_overlay(cx);
+                if this.overlay.is_some() {
+                    this.close_overlay(cx);
+                } else if !this.selected_tabs.is_empty() {
+                    this.clear_tab_selection();
+                    cx.notify();
+                }
                 if let Some(inspector) = this.inspector.as_mut() {
                     inspector.picking = false;
                 }
@@ -2136,10 +2914,11 @@ mod tests {
             hibernated: false,
             zoom: 1.5,
             keep_awake: false,
+            group_id: Some(3),
         };
         let tab = Tab::restored(7, &saved);
         assert!(tab.is_web() && tab.hibernated && !tab.loading);
-        assert_eq!((tab.title.as_str(), tab.zoom), ("A", 1.5));
+        assert_eq!((tab.title.as_str(), tab.zoom, tab.group), ("A", 1.5, Some(3)));
         // Un onglet à garder éveillé se recharge dès le démarrage.
         let awake = Tab::restored(9, &SessionTab { keep_awake: true, ..saved.clone() });
         assert!(awake.keep_awake && !awake.hibernated);

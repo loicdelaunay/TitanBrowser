@@ -139,6 +139,8 @@ pub(super) enum OverlayKind {
     Extensions,
     /// Menu contextuel d'une extension épinglée dans la barre d'outils.
     ExtensionItem(String),
+    /// Éditeur flottant d'un groupe d'onglets (nom, couleur, actions).
+    GroupEditor(super::groups::GroupId),
 }
 
 /// Famille de panneau : un second clic sur le bouton qui l'a ouvert le ferme.
@@ -223,6 +225,11 @@ impl Browser {
                 let selected = select.multiple.then_some(select.selected);
                 self.send(ShellMsg::SelectResult { selected });
             },
+            OverlayKind::GroupEditor(_) => {
+                self.group_editor_input = None;
+                self.group_editor_sub = None;
+                self.save_session(false);
+            },
             _ => {},
         }
         self.overlay_rect.set(None);
@@ -290,6 +297,7 @@ impl Browser {
             OverlayKind::Adblock => self.render_adblock_panel(window, cx),
             OverlayKind::Downloads => self.render_downloads_panel(cx),
             OverlayKind::Extensions => self.render_extensions_panel(cx),
+            OverlayKind::GroupEditor(gid) => self.render_group_editor(*gid, cx),
             OverlayKind::Select(_) => self.render_select_popup(window, cx),
             _ => {
                 let entries = self.menu_entries(window, cx);
@@ -311,7 +319,7 @@ impl Browser {
         let Some(overlay) = self.overlay.as_ref() else { return Vec::new() };
         match &overlay.kind {
             OverlayKind::AppMenu => self.app_menu(window, cx),
-            OverlayKind::Tab(id) => self.tab_menu(*id),
+            OverlayKind::Tab(id) => self.tab_menu(*id, cx),
             OverlayKind::Bookmark(id) => self.bookmark_menu(*id),
             OverlayKind::BarBackground => self.bar_menu(),
             OverlayKind::Folder { path, root } => self.folder_menu(&path.clone(), &root.clone()),
@@ -323,7 +331,11 @@ impl Browser {
             },
             OverlayKind::Site => self.site_menu(),
             OverlayKind::ExtensionItem(id) => self.extension_item_menu(id.clone()),
-            OverlayKind::Adblock | OverlayKind::Select(_) | OverlayKind::Downloads | OverlayKind::Extensions => Vec::new(),
+            OverlayKind::Adblock
+            | OverlayKind::Select(_)
+            | OverlayKind::Downloads
+            | OverlayKind::Extensions
+            | OverlayKind::GroupEditor(_) => Vec::new(),
         }
     }
 

@@ -34,7 +34,7 @@ use gpui::{
 };
 use gpui_platform::application;
 
-use crate::browser::{Browser, Mode};
+use crate::browser::{Browser, Mode, TabTransfer};
 use crate::instance::Request;
 use crate::profile::Profile;
 use crate::store::Store;
@@ -157,6 +157,33 @@ pub fn open_detached_window(urls: Vec<String>, origin_px: Option<(i32, i32)>, sc
         let options = window_options("TitanFox", true, origin, cx);
         cx.open_window(options, move |window, cx| {
             cx.new(|cx| Browser::new(Mode::Window, urls, true, profile, window, cx))
+        })
+        .detach_and_log_err(cx);
+    });
+}
+
+/// Ouvre une nouvelle fenêtre du navigateur avec un lot d'onglets/groupes transférés.
+pub fn open_detached_transfer(
+    transfer: TabTransfer,
+    origin_px: Option<(i32, i32)>,
+    scale: f32,
+    private: bool,
+    cx: &mut gpui::App,
+) {
+    cx.defer(move |cx| {
+        let profile = cx.global::<AppProfile>().0.clone();
+        let origin = origin_px.map(|(x, y)| {
+            let scale = scale.max(0.5);
+            gpui::point(px((x as f32 / scale - 240.).max(0.)), px((y as f32 / scale - 20.).max(0.)))
+        });
+        let (title, mode) = if private {
+            ("Navigation privée — TitanFox", Mode::Private)
+        } else {
+            ("TitanFox", Mode::Window)
+        };
+        let options = window_options(title, true, origin, cx);
+        cx.open_window(options, move |window, cx| {
+            cx.new(|cx| Browser::new_with_transfer(mode, transfer, true, profile, window, cx))
         })
         .detach_and_log_err(cx);
     });

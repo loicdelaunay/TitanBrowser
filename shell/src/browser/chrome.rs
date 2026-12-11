@@ -12,8 +12,12 @@ use gpui::{
 };
 use titanfox_ipc::Rect;
 
+use super::groups::{GroupColor, GroupId};
 use super::overlay::OverlayKind;
-use super::{Browser, EngineState, Fullscreen, Mode, Tab, TabContent, UpdateStatus, is_web_url};
+use super::{
+    Browser, DragPayload, EngineState, Fullscreen, Mode, Tab, TabContent, TabDrop, TabSlotRect,
+    UpdateStatus, is_web_url,
+};
 
 /// Où un onglet est dessiné.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -26,39 +30,61 @@ enum TabPlace {
     RailCompact,
 }
 
-/// Onglet en cours de glisser-déposer.
+/// Onglet(s) ou groupe en cours de glisser-déposer.
 #[derive(Clone)]
 pub(super) struct DraggedTab {
-    id: titanfox_ipc::TabId,
+    payload: DragPayload,
     title: SharedString,
+    count: usize,
+    group_color: Option<GroupColor>,
     favicon: Option<Arc<Image>>,
     vertical: bool,
 }
 
-/// Image de l'onglet qui suit la souris.
+/// Image de l'onglet (ou du lot/groupe) qui suit la souris.
 struct TabDragPreview(DraggedTab);
 
 impl Render for TabDragPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx);
         let tab = &self.0;
+        let (bg, fg) = match tab.group_color {
+            Some(color) => (color.swatch(theme.dark), color.on_swatch(theme.dark)),
+            None => (theme.secondary_container, theme.on_secondary_container),
+        };
+        let badge = (tab.count > 1).then(|| {
+            div()
+                .h(sp(20.))
+                .min_w(sp(20.))
+                .px(sp(6.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(if tab.group_color.is_some() { fg.opacity(0.2) } else { theme.primary })
+                .text_color(if tab.group_color.is_some() { fg } else { theme.on_primary })
+                .label_small()
+                .child(tab.count.to_string())
+        });
         div()
-            .w(if tab.vertical { sp(220.) } else { sp(200.) })
+            .w(if tab.vertical { sp(220.) } else { sp(210.) })
             .h(sp(32.))
             .px(sp(10.))
             .flex()
             .items_center()
             .gap(sp(8.))
             .rounded(shape::MEDIUM)
-            .bg(theme.secondary_container)
-            .text_color(theme.on_secondary_container)
+            .bg(bg)
+            .text_color(fg)
             .shadow_lg()
-            .opacity(0.92)
-            .child(match &tab.favicon {
+            .opacity(0.94)
+            .children((tab.group_color.is_none()).then(|| match &tab.favicon {
                 Some(image) => img(image.clone()).size(ic(16.)).flex_none().into_any_element(),
-                None => icon(Icon::Public, ic(16.), theme.on_secondary_container).into_any_element(),
-            })
+                None => icon(Icon::Public, ic(16.), fg).into_any_element(),
+            }))
             .child(div().flex_1().min_w_0().truncate().label_large().child(tab.title.clone()))
+            .children(badge)
     }
 }
 use crate::assets::Icon;
@@ -84,15 +110,18 @@ pub(super) fn to_physical(bounds: Bounds<Pixels>, scale: f32) -> Rect {
 
 impl Browser {
     pub(super) fn render_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        // Fin d'un glisser-déposer d'onglet hors de la barre : on le détache
+        // Fin d'un glisser-déposer d'onglet(s)/groupe hors de la barre locale :
+        // on le dépose dans une autre fenêtre TitanFox survolée ou on le détache
         // dans une nouvelle fenêtre à l'endroit où l'utilisateur l'a lâché.
         if !cx.has_active_drag()
-            && let Some(id) = self.dragging_tab.take()
+            && let Some(payload) = self.dragging_payload.borrow_mut().take()
         {
-            let detached = self.tab_drop.take().is_none() && self.tabs.len() > 1 && !self.is_app();
-            if detached {
+            let dropped_outside = self.tab_drop.take().is_none() && !self.is_app();
+            if dropped_outside {
                 let cursor = crate::platform::cursor_position();
-                cx.defer_in(window, move |this, window, cx| this.detach_tab(id, cursor, window, cx));
+                cx.defer_in(window, move |this, window, cx| {
+                    this.finish_external_drag(payload, cursor, window, cx);
+                });
             }
         }
         let theme = Theme::get(cx);
@@ -115,7 +144,13 @@ impl Browser {
         layers.extend(self.render_rename_bookmark_dialog(cx).map(IntoElement::into_any_element));
         layers.extend(self.render_install_dialog(window, cx).map(IntoElement::into_any_element));
 
-        let mut root = root.id("window-root");
+        let mut root = root.id("window-root").on_drag_move::<DraggedTab>(cx.listener(|this, _, _, cx| {
+            if this.tab_drop.is_none() {
+                this.update_external_drag_hover(cx);
+            } else {
+                this.clear_external_drag_hovers(cx);
+            }
+        }));
         // Plein écran : la page seule ; avec F11, une fine bande en haut
         // révèle les barres quand la souris l'atteint.
         match self.fullscreen {
@@ -204,24 +239,212 @@ impl Browser {
         icon(glyph, size, color).into_any_element()
     }
 
+    /// Trait d'insertion bleu (pour un glisser-déposer local ou venant d'une autre fenêtre).
+    fn drop_line(theme: &Theme, vertical: bool, after: bool) -> Div {
+        let line = div().absolute().rounded_full().bg(theme.primary);
+        if vertical {
+            let line = line.left(sp(4.)).right(sp(4.)).h(px(3.));
+            if after { line.bottom(px(-2.)) } else { line.top(px(-2.)) }
+        } else {
+            let line = line.top(sp(6.)).bottom(sp(6.)).w(px(3.));
+            if after { line.right(px(-3.)) } else { line.left(px(-3.)) }
+        }
+    }
+
+    /// Pastille d'en-tête d'un groupe d'onglets (clic gauche = replier/déplier,
+    /// clic droit = éditeur nom/couleur/actions, glisser = déplacer le groupe entier).
+    fn render_group_header(
+        &self,
+        gid: GroupId,
+        first_index: usize,
+        place: TabPlace,
+        is_last_visible: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = Theme::get(cx);
+        let Some(group) = self.group(gid) else {
+            return div().id(("group-missing", gid));
+        };
+        let swatch = group.color.swatch(theme.dark);
+        let on_swatch = group.color.on_swatch(theme.dark);
+        let title = group.title.trim().to_owned();
+        let tab_count = self.group_tab_count(gid);
+        let collapsed = group.collapsed;
+        let vertical = matches!(place, TabPlace::Rail | TabPlace::RailCompact);
+        let compact = place == TabPlace::RailCompact;
+
+        let active_drop = self.tab_drop.filter(|_| cx.has_active_drag()).or(self.external_tab_drop);
+        let drop_into = active_drop == Some(TabDrop::IntoGroup(gid));
+        let marker = match active_drop {
+            Some(TabDrop::At(at)) if at == first_index => Some(false),
+            Some(TabDrop::At(at)) if is_last_visible && at == self.tabs.len() => Some(true),
+            _ => None,
+        };
+        let line = marker.map(|after| Self::drop_line(&theme, vertical, after));
+
+        let label_text = if !title.is_empty() {
+            if collapsed { format!("{title} ({tab_count})") } else { title.clone() }
+        } else if collapsed {
+            tab_count.to_string()
+        } else {
+            String::new()
+        };
+
+        let mut chip = div()
+            .h(sp(24.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(sp(4.))
+            .rounded(shape::SMALL)
+            .bg(swatch)
+            .text_color(on_swatch)
+            .label_medium()
+            .when(drop_into, |s| s.border_2().border_color(theme.on_surface));
+
+        if compact {
+            chip = chip.w(sp(28.)).child(if collapsed {
+                tab_count.to_string()
+            } else {
+                title.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "•".into())
+            });
+        } else if label_text.is_empty() {
+            chip = chip.size(sp(18.)).rounded_full();
+        } else {
+            chip = chip.px(sp(8.)).max_w(sp(140.)).child(div().min_w_0().truncate().child(label_text));
+        }
+
+        let drag_title = if !title.is_empty() {
+            title.clone()
+        } else {
+            format!("Groupe {}", group.color.label().to_lowercase())
+        };
+        let dragged = DraggedTab {
+            payload: DragPayload::Group(gid),
+            title: drag_title.clone().into(),
+            count: tab_count,
+            group_color: Some(group.color),
+            favicon: None,
+            vertical,
+        };
+        let slots = self.tab_slot_bounds.clone();
+        let tip = if collapsed {
+            format!("{drag_title} ({tab_count}) — clic : déplier · clic droit : modifier")
+        } else {
+            format!("{drag_title} — clic : replier · clic droit : modifier")
+        };
+
+        let outer = div()
+            .id(("tab-group", gid))
+            .relative()
+            .occlude()
+            .flex_none()
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .children(line)
+            .tooltip(crate::ui::tooltip(tip))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.toggle_group_collapsed(gid, window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.open_group_editor(gid, event.position, window, cx);
+                }),
+            )
+            .on_drag(dragged, {
+                let dragging = self.dragging_payload.clone();
+                move |tab: &DraggedTab, _, _, cx| {
+                    *dragging.borrow_mut() = Some(tab.payload.clone());
+                    cx.new(|_| TabDragPreview(tab.clone()))
+                }
+            })
+            .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<DraggedTab>, _, cx| {
+                let position = event.event.position;
+                if !event.bounds.contains(&position) {
+                    return;
+                }
+                let drop = match &event.drag(cx).payload {
+                    DragPayload::Group(_) => {
+                        let center = event.bounds.center();
+                        let after = if vertical { position.y > center.y } else { position.x > center.x };
+                        let at = if after {
+                            this.group_range(gid).map_or(this.tabs.len(), |(_, last)| last + 1)
+                        } else {
+                            this.group_range(gid).map_or(first_index, |(first, _)| first)
+                        };
+                        TabDrop::At(at)
+                    },
+                    DragPayload::Tabs(_) => TabDrop::IntoGroup(gid),
+                };
+                if this.tab_drop != Some(drop) {
+                    this.tab_drop = Some(drop);
+                    cx.notify();
+                }
+            }))
+            .on_drop(cx.listener(|this, dragged: &DraggedTab, _, cx| {
+                this.drop_payload(dragged.payload.clone(), cx);
+            }))
+            .child(chip)
+            .child(
+                canvas(
+                    move |bounds: Bounds<Pixels>, _, _| {
+                        slots.borrow_mut().push(TabSlotRect {
+                            index: first_index,
+                            group_header: Some(gid),
+                            bounds,
+                        });
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            );
+
+        match place {
+            TabPlace::Strip { fill_height } => {
+                let outer = outer.pl(sp(4.)).pr(sp(2.));
+                if fill_height { outer.h_full() } else { outer.h(sp(32.)) }
+            },
+            TabPlace::Rail => outer.w_full().h(sp(30.)).px(sp(4.)),
+            TabPlace::RailCompact => outer.w(sp(40.)).h(sp(30.)).justify_center(),
+        }
+    }
+
     /// Un onglet. Son élément extérieur reçoit clics et glisser-déposer ;
     /// la pastille visible est à l'intérieur. Fenêtre agrandie ou plein
     /// écran, l'élément extérieur monte jusqu'au bord de l'écran : la souris
     /// plaquée en haut survole et clique l'onglet (comme dans Chrome).
-    fn render_tab(&self, index: usize, place: TabPlace, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render_tab(
+        &self,
+        index: usize,
+        place: TabPlace,
+        is_last_visible: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let theme = Theme::get(cx);
         let tab = &self.tabs[index];
         let id = tab.id;
         let active = index == self.active;
-        let content = if active { theme.on_secondary_container } else { theme.on_surface_variant };
+        let multi_selected = self.is_multi_selected(id);
+        let content = if active || multi_selected {
+            theme.on_secondary_container
+        } else {
+            theme.on_surface_variant
+        };
         // Un onglet en veille est estompé.
         let content = if tab.hibernated && !active { content.opacity(0.6) } else { content };
         let hover = theme.hover(content);
-        let group = SharedString::from(format!("tab-{id}"));
+        let group_name = SharedString::from(format!("tab-{id}"));
         let compact = place == TabPlace::RailCompact;
         let vertical = matches!(place, TabPlace::Rail | TabPlace::RailCompact);
+        let group_swatch = tab.group.and_then(|gid| self.group(gid)).map(|g| g.color.swatch(theme.dark));
 
         let mut pill = div()
+            .relative()
             .w_full()
             .h(sp(32.))
             .flex()
@@ -232,9 +455,22 @@ impl Browser {
             .child(Self::tab_icon(tab, &theme, active));
         pill = if active {
             pill.bg(theme.secondary_container)
+                .when(multi_selected, |s| s.border_1().border_color(theme.primary))
+        } else if multi_selected {
+            pill.bg(theme.secondary_container.opacity(0.55))
+                .border_1()
+                .border_color(theme.primary.opacity(0.75))
         } else {
-            pill.group_hover(group.clone(), move |style| style.bg(hover))
+            pill.group_hover(group_name.clone(), move |style| style.bg(hover))
         };
+        if let Some(swatch) = group_swatch {
+            let accent = if vertical {
+                div().absolute().top(px(5.)).bottom(px(5.)).left(px(0.)).w(px(3.)).rounded_full().bg(swatch)
+            } else {
+                div().absolute().left(px(4.)).right(px(4.)).bottom(px(0.)).h(px(2.5)).rounded_full().bg(swatch)
+            };
+            pill = pill.child(accent);
+        }
         let sound = (tab.audible || tab.muted).then(|| {
             let (glyph, tip) = if tab.muted {
                 (Icon::VolumeOff, "Rétablir le son de l'onglet")
@@ -262,7 +498,7 @@ impl Browser {
             pill = pill.justify_center();
             // Rail réduit aux icônes : le haut-parleur se pose dans un coin.
             if let Some(sound) = sound {
-                pill = pill.relative().child(div().absolute().top(px(-2.)).right(px(-2.)).child(sound));
+                pill = pill.child(div().absolute().top(px(-2.)).right(px(-2.)).child(sound));
             }
         } else {
             let close_hover = theme.pressed(content);
@@ -288,43 +524,41 @@ impl Browser {
                 );
         }
 
+        let drag_ids = self.effective_selected_ids(id);
+        let drag_count = drag_ids.len();
         let dragged = DraggedTab {
-            id,
+            payload: DragPayload::Tabs(drag_ids),
             title: tab.display_title().into(),
+            count: drag_count,
+            group_color: None,
             favicon: tab.favicon.clone(),
             vertical,
         };
-        // Trait d'insertion : là où tombera l'onglet glissé.
+        // Trait d'insertion : là où tombera l'onglet glissé (local ou depuis une autre fenêtre).
         let count = self.tabs.len();
-        let marker = self.tab_drop.filter(|_| cx.has_active_drag()).and_then(|at| {
-            if at == index {
-                Some(false)
-            } else if at == count && index + 1 == count {
-                Some(true)
-            } else {
-                None
-            }
-        });
-        let line = marker.map(|after| {
-            let line = div().absolute().rounded_full().bg(theme.primary);
-            if vertical {
-                let line = line.left(sp(4.)).right(sp(4.)).h(px(3.));
-                if after { line.bottom(px(-2.)) } else { line.top(px(-2.)) }
-            } else {
-                let line = line.top(sp(6.)).bottom(sp(6.)).w(px(3.));
-                if after { line.right(px(-3.)) } else { line.left(px(-3.)) }
-            }
-        });
+        let active_drop = self.tab_drop.filter(|_| cx.has_active_drag()).or(self.external_tab_drop);
+        let is_group_first = tab.group.is_some()
+            && index.checked_sub(1).and_then(|i| self.tabs[i].group) != tab.group;
+        let marker = match active_drop {
+            Some(TabDrop::At(at)) if at == index && !is_group_first => Some(false),
+            Some(TabDrop::At(at)) if is_last_visible && at == count => Some(true),
+            _ => None,
+        };
+        let line = marker.map(|after| Self::drop_line(&theme, vertical, after));
+        let slots = self.tab_slot_bounds.clone();
+
         let outer = div()
             .id(("tab", id))
-            .group(group)
+            .group(group_name)
             .relative()
             .children(line)
             .occlude()
             .flex()
             .items_center()
             .tooltip(crate::ui::tooltip(tab.display_title()))
-            .on_click(cx.listener(move |this, _, window, cx| this.activate_id(id, window, cx)))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.on_tab_click(id, event.modifiers(), window, cx);
+            }))
             .on_mouse_down(
                 MouseButton::Middle,
                 cx.listener(move |this, _, window, cx| this.close_tab_id(id, window, cx)),
@@ -332,15 +566,18 @@ impl Browser {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    if !this.is_multi_selected(id) {
+                        this.clear_tab_selection();
+                    }
                     this.open_overlay(OverlayKind::Tab(id), event.position, Anchor::TopLeft, cx);
                 }),
             )
-            // Glisser-déposer : un trait montre où l'onglet ira ; lâché hors
-            // de la barre, l'onglet s'ouvre dans une nouvelle fenêtre.
+            // Glisser-déposer : réorganise dans la barre, fusionne dans une autre
+            // fenêtre TitanFox ou ouvre une nouvelle fenêtre si lâché à l'extérieur.
             .on_drag(dragged, {
-                let dragging = self.dragging_tab.clone();
+                let dragging = self.dragging_payload.clone();
                 move |tab: &DraggedTab, _, _, cx| {
-                    dragging.set(Some(tab.id));
+                    *dragging.borrow_mut() = Some(tab.payload.clone());
                     cx.new(|_| TabDragPreview(tab.clone()))
                 }
             })
@@ -353,13 +590,28 @@ impl Browser {
                 let center = event.bounds.center();
                 let after = if vertical { position.y > center.y } else { position.x > center.x };
                 let at = if after { target + 1 } else { target };
-                if this.tab_drop != Some(at) {
-                    this.tab_drop = Some(at);
+                let drop = TabDrop::At(at);
+                if this.tab_drop != Some(drop) {
+                    this.tab_drop = Some(drop);
                     cx.notify();
                 }
             }))
-            .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| this.drop_tab(dragged.id, window, cx)))
-            .child(pill);
+            .on_drop(cx.listener(|this, dragged: &DraggedTab, _, cx| {
+                this.drop_payload(dragged.payload.clone(), cx);
+            }))
+            .child(pill)
+            .child(
+                canvas(
+                    move |bounds: Bounds<Pixels>, _, _| {
+                        slots.borrow_mut().push(TabSlotRect { index, group_header: None, bounds });
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            );
         match place {
             TabPlace::Strip { fill_height } => {
                 let outer = outer.flex_1().min_w(sp(40.)).max_w(sp(232.));
@@ -370,13 +622,47 @@ impl Browser {
         }
     }
 
+    /// Construit la liste ordonnée des en-têtes de groupes et des onglets visibles.
+    fn render_tab_items(&self, place: TabPlace, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        self.tab_slot_bounds.borrow_mut().clear();
+        // Repère le dernier élément visible (pour afficher le trait de fin de barre).
+        let mut last_visible_index = None;
+        for i in 0..self.tabs.len() {
+            let group = self.tabs[i].group;
+            let prev = i.checked_sub(1).and_then(|p| self.tabs[p].group);
+            if group.is_some() && group != prev {
+                last_visible_index = Some((i, true));
+            }
+            if !self.is_tab_collapsed(i) {
+                last_visible_index = Some((i, false));
+            }
+        }
+        let mut items = Vec::with_capacity(self.tabs.len() + self.groups.len());
+        for index in 0..self.tabs.len() {
+            let tab_group = self.tabs[index].group;
+            let prev_group = index.checked_sub(1).and_then(|i| self.tabs[i].group);
+            if let Some(gid) = tab_group
+                && prev_group != Some(gid)
+            {
+                let is_last = last_visible_index == Some((index, true));
+                items.push(self.render_group_header(gid, index, place, is_last, cx).into_any_element());
+            }
+            if self.is_tab_collapsed(index) {
+                continue;
+            }
+            let is_last = last_visible_index == Some((index, false));
+            items.push(self.render_tab(index, place, is_last, cx).into_any_element());
+        }
+        items
+    }
+
     /// Onglet glissé hors des onglets : sur la barre, il ira à la fin ;
     /// ailleurs, le trait disparaît.
     fn tab_area_drag_move(&mut self, event: &DragMoveEvent<DraggedTab>, _: &mut Window, cx: &mut Context<Self>) {
         let inside = event.bounds.contains(&event.event.position);
         let wanted = match (inside, self.tab_drop) {
             (false, _) => None,
-            (true, None) => Some(self.tabs.len()),
+            (true, None) => Some(TabDrop::At(self.tabs.len())),
             (true, current) => current,
         };
         if self.tab_drop != wanted {
@@ -394,8 +680,7 @@ impl Browser {
     fn render_tab_strip(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let theme = Theme::get(cx);
         let fill_height = Self::touches_screen_top(window);
-        let tabs: Vec<_> =
-            (0..self.tabs.len()).map(|index| self.render_tab(index, TabPlace::Strip { fill_height }, cx)).collect();
+        let tabs = self.render_tab_items(TabPlace::Strip { fill_height }, cx);
         let hover = theme.hover(theme.on_surface_variant);
         let new_tab = div()
             .id("new-tab")
@@ -419,12 +704,14 @@ impl Browser {
                     .child(icon(Icon::Add, ic(20.), theme.on_surface_variant)),
             );
         let new_tab = if fill_height { new_tab.h_full() } else { new_tab.h(sp(32.)) };
+        let receiving_external = self.external_tab_drop.is_some();
         div()
             .h(sp(44.))
             .w_full()
             .flex_none()
             .flex()
             .items_center()
+            .when(receiving_external, |s| s.bg(theme.primary.opacity(0.08)))
             .window_control_area(WindowControlArea::Drag)
             .child(
                 div()
@@ -437,7 +724,9 @@ impl Browser {
                     .gap(sp(4.))
                     .pl(sp(8.))
                     .on_drag_move(cx.listener(Self::tab_area_drag_move))
-                    .on_drop(cx.listener(|this, dragged: &DraggedTab, window, cx| this.drop_tab(dragged.id, window, cx)))
+                    .on_drop(cx.listener(|this, dragged: &DraggedTab, _, cx| {
+                        this.drop_payload(dragged.payload.clone(), cx);
+                    }))
                     .children(tabs)
                     .child(new_tab),
             )
@@ -448,8 +737,9 @@ impl Browser {
 
     /// Onglets d'une application web, quand elle en ouvre plusieurs.
     fn render_tab_strip_compact(&mut self, cx: &mut Context<Self>) -> Div {
+        let last = self.tabs.len().saturating_sub(1);
         let tabs: Vec<_> = (0..self.tabs.len())
-            .map(|index| self.render_tab(index, TabPlace::Strip { fill_height: false }, cx).max_w(sp(200.)))
+            .map(|index| self.render_tab(index, TabPlace::Strip { fill_height: false }, index == last, cx).max_w(sp(200.)))
             .collect();
         div().h(sp(40.)).w_full().flex_none().flex().items_center().gap(sp(4.)).px(sp(8.)).children(tabs)
     }
@@ -501,7 +791,8 @@ impl Browser {
         let theme = Theme::get(cx);
         let collapsed = self.settings().rail_collapsed;
         let place = if collapsed { TabPlace::RailCompact } else { TabPlace::Rail };
-        let tabs: Vec<_> = (0..self.tabs.len()).map(|index| self.render_tab(index, place, cx)).collect();
+        let tabs = self.render_tab_items(place, cx);
+        let receiving_external = self.external_tab_drop.is_some();
 
         let new_tab = if collapsed {
             icon_button("new-tab", Icon::Add, &theme).size(sp(40.))
@@ -534,11 +825,14 @@ impl Browser {
             .gap(sp(4.))
             .px(sp(8.))
             .pb(sp(8.))
+            .when(receiving_external, |s| s.bg(theme.primary.opacity(0.08)))
             .child(
                 div()
                     .id("rail-tabs")
                     .on_drag_move(cx.listener(Self::tab_area_drag_move))
-                    .on_drop(cx.listener(|this, dragged: &DraggedTab, window, cx| this.drop_tab(dragged.id, window, cx)))
+                    .on_drop(cx.listener(|this, dragged: &DraggedTab, _, cx| {
+                        this.drop_payload(dragged.payload.clone(), cx);
+                    }))
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -675,10 +969,10 @@ impl Browser {
         let mut bar = div()
             .occlude()
             .relative()
-            .flex_1()
+            .w_full()
+            .max_w(sp(760.))
             .min_w_0()
             .h(sp(36.))
-            .mx(sp(4.))
             .pl(sp(12.))
             .pr(sp(4.))
             .flex()
@@ -806,7 +1100,7 @@ impl Browser {
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_bookmark(cx))),
             );
         }
-        bar
+        div().flex_1().min_w_0().flex().items_center().justify_center().px(sp(4.)).child(bar)
     }
 
     /// Puce « Mise à jour » quand une nouvelle version est disponible.

@@ -71,6 +71,106 @@ mod imp {
         Some((pt.x, pt.y))
     }
 
+    /// Cherche la fenêtre TitanFox la plus haute dans l'ordre Z sous le point
+    /// écran `screen_px`, en ignorant `exclude` (et sa fenêtre moteur enfant).
+    /// Renvoie `(hwnd, (client_x, client_y))` en pixels physiques si trouvée.
+    pub fn find_window_at(
+        screen_px: (i32, i32),
+        candidates: &[isize],
+        exclude: Option<isize>,
+    ) -> Option<(isize, (i32, i32))> {
+        use std::ffi::c_void;
+        use windows::Win32::Foundation::{LPARAM, POINT, RECT};
+        use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+        use windows::Win32::Graphics::Gdi::ScreenToClient;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongW, GetWindowRect,
+            IsIconic, IsWindowVisible, WS_EX_TRANSPARENT,
+        };
+        use windows::core::BOOL;
+
+        if candidates.is_empty() {
+            return None;
+        }
+
+        struct Search<'a> {
+            px: (i32, i32),
+            candidates: &'a [isize],
+            exclude: Option<isize>,
+            found: Option<(isize, (i32, i32))>,
+        }
+
+        unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            // SAFETY: `lparam` pointe vers `Search` vivant le temps d'`EnumWindows`.
+            let state = unsafe { &mut *(lparam.0 as *mut Search<'_>) };
+            unsafe {
+                if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+                    return BOOL(1);
+                }
+                let mut cloaked: u32 = 0;
+                if DwmGetWindowAttribute(
+                    hwnd,
+                    DWMWA_CLOAKED,
+                    (&mut cloaked as *mut u32).cast::<c_void>(),
+                    std::mem::size_of::<u32>() as u32,
+                )
+                .is_ok()
+                    && cloaked != 0
+                {
+                    return BOOL(1);
+                }
+                let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+                if ex_style & WS_EX_TRANSPARENT.0 != 0 {
+                    return BOOL(1);
+                }
+                let mut rect = RECT::default();
+                if GetWindowRect(hwnd, &mut rect).is_err()
+                    || rect.right <= rect.left
+                    || rect.bottom <= rect.top
+                {
+                    return BOOL(1);
+                }
+                let (x, y) = state.px;
+                if x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom {
+                    return BOOL(1);
+                }
+                let hwnd_id = hwnd.0 as isize;
+                let owner_id = GetWindow(hwnd, GW_OWNER)
+                    .ok()
+                    .map(|owner| owner.0 as isize)
+                    .filter(|&id| id != 0);
+
+                // Si la fenêtre sous le curseur est un candidat (ou sa fenêtre moteur WebView2/Servo) : trouvé !
+                let target = if state.candidates.contains(&hwnd_id) {
+                    Some(hwnd_id)
+                } else if let Some(owner) = owner_id
+                    && state.candidates.contains(&owner)
+                {
+                    Some(owner)
+                } else {
+                    None
+                };
+                if let Some(target_id) = target {
+                    let mut pt = POINT { x, y };
+                    let _ = ScreenToClient(HWND(target_id as *mut _), &mut pt);
+                    state.found = Some((target_id, (pt.x, pt.y)));
+                    return BOOL(0);
+                }
+                // Si une autre fenêtre visible (source `exclude`, ou une autre application au-dessus)
+                // couvre ce point, on s'arrête : ne pas déposer dans une fenêtre masquée derrière.
+                let _ = state.exclude;
+                BOOL(0)
+            }
+        }
+
+        let mut search = Search { px: screen_px, candidates, exclude, found: None };
+        // SAFETY: `search` vit pendant toute la durée de l'énumération synchrone.
+        unsafe {
+            let _ = EnumWindows(Some(visit), LPARAM(&mut search as *mut Search<'_> as isize));
+        }
+        search.found
+    }
+
     pub fn gpu_names() -> Vec<String> {
         let mut names = Vec::new();
         // SAFETY: appels COM sans pointeur fourni par nous ; les structures
@@ -211,6 +311,14 @@ mod imp {
         None
     }
 
+    pub fn find_window_at(
+        _screen_px: (i32, i32),
+        _candidates: &[isize],
+        _exclude: Option<isize>,
+    ) -> Option<(isize, (i32, i32))> {
+        None
+    }
+
     pub fn gpu_names() -> Vec<String> {
         Vec::new()
     }
@@ -347,6 +455,16 @@ pub fn engine_for_gpu(engine: &Path, data_dir: &Path, gpu: GpuPreference) -> Pat
 /// Position actuelle du curseur à l'écran (pixels physiques), si disponible.
 pub fn cursor_position() -> Option<(i32, i32)> {
     imp::cursor_position()
+}
+
+/// Fenêtre candidate la plus haute (ordre Z) sous `screen_px`, et coordonnées
+/// locales client en pixels physiques.
+pub fn find_window_at(
+    screen_px: (i32, i32),
+    candidates: &[isize],
+    exclude: Option<isize>,
+) -> Option<(isize, (i32, i32))> {
+    imp::find_window_at(screen_px, candidates, exclude)
 }
 
 /// Dossier « Téléchargements » de l'utilisateur.

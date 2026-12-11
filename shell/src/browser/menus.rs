@@ -227,8 +227,11 @@ impl Browser {
 
     // --- Onglets -----------------------------------------------------------
 
-    pub(super) fn tab_menu(&mut self, id: TabId) -> Vec<MenuEntry> {
+    pub(super) fn tab_menu(&mut self, id: TabId, cx: &mut Context<Self>) -> Vec<MenuEntry> {
         let Some(index) = self.index_of(id) else { return Vec::new() };
+        let selected = self.effective_selected_ids(id);
+        let multi = selected.len() > 1;
+        let count = selected.len();
         let tab = &self.tabs[index];
         let web = tab.is_web() && is_web_url(&tab.url);
         let can_sleep = tab.is_web() && tab.in_engine && index != self.active && !tab.keep_awake;
@@ -237,76 +240,194 @@ impl Browser {
         let muted = tab.muted;
         let url = tab.url.clone();
         let others = self.tabs.len() > 1;
+        let can_detach = count < self.tabs.len();
         let right = index + 1 < self.tabs.len();
         let app = matches!(self.mode, Mode::App(_));
-        let _ = index;
+        let anchor_pos = self.overlay.as_ref().map(|o| o.position);
+        let any_grouped = selected
+            .iter()
+            .filter_map(|tid| self.index_of(*tid))
+            .any(|i| self.tabs[i].group.is_some());
+        let single_group = (!multi).then(|| self.tabs[index].group).flatten();
+
         let mut entries: Vec<MenuEntry> = Vec::new();
-        if !app {
+        if !app && !multi {
             entries.push(
                 MenuItem::new("Nouvel onglet à droite", move |this, window, cx| {
                     let at = this.index_of(id).map_or(this.tabs.len(), |i| i + 1);
+                    let group = this.index_of(id).and_then(|i| this.tabs[i].group);
                     let new_id = this.allocate_tab_id();
-                    this.tabs.insert(at, super::Tab::page(new_id, InternalPage::NewTab));
+                    let mut new_tab = super::Tab::page(new_id, InternalPage::NewTab);
+                    new_tab.group = group;
+                    this.tabs.insert(at, new_tab);
                     if at <= this.active {
                         this.active += 1;
                     }
+                    this.clear_tab_selection();
                     this.activate(at, window, cx);
                 })
                 .icon(Icon::Add)
                 .into(),
             );
         }
-        entries.push(MenuItem::new("Actualiser", move |this, _, cx| this.reload_tab(id, cx)).icon(Icon::Refresh).into());
+
+        // --- Groupes d'onglets (façon Chrome) ---
         if !app {
-            entries.push(MenuItem::new("Dupliquer", move |this, window, cx| this.duplicate_tab(id, window, cx)).icon(Icon::Tab).into());
+            let group_ids = selected.clone();
+            let create_label = if multi {
+                format!("Ajouter les {count} onglets à un nouveau groupe")
+            } else {
+                "Ajouter l'onglet à un nouveau groupe".into()
+            };
             entries.push(
-                MenuItem::new("Déplacer dans une nouvelle fenêtre", move |this, window, cx| {
-                    this.detach_tab(id, None, window, cx);
+                MenuItem::new(create_label, move |this, window, cx| {
+                    this.create_group_with_tabs(group_ids.clone(), anchor_pos, window, cx);
                 })
+                .icon(Icon::Folder)
+                .submenu()
+                .into(),
+            );
+            let theme = Theme::get(cx);
+            let hover = theme.hover(theme.on_surface);
+            for group in self.groups.clone() {
+                if single_group == Some(group.id) {
+                    continue;
+                }
+                let gid = group.id;
+                let add_ids = selected.clone();
+                let dot = group.color.swatch(theme.dark);
+                let name = if group.title.trim().is_empty() {
+                    format!("Groupe {}", group.color.label().to_lowercase())
+                } else {
+                    group.title.clone()
+                };
+                entries.push(MenuEntry::Custom(
+                    div()
+                        .id(("menu-add-to-group", gid))
+                        .h(sp(36.))
+                        .px(sp(12.))
+                        .flex()
+                        .items_center()
+                        .gap(sp(10.))
+                        .body_medium()
+                        .text_color(theme.on_surface)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.add_tabs_to_group(add_ids.clone(), gid, cx);
+                            this.close_overlay(cx);
+                        }))
+                        .child(div().size(sp(12.)).ml(sp(3.)).mr(sp(3.)).rounded_full().bg(dot).flex_none())
+                        .child(div().flex_1().min_w_0().truncate().child(format!("Ajouter à « {name} »")))
+                        .into_any_element(),
+                ));
+            }
+            if any_grouped {
+                let remove_ids = selected.clone();
+                let remove_label = if multi {
+                    format!("Retirer les {count} onglets du groupe")
+                } else {
+                    "Retirer du groupe".into()
+                };
+                entries.push(
+                    MenuItem::new(remove_label, move |this, _, cx| {
+                        this.remove_tabs_from_group(remove_ids.clone(), cx);
+                    })
+                    .icon(Icon::Close)
+                    .into(),
+                );
+            }
+            entries.push(MenuEntry::Separator);
+        }
+
+        let reload_ids = selected.clone();
+        entries.push(
+            MenuItem::new(
+                if multi { format!("Actualiser les {count} onglets") } else { "Actualiser".into() },
+                move |this, _, cx| {
+                    for tid in &reload_ids {
+                        this.reload_tab(*tid, cx);
+                    }
+                },
+            )
+            .icon(Icon::Refresh)
+            .into(),
+        );
+        if !app {
+            let dup_ids = selected.clone();
+            entries.push(
+                MenuItem::new(
+                    if multi { format!("Dupliquer les {count} onglets") } else { "Dupliquer".into() },
+                    move |this, window, cx| {
+                        for tid in &dup_ids {
+                            this.duplicate_tab(*tid, window, cx);
+                        }
+                    },
+                )
+                .icon(Icon::Tab)
+                .into(),
+            );
+            let detach_ids = selected.clone();
+            entries.push(
+                MenuItem::new(
+                    if multi {
+                        format!("Déplacer les {count} onglets dans une nouvelle fenêtre")
+                    } else {
+                        "Déplacer dans une nouvelle fenêtre".into()
+                    },
+                    move |this, window, cx| {
+                        this.detach_tabs(detach_ids.clone(), None, window, cx);
+                    },
+                )
                 .icon(Icon::OpenInNew)
-                .enabled(others)
+                .enabled(can_detach)
                 .into(),
             );
         }
-        entries.push(
-            MenuItem::new("Mettre en veille", move |this, _, cx| {
-                if let Some(index) = this.index_of(id) {
-                    this.hibernate(index, false);
-                    cx.notify();
-                }
-            })
-            .icon(Icon::Bedtime)
-            .enabled(can_sleep)
-            .into(),
-        );
-        entries.push(
-            MenuItem::new("Ne jamais mettre en veille", move |this, _, cx| {
-                if let Some(index) = this.index_of(id) {
-                    let tab = &mut this.tabs[index];
-                    tab.keep_awake = !tab.keep_awake;
-                    // Endormi, il se réveille aussitôt (chargé en arrière-plan).
-                    if tab.keep_awake && tab.hibernated {
-                        tab.hibernated = false;
-                        this.ensure_in_engine(index);
+        if !multi {
+            entries.push(
+                MenuItem::new("Mettre en veille", move |this, _, cx| {
+                    if let Some(index) = this.index_of(id) {
+                        this.hibernate(index, false);
+                        cx.notify();
                     }
-                    this.save_session(true);
-                    cx.notify();
-                }
-            })
-            .checked(keep_awake)
-            .enabled(is_web)
-            .into(),
-        );
+                })
+                .icon(Icon::Bedtime)
+                .enabled(can_sleep)
+                .into(),
+            );
+            entries.push(
+                MenuItem::new("Ne jamais mettre en veille", move |this, _, cx| {
+                    if let Some(index) = this.index_of(id) {
+                        let tab = &mut this.tabs[index];
+                        tab.keep_awake = !tab.keep_awake;
+                        // Endormi, il se réveille aussitôt (chargé en arrière-plan).
+                        if tab.keep_awake && tab.hibernated {
+                            tab.hibernated = false;
+                            this.ensure_in_engine(index);
+                        }
+                        this.save_session(true);
+                        cx.notify();
+                    }
+                })
+                .checked(keep_awake)
+                .enabled(is_web)
+                .into(),
+            );
+        }
+        let mute_ids = selected.clone();
         entries.push(
             MenuItem::new(if muted { "Rétablir le son" } else { "Couper le son" }, move |this, _, cx| {
-                this.toggle_mute(id, cx)
+                for tid in &mute_ids {
+                    this.toggle_mute(*tid, cx);
+                }
             })
             .icon(if muted { Icon::VolumeUp } else { Icon::VolumeOff })
-            .enabled(is_web)
+            .enabled(is_web || multi)
             .into(),
         );
         entries.push(MenuEntry::Separator);
-        if web {
+        if web && !multi {
             let (bookmark_url, copy_url) = (url.clone(), url.clone());
             entries.push(
                 MenuItem::new("Ajouter aux favoris", move |this, _, cx| {
@@ -321,17 +442,34 @@ impl Browser {
             entries.push(MenuItem::new("Copier l'adresse", move |this, _, cx| this.copy_text(copy_url.clone(), cx)).icon(Icon::Link).into());
             entries.push(MenuEntry::Separator);
         }
-        entries.push(MenuItem::new("Fermer l'onglet", move |this, window, cx| this.close_tab_id(id, window, cx)).icon(Icon::Close).shortcut("Ctrl+W").into());
+        let close_ids = selected.clone();
         entries.push(
-            MenuItem::new("Fermer les autres onglets", move |this, window, cx| this.close_other_tabs(id, window, cx))
-                .enabled(others)
-                .into(),
+            MenuItem::new(
+                if multi { format!("Fermer les {count} onglets") } else { "Fermer l'onglet".into() },
+                move |this, window, cx| {
+                    if close_ids.len() > 1 {
+                        this.close_tabs_by_ids(&close_ids, window, cx);
+                    } else {
+                        this.close_tab_id(id, window, cx);
+                    }
+                },
+            )
+            .icon(Icon::Close)
+            .shortcut("Ctrl+W")
+            .into(),
         );
-        entries.push(
-            MenuItem::new("Fermer les onglets à droite", move |this, window, cx| this.close_tabs_right(id, window, cx))
-                .enabled(right)
-                .into(),
-        );
+        if !multi {
+            entries.push(
+                MenuItem::new("Fermer les autres onglets", move |this, window, cx| this.close_other_tabs(id, window, cx))
+                    .enabled(others)
+                    .into(),
+            );
+            entries.push(
+                MenuItem::new("Fermer les onglets à droite", move |this, window, cx| this.close_tabs_right(id, window, cx))
+                    .enabled(right)
+                    .into(),
+            );
+        }
         if !app {
             entries.push(MenuEntry::Separator);
             entries.push(

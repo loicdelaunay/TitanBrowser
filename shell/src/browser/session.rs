@@ -9,7 +9,7 @@ use titanfox_ipc::ShellMsg;
 use super::{Browser, Mode, TabContent};
 use crate::omnibox::InternalPage;
 use crate::platform;
-use crate::store::SessionTab;
+use crate::store::{SessionGroup, SessionTab};
 use crate::update::Version;
 
 /// Période de la tâche de fond (enregistrement, mise en veille).
@@ -18,9 +18,10 @@ const TICK: Duration = Duration::from_secs(5);
 const LAST_SEEN_VERSION: &str = "update.last_seen_version";
 
 impl Browser {
-    /// État des onglets tel qu'il sera enregistré.
-    pub(super) fn session_snapshot(&self) -> Vec<SessionTab> {
-        self.tabs
+    /// État des onglets et groupes tel qu'il sera enregistré.
+    pub(super) fn session_snapshot(&self) -> (Vec<SessionTab>, Vec<SessionGroup>) {
+        let tabs: Vec<SessionTab> = self
+            .tabs
             .iter()
             .enumerate()
             .filter(|(_, tab)| !tab.url.is_empty())
@@ -31,8 +32,20 @@ impl Browser {
                 hibernated: tab.hibernated,
                 zoom: tab.zoom,
                 keep_awake: tab.keep_awake,
+                group_id: tab.group,
             })
-            .collect()
+            .collect();
+        let groups: Vec<SessionGroup> = self
+            .groups
+            .iter()
+            .map(|g| SessionGroup {
+                id: g.id,
+                title: g.title.clone(),
+                color: g.color.as_str().to_owned(),
+                collapsed: g.collapsed,
+            })
+            .collect();
+        (tabs, groups)
     }
 
     /// Enregistre la session si elle a changé (ou toujours avec `force`).
@@ -46,7 +59,7 @@ impl Browser {
             return;
         }
         if let Some(store) = self.store.as_mut() {
-            match store.save_session(&snapshot) {
+            match store.save_session(&snapshot.0, &snapshot.1) {
                 Ok(()) => self.saved_session = snapshot,
                 Err(error) => log::error!("session non enregistrée : {error:#}"),
             }

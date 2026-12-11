@@ -13,7 +13,7 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// Version du schéma, dans `PRAGMA user_version`.
-const SCHEMA_VERSION: i32 = 4;
+const SCHEMA_VERSION: i32 = 5;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct HistoryEntry {
@@ -68,6 +68,17 @@ pub struct SessionTab {
     pub zoom: f32,
     /// Jamais mis en veille (choisi dans le menu de l'onglet).
     pub keep_awake: bool,
+    /// Groupe d'onglets auquel il appartient, le cas échéant.
+    pub group_id: Option<u64>,
+}
+
+/// Groupe d'onglets de la session, conservé entre deux lancements.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionGroup {
+    pub id: u64,
+    pub title: String,
+    pub color: String,
+    pub collapsed: bool,
 }
 
 /// Application web installée (PWA).
@@ -204,19 +215,40 @@ impl Store {
                  COMMIT;",
             )?;
         }
+        if version < 5 {
+            conn.execute_batch(
+                "BEGIN;
+                 CREATE TABLE session_groups (
+                     id INTEGER PRIMARY KEY,
+                     title TEXT NOT NULL DEFAULT '',
+                     color TEXT NOT NULL DEFAULT 'blue',
+                     collapsed INTEGER NOT NULL DEFAULT 0
+                 );
+                 ALTER TABLE session_tabs ADD COLUMN group_id INTEGER;
+                 PRAGMA user_version = 5;
+                 COMMIT;",
+            )?;
+        }
         Ok(Self { conn })
     }
 
     // --- Session ---------------------------------------------------------
 
-    /// Remplace la session enregistrée.
-    pub fn save_session(&mut self, tabs: &[SessionTab]) -> Result<()> {
+    /// Remplace la session enregistrée (onglets et groupes).
+    pub fn save_session(&mut self, tabs: &[SessionTab], groups: &[SessionGroup]) -> Result<()> {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM session_tabs", [])?;
+        tx.execute("DELETE FROM session_groups", [])?;
         {
+            let mut insert_group = tx.prepare_cached(
+                "INSERT INTO session_groups (id, title, color, collapsed) VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for group in groups {
+                insert_group.execute(params![group.id as i64, group.title, group.color, group.collapsed])?;
+            }
             let mut insert = tx.prepare_cached(
-                "INSERT INTO session_tabs (position, url, title, active, hibernated, zoom, keep_awake)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO session_tabs (position, url, title, active, hibernated, zoom, keep_awake, group_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             )?;
             for (position, tab) in tabs.iter().enumerate() {
                 insert.execute(params![
@@ -226,7 +258,8 @@ impl Store {
                     tab.active,
                     tab.hibernated,
                     tab.zoom as f64,
-                    tab.keep_awake
+                    tab.keep_awake,
+                    tab.group_id.map(|id| id as i64),
                 ])?;
             }
         }
@@ -236,7 +269,7 @@ impl Store {
 
     pub fn load_session(&self) -> Result<Vec<SessionTab>> {
         let mut statement = self.conn.prepare_cached(
-            "SELECT url, title, active, hibernated, zoom, keep_awake FROM session_tabs ORDER BY position",
+            "SELECT url, title, active, hibernated, zoom, keep_awake, group_id FROM session_tabs ORDER BY position",
         )?;
         let rows = statement.query_map([], |row| {
             Ok(SessionTab {
@@ -246,6 +279,22 @@ impl Store {
                 hibernated: row.get(3)?,
                 zoom: row.get::<_, f64>(4)? as f32,
                 keep_awake: row.get(5)?,
+                group_id: row.get::<_, Option<i64>>(6)?.and_then(|v| u64::try_from(v).ok()),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn load_session_groups(&self) -> Result<Vec<SessionGroup>> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT id, title, color, collapsed FROM session_groups ORDER BY id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(SessionGroup {
+                id: u64::try_from(row.get::<_, i64>(0)?).unwrap_or(0),
+                title: row.get(1)?,
+                color: row.get(2)?,
+                collapsed: row.get(3)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -872,15 +921,18 @@ mod tests {
     #[test]
     fn session_round_trips_in_order() {
         let mut s = store();
+        let groups = vec![SessionGroup { id: 1, title: "Travail".into(), color: "blue".into(), collapsed: false }];
         let tabs = vec![
-            SessionTab { url: "titanfox://settings".into(), title: "Réglages".into(), active: false, hibernated: false, zoom: 1.0, keep_awake: false },
-            SessionTab { url: "https://a.test/".into(), title: "A".into(), active: true, hibernated: false, zoom: 1.25, keep_awake: true },
-            SessionTab { url: "https://b.test/".into(), title: "B".into(), active: false, hibernated: true, zoom: 1.0, keep_awake: false },
+            SessionTab { url: "titanfox://settings".into(), title: "Réglages".into(), active: false, hibernated: false, zoom: 1.0, keep_awake: false, group_id: None },
+            SessionTab { url: "https://a.test/".into(), title: "A".into(), active: true, hibernated: false, zoom: 1.25, keep_awake: true, group_id: Some(1) },
+            SessionTab { url: "https://b.test/".into(), title: "B".into(), active: false, hibernated: true, zoom: 1.0, keep_awake: false, group_id: Some(1) },
         ];
-        s.save_session(&tabs).unwrap();
+        s.save_session(&tabs, &groups).unwrap();
         assert_eq!(s.load_session().unwrap(), tabs);
-        s.save_session(&tabs[..1]).unwrap();
+        assert_eq!(s.load_session_groups().unwrap(), groups);
+        s.save_session(&tabs[..1], &[]).unwrap();
         assert_eq!(s.load_session().unwrap().len(), 1);
+        assert!(s.load_session_groups().unwrap().is_empty());
     }
 
     #[test]
@@ -938,6 +990,7 @@ mod tests {
         let bookmarks = s.bookmarks("", 10).unwrap();
         assert_eq!(bookmarks[0].folder, "");
         assert!(s.load_session().unwrap().is_empty());
+        assert!(s.load_session_groups().unwrap().is_empty());
     }
 
     #[test]
