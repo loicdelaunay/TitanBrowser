@@ -14,7 +14,7 @@ publicités.
 
 ### Nouveautés
 - Gestionnaire de téléchargements (`titanfox://downloads`, `Ctrl+J`, bouton et panneau rapide) : téléchargement HTTP segmenté avec reprise, file d'attente, prise en charge des liens `magnet:` et fichiers `.torrent`, dossier et parallélisme réglables dans Réglages › Téléchargements.
-- Extensions WebView2 (`titanfox://extensions`) : installation directe depuis le Chrome Web Store (avec puce « Ajouter à TitanFox » sur les fiches du Store), depuis un fichier `.crx`/`.zip` ou un dossier décompressé ; activation, désactivation et suppression.
+- Extensions WebView2 (`titanfox://extensions`, bouton Extensions dans la barre d'outils) : installation directe depuis le Chrome Web Store (puce « Ajouter à TitanFox » et bouton du Store), fichier `.crx`/`.zip` ou dossier décompressé ; panneau rapide, épinglage dans la barre d'outils et ouverture du popup de l'extension au clic.
 - Bloqueur de publicités : catalogue de 12 listes proposées (EasyList, EasyPrivacy et Liste FR par défaut) et ajout de listes personnelles par URL, appliquées à chaud.
 - Navigation privée (`Ctrl+Maj+N`) : fenêtre séparée, indicateur « Privé », aucun enregistrement dans l'historique ni la session, cookies et données effacés à la fermeture.
 - Recherche dans la page (`Ctrl+F`, `F3`, `Maj+F3`) avec compteur d'occurrences et respect de la casse.

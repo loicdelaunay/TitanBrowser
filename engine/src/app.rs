@@ -564,9 +564,12 @@ impl Engine {
             },
             ShellMsg::SetCompatFixes { svg_colors } => self.set_svg_fix(svg_colors),
             ShellMsg::SetNetworkCapture { id } => self.options.borrow_mut().network_capture = id,
-            // Pas d'outils de développement ni d'impression intégrés : le
+            // Pas d'outils de développement, d'impression ni d'extensions intégrés : le
             // shell a son inspecteur et imprime avec le WebView du système.
-            ShellMsg::OpenDevTools { .. } | ShellMsg::Print { .. } => {},
+            ShellMsg::OpenDevTools { .. }
+            | ShellMsg::Print { .. }
+            | ShellMsg::OpenExtensionPopup { .. }
+            | ShellMsg::CloseExtensionPopup => {},
             ShellMsg::PermissionResult { request, allow } => {
                 if let Some(pending) = self.permissions.borrow_mut().remove(&request) {
                     if allow { pending.allow() } else { pending.deny() }

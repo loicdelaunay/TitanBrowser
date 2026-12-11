@@ -634,6 +634,7 @@ impl Browser {
             Mode::Private | Mode::Viewer { .. } => this.open_initial_tabs(initial),
         }
         this.saved_session = this.session_snapshot();
+        this.refresh_extensions();
         this.spawn_engine(window, cx);
         this.start_tick(window, cx);
         this.start_download_refresh(window, cx);
@@ -818,6 +819,8 @@ impl Browser {
         // Les demandes en attente partent avec l'ancien moteur.
         self.permission_prompts.clear();
         self.permission_rect.set(None);
+        self.extensions.runtime_ids.clear();
+        self.extensions.open_popup = None;
         for tab in &mut self.tabs {
             tab.in_engine = false;
             tab.crashed = None;
@@ -1187,12 +1190,14 @@ impl Browser {
                 // La page a pris le clavier : la barre d'adresse le perd.
                 window.focus(&self.focus_handle, cx);
                 self.close_suggestions(cx);
+                self.close_extension_popup(cx);
             },
             EngineMsg::ContentPointerDown => {
                 // Plein écran F11 : un clic dans la page range les barres.
                 self.chrome_revealed = false;
                 self.close_overlay(cx);
                 self.close_suggestions(cx);
+                self.close_extension_popup(cx);
             },
             EngineMsg::Favicon { id, png } => self.on_favicon(id, png),
             EngineMsg::PageMenu { id, x, y, items, link_url, image_url, .. } => {
@@ -1289,6 +1294,9 @@ impl Browser {
                 // Servo n'affiche pas les PDF : lecteur du WebView du système.
                 crate::open_viewer_window(url, false, cx);
             },
+            EngineMsg::ExtensionLoaded { folder, runtime_id } => {
+                self.extensions.runtime_ids.insert(folder, runtime_id);
+            },
             EngineMsg::Download { url, referrer, cookies, user_agent, filename, .. } => {
                 // Bouton « Ajouter à Chrome » du Chrome Web Store : WebView2 redirige
                 // le CRX vers `permanently-removed.invalid` ; on l'installe nous-mêmes.
@@ -1327,7 +1335,10 @@ impl Browser {
             Shortcut::Back => self.go_back(cx),
             Shortcut::Forward => self.go_forward(cx),
             Shortcut::SelectTab(index) => self.select_tab(index as usize, window, cx),
-            Shortcut::Escape => self.close_find(cx),
+            Shortcut::Escape => {
+                self.close_extension_popup(cx);
+                self.close_find(cx);
+            },
             Shortcut::Find => self.open_find(window, cx),
             Shortcut::FindNext => self.find_step(1, window, cx),
             Shortcut::FindPrevious => self.find_step(-1, window, cx),
@@ -1621,6 +1632,9 @@ impl Browser {
         }
         if self.find.as_ref().is_some_and(|find| Some(find.tab) != self.tabs.get(index).map(|tab| tab.id)) {
             self.close_find(cx);
+        }
+        if index != self.active {
+            self.close_extension_popup(cx);
         }
         if self.fullscreen == Some(Fullscreen::Page) && index != self.active {
             let id = self.tabs[self.active].id;

@@ -112,6 +112,11 @@ pub enum ShellMsg {
     PermissionResult { request: u64, allow: bool },
     /// Fait sortir la page de son plein écran (vidéo).
     ExitPageFullscreen { id: TabId },
+    /// Ouvre le popup d'une extension Chrome (WebView2) sous la barre d'outils ;
+    /// `right_x` est le bord droit du bouton en pixels physiques dans la zone de page.
+    OpenExtensionPopup { url: String, right_x: i32 },
+    /// Ferme le popup d'extension ouvert.
+    CloseExtensionPopup,
     Shutdown,
 }
 
@@ -318,6 +323,9 @@ pub enum EngineMsg {
     ZoomChanged { id: TabId, zoom: f32 },
     /// Requête réseau de l'onglet observé (voir [`ShellMsg::SetNetworkCapture`]).
     Request { id: TabId, url: String, method: String, kind: String, main_frame: bool, blocked: bool },
+    /// Une extension du dossier `<profil>/extensions/<folder>` a été chargée
+    /// par WebView2 sous l'identifiant d'exécution `runtime_id`.
+    ExtensionLoaded { folder: String, runtime_id: String },
 }
 
 /// Écrit un message sur une ligne et vide le tampon.

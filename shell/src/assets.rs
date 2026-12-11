@@ -75,6 +75,8 @@ icons! {
     Incognito => "domino_mask",
     Info => "info",
     Install => "install_desktop",
+    Keep => "keep",
+    KeepFill => "keep_fill",
     Lan => "lan",
     LightMode => "light_mode",
     Link => "link",

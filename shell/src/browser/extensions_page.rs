@@ -1,24 +1,35 @@
 //! Page `titanfox://extensions` : extensions Chrome pour le WebView du
 //! système, installées depuis le Chrome Web Store, un fichier ou un dossier.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
-use gpui::{ClickEvent, Context, Div, PathPromptOptions, div, img, prelude::*, px};
+use gpui::{
+    Anchor, AnyElement, ClickEvent, Context, Div, MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Stateful,
+    Window, div, img, point, prelude::*, px,
+};
+use titanfox_ipc::ShellMsg;
 
 use super::Browser;
+use super::overlay::OverlayKind;
 use crate::assets::Icon;
 use crate::extensions::{self, ExtensionInfo};
+use crate::omnibox::InternalPage;
 use crate::settings::EngineKind;
-use crate::theme::{Theme, Typography, shape};
-use crate::ui::{filled_button, icon, switch, text_button};
+use crate::theme::{Theme, Typography, ic, shape, sp};
+use crate::ui::{filled_button, icon, icon_button, switch, text_button};
 
 /// Accueil du Chrome Web Store.
 const STORE_URL: &str = "https://chromewebstore.google.com/category/extensions";
 
-/// État de la page des extensions.
+/// État des extensions dans cette fenêtre.
 #[derive(Default)]
 pub(super) struct ExtensionsState {
     pub list: Vec<ExtensionInfo>,
+    /// Identifiant d'exécution WebView2 (`chrome-extension://<id>`) par dossier d'extension.
+    pub runtime_ids: HashMap<String, String>,
+    /// Extension dont le popup flottant est ouvert.
+    pub open_popup: Option<String>,
     /// Installation en cours (nom affiché).
     pub busy: Option<String>,
     /// Dernier message : (succès, texte).
@@ -33,6 +44,297 @@ impl Browser {
     /// Relit les extensions installées.
     pub(super) fn refresh_extensions(&mut self) {
         self.extensions.list = extensions::list(&self.extensions_profile());
+    }
+
+    pub(super) fn is_extension_pinned(&self, id: &str) -> bool {
+        self.settings().pinned_extensions.iter().any(|pinned| pinned == id)
+    }
+
+    /// Épingle ou désépingle une extension dans la barre d'outils.
+    pub(super) fn toggle_pin_extension(&mut self, id: &str, cx: &mut Context<Self>) {
+        let id = id.to_owned();
+        self.update_settings(cx, |s| {
+            if let Some(pos) = s.pinned_extensions.iter().position(|p| *p == id) {
+                s.pinned_extensions.remove(pos);
+            } else {
+                s.pinned_extensions.push(id.clone());
+            }
+        });
+    }
+
+    /// Ferme le popup flottant d'extension s'il est ouvert.
+    pub(super) fn close_extension_popup(&mut self, cx: &mut Context<Self>) {
+        if self.extensions.open_popup.take().is_some() {
+            self.send(ShellMsg::CloseExtensionPopup);
+            cx.notify();
+        }
+    }
+
+    /// Adresse `chrome-extension://<id>/<page>` du popup ou des options, et si c'est un popup.
+    pub(super) fn extension_page_url(&self, info: &ExtensionInfo) -> Option<(String, bool)> {
+        let runtime_id = self.extensions.runtime_ids.get(&info.id)?;
+        if let Some(popup) = &info.popup_path {
+            Some((format!("chrome-extension://{runtime_id}/{popup}"), true))
+        } else {
+            info.options_path.as_ref().map(|options| (format!("chrome-extension://{runtime_id}/{options}"), false))
+        }
+    }
+
+    /// Clic sur une extension (épinglée ou dans le panneau Extensions) : ouvre son
+    /// popup flottant sous la barre d'outils, ou sa page dans un onglet.
+    pub(super) fn trigger_extension(
+        &mut self,
+        id: &str,
+        right_x_logical: Pixels,
+        in_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !in_tab && self.extensions.open_popup.as_deref() == Some(id) {
+            self.close_extension_popup(cx);
+            return;
+        }
+        self.close_overlay(cx);
+        if self.settings().engine != EngineKind::System || !self.settings().webview_extensions {
+            self.show_page(InternalPage::Extensions, window, cx);
+            return;
+        }
+        let Some(info) = self.extensions.list.iter().find(|e| e.id == id && e.enabled).cloned() else {
+            self.show_page(InternalPage::Extensions, window, cx);
+            return;
+        };
+        if let Some((url, is_popup)) = self.extension_page_url(&info) {
+            if is_popup && !in_tab && self.shows_web_content() {
+                let scale = window.scale_factor();
+                let right_x = (f32::from(right_x_logical) * scale).round() as i32 - self.content_rect.get().x;
+                self.extensions.open_popup = Some(id.to_owned());
+                self.send(ShellMsg::OpenExtensionPopup { url, right_x });
+                cx.notify();
+            } else {
+                self.close_extension_popup(cx);
+                self.open_url_in_new_tab(url, window, cx);
+            }
+        } else if info.popup_path.is_some() || info.options_path.is_some() {
+            // Le moteur WebView2 n'a pas encore chargé d'onglet web (donc pas encore synchronisé les extensions).
+            self.notice = Some("Ouvrez une page web ou redémarrez le moteur pour charger les extensions.".into());
+            self.show_page(InternalPage::Extensions, window, cx);
+        } else {
+            self.show_page(InternalPage::Extensions, window, cx);
+        }
+    }
+
+    /// Boutons des extensions épinglées dans la barre d'outils.
+    pub(super) fn render_pinned_extensions(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let theme = Theme::get(cx);
+        let pinned = self.settings().pinned_extensions.clone();
+        let mut buttons = Vec::new();
+        for (index, id) in pinned.into_iter().enumerate() {
+            let Some(ext) = self.extensions.list.iter().find(|e| e.id == id && e.enabled).cloned() else {
+                continue;
+            };
+            let active = self.extensions.open_popup.as_deref() == Some(id.as_str());
+            let image = ext.icon_png.as_deref().and_then(crate::ui::png_image);
+            let hover = theme.hover(theme.on_surface_variant);
+            let click_id = id.clone();
+            let menu_id = id.clone();
+            let mut button = div()
+                .id(("pinned-ext", index))
+                .occlude()
+                .size(sp(34.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .tooltip(crate::ui::tooltip(ext.name.clone()))
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    this.trigger_extension(&click_id, event.position().x + sp(17.), false, window, cx);
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        this.open_overlay(
+                            OverlayKind::ExtensionItem(menu_id.clone()),
+                            point(event.position.x, event.position.y + sp(12.)),
+                            Anchor::TopRight,
+                            cx,
+                        );
+                    }),
+                )
+                .child(match image {
+                    Some(image) => img(image).size(ic(18.)).flex_none().into_any_element(),
+                    None => icon(Icon::Extension, ic(18.), theme.on_surface_variant).into_any_element(),
+                });
+            button = if active {
+                button.bg(theme.secondary_container)
+            } else {
+                button.hover(move |s| s.bg(hover))
+            };
+            buttons.push(button.into_any_element());
+        }
+        buttons
+    }
+
+    /// Bouton « Extensions » (pièce de puzzle) dans la barre d'outils.
+    pub(super) fn render_extensions_button(&mut self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        if self.settings().engine != EngineKind::System && self.extensions.list.is_empty() {
+            return None;
+        }
+        let theme = Theme::get(cx);
+        Some(
+            icon_button("extensions-button", Icon::Extension, &theme)
+                .occlude()
+                .tooltip(crate::ui::tooltip("Extensions"))
+                .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                    this.refresh_extensions();
+                    let position = event.position();
+                    this.toggle_overlay(
+                        OverlayKind::Extensions,
+                        point(position.x + sp(18.), position.y + sp(20.)),
+                        Anchor::TopRight,
+                        cx,
+                    );
+                })),
+        )
+    }
+
+    /// Panneau rapide du bouton « Extensions » : liste, ouverture et épinglage.
+    pub(super) fn render_extensions_panel(&mut self, cx: &mut Context<Self>) -> Div {
+        let theme = Theme::get(cx);
+        let system = self.settings().engine == EngineKind::System;
+        let enabled_list: Vec<ExtensionInfo> = self.extensions.list.iter().filter(|e| e.enabled).cloned().collect();
+        let disabled_count = self.extensions.list.len().saturating_sub(enabled_list.len());
+
+        let mut body = div().w(px(340.)).flex().flex_col().py(sp(8.)).child(
+            div()
+                .px(sp(16.))
+                .py(sp(6.))
+                .flex()
+                .items_center()
+                .child(div().flex_1().title_small().child("Extensions"))
+                .child(text_button("extensions-panel-manage", "Gérer", theme.primary).on_click(cx.listener(
+                    |this, _: &ClickEvent, window, cx| {
+                        this.close_overlay(cx);
+                        this.show_page(InternalPage::Extensions, window, cx);
+                    },
+                ))),
+        );
+
+        if !system {
+            body = body.child(
+                div()
+                    .mx(sp(12.))
+                    .my(sp(4.))
+                    .p(sp(10.))
+                    .rounded(shape::SMALL)
+                    .bg(theme.secondary_container)
+                    .text_color(theme.on_secondary_container)
+                    .body_small()
+                    .child("Les extensions fonctionnent avec le WebView du système (Réglages › Moteur de rendu)."),
+            );
+        }
+
+        if enabled_list.is_empty() {
+            body = body.child(
+                div()
+                    .px(sp(16.))
+                    .py(sp(12.))
+                    .flex()
+                    .flex_col()
+                    .gap(sp(8.))
+                    .child(
+                        div()
+                            .body_medium()
+                            .text_color(theme.on_surface_variant)
+                            .child("Aucune extension active."),
+                    )
+                    .child(
+                        text_button("extensions-panel-store", "Parcourir le Chrome Web Store", theme.primary).on_click(
+                            cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.close_overlay(cx);
+                                this.open_url_in_new_tab(STORE_URL.to_owned(), window, cx);
+                            }),
+                        ),
+                    ),
+            );
+        }
+
+        let hover = theme.hover(theme.on_surface);
+        for (index, ext) in enabled_list.into_iter().enumerate() {
+            let pinned = self.is_extension_pinned(&ext.id);
+            let image = ext.icon_png.as_deref().and_then(crate::ui::png_image);
+            let open_id = ext.id.clone();
+            let pin_id = ext.id.clone();
+            let pin_icon = if pinned { Icon::KeepFill } else { Icon::Keep };
+            let pin_color = if pinned { theme.primary } else { theme.on_surface_variant };
+            let pin_tip = if pinned { "Désépingler de la barre d'outils" } else { "Épingler dans la barre d'outils" };
+            let pin_hover = theme.hover(pin_color);
+            body = body.child(
+                div()
+                    .id(("ext-panel-row", index))
+                    .w_full()
+                    .px(sp(12.))
+                    .py(sp(6.))
+                    .flex()
+                    .items_center()
+                    .gap(sp(10.))
+                    .rounded(shape::SMALL)
+                    .hover(move |s| s.bg(hover))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        this.trigger_extension(&open_id, event.position().x + sp(120.), false, window, cx);
+                    }))
+                    .child(match image {
+                        Some(image) => img(image).size(ic(22.)).flex_none().into_any_element(),
+                        None => icon(Icon::Extension, ic(22.), theme.on_surface_variant).into_any_element(),
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().truncate().body_medium().text_color(theme.on_surface).child(ext.name))
+                            .children((!ext.version.is_empty()).then(|| {
+                                div().truncate().body_small().text_color(theme.on_surface_variant).child(ext.version)
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id(("ext-panel-pin", index))
+                            .size(sp(32.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .hover(move |s| s.bg(pin_hover))
+                            .tooltip(crate::ui::tooltip(pin_tip))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_pin_extension(&pin_id, cx);
+                            }))
+                            .child(icon(pin_icon, ic(18.), pin_color)),
+                    ),
+            );
+        }
+
+        if disabled_count > 0 {
+            body = body.child(
+                div()
+                    .px(sp(16.))
+                    .pt(sp(6.))
+                    .pb(sp(2.))
+                    .body_small()
+                    .text_color(theme.on_surface_variant)
+                    .child(format!(
+                        "{disabled_count} extension{} désactivée{}",
+                        if disabled_count > 1 { "s" } else { "" },
+                        if disabled_count > 1 { "s" } else { "" },
+                    )),
+            );
+        }
+
+        body
     }
 
     /// Les extensions ont changé : le WebView du système les recharge au
@@ -219,9 +521,12 @@ impl Browser {
         }
         for (index, extension) in self.extensions.list.clone().into_iter().enumerate() {
             let image = extension.icon_png.as_deref().and_then(crate::ui::png_image);
-            let (toggle_id, remove_id) = (extension.id.clone(), extension.id.clone());
+            let (pin_id, toggle_id, remove_id) = (extension.id.clone(), extension.id.clone(), extension.id.clone());
             let enabled = extension.enabled;
+            let pinned = self.is_extension_pinned(&extension.id);
             let store = extension.store_url.clone();
+            let pin_color = if pinned { theme.primary } else { theme.on_surface_variant };
+            let pin_hover = theme.hover(pin_color);
             list = list.child(
                 div()
                     .w_full()
@@ -256,6 +561,26 @@ impl Browser {
                                 div().body_small().text_color(theme.error).child("Manifest V2 : Chrome ne le prend plus en charge, elle peut ne pas fonctionner.")
                             })),
                     )
+                    .children(enabled.then(|| {
+                        div()
+                            .id(("extension-pin", index))
+                            .size(sp(34.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .hover(move |s| s.bg(pin_hover))
+                            .tooltip(crate::ui::tooltip(if pinned {
+                                "Désépingler de la barre d'outils"
+                            } else {
+                                "Épingler dans la barre d'outils"
+                            }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.toggle_pin_extension(&pin_id, cx);
+                            }))
+                            .child(icon(if pinned { Icon::KeepFill } else { Icon::Keep }, ic(18.), pin_color))
+                    }))
                     .children(store.map(|url| {
                         text_button(("extension-store", index), "Fiche", theme.primary).on_click(cx.listener(
                             move |this, _: &ClickEvent, window, cx| this.open_url_in_new_tab(url.clone(), window, cx),
@@ -280,8 +605,7 @@ impl Browser {
             );
         }
         let note = div().w_full().pb(px(24.)).body_small().text_color(theme.on_surface_variant).child(
-            "Les extensions bloquent, modifient ou complètent les pages (uBlock Origin, gestionnaires de mots de passe…). \
-             Leurs boutons et fenêtres surgissantes ne sont pas encore affichés par TitanFox.",
+            "Épinglez une extension (icône épingle ou bouton Extensions de la barre d'outils) pour accéder directement à son interface.",
         );
 
         div().size_full().child(

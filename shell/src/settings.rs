@@ -252,6 +252,8 @@ pub struct Settings {
     pub engine: EngineKind,
     /// Extensions du dossier `extensions` du profil (WebView du système).
     pub webview_extensions: bool,
+    /// Identifiants des extensions épinglées dans la barre d'outils.
+    pub pinned_extensions: Vec<String>,
     /// Zoom des pages sans zoom propre (1.0 = 100 %).
     pub default_zoom: f32,
     /// Chaque site garde le zoom choisi la dernière fois.
@@ -300,6 +302,7 @@ impl Default for Settings {
             inspector_height: 0.4,
             engine: EngineKind::default(),
             webview_extensions: false,
+            pinned_extensions: Vec::new(),
             default_zoom: 1.0,
             zoom_per_site: true,
             download_dir: None,

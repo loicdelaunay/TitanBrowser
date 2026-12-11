@@ -590,6 +590,8 @@ impl Browser {
             }))
             .children(self.render_update_chip(cx))
             .children(self.render_download_button(cx))
+            .children(self.render_pinned_extensions(cx))
+            .children(self.render_extensions_button(cx))
             .child(self.render_shield(cx))
             .child(
                 icon_button("bookmarks", Icon::Bookmarks, &theme)

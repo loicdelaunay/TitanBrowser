@@ -135,6 +135,10 @@ pub(super) enum OverlayKind {
     Site,
     /// Derniers téléchargements.
     Downloads,
+    /// Panneau des extensions installées (ouverture et épinglage).
+    Extensions,
+    /// Menu contextuel d'une extension épinglée dans la barre d'outils.
+    ExtensionItem(String),
 }
 
 /// Famille de panneau : un second clic sur le bouton qui l'a ouvert le ferme.
@@ -143,6 +147,7 @@ pub(super) enum Tag {
     AppMenu,
     Adblock,
     Downloads,
+    Extensions,
     Other,
 }
 
@@ -152,6 +157,7 @@ impl OverlayKind {
             Self::AppMenu => Tag::AppMenu,
             Self::Adblock => Tag::Adblock,
             Self::Downloads => Tag::Downloads,
+            Self::Extensions => Tag::Extensions,
             _ => Tag::Other,
         }
     }
@@ -186,6 +192,7 @@ const REOPEN_GUARD: Duration = Duration::from_millis(300);
 
 impl Browser {
     pub(super) fn open_overlay(&mut self, kind: OverlayKind, position: Point<Pixels>, anchor: Anchor, cx: &mut Context<Self>) {
+        self.close_extension_popup(cx);
         self.close_overlay(cx);
         self.overlay = Some(Overlay { kind, position, anchor });
         cx.notify();
@@ -282,6 +289,7 @@ impl Browser {
         let panel = match &overlay.kind {
             OverlayKind::Adblock => self.render_adblock_panel(window, cx),
             OverlayKind::Downloads => self.render_downloads_panel(cx),
+            OverlayKind::Extensions => self.render_extensions_panel(cx),
             OverlayKind::Select(_) => self.render_select_popup(window, cx),
             _ => {
                 let entries = self.menu_entries(window, cx);
@@ -314,7 +322,8 @@ impl Browser {
                 self.page_menu(tab, items, link, image, x, y)
             },
             OverlayKind::Site => self.site_menu(),
-            OverlayKind::Adblock | OverlayKind::Select(_) | OverlayKind::Downloads => Vec::new(),
+            OverlayKind::ExtensionItem(id) => self.extension_item_menu(id.clone()),
+            OverlayKind::Adblock | OverlayKind::Select(_) | OverlayKind::Downloads | OverlayKind::Extensions => Vec::new(),
         }
     }
 

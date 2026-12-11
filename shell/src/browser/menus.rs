@@ -768,4 +768,34 @@ impl Browser {
             self.reload(cx);
         }
     }
+
+    // --- Menu contextuel d'une extension épinglée ----------------------------
+
+    pub(super) fn extension_item_menu(&self, id: String) -> Vec<MenuEntry> {
+        let pinned = self.is_extension_pinned(&id);
+        let (open_id, tab_id, pin_id) = (id.clone(), id.clone(), id);
+        vec![
+            MenuItem::new("Ouvrir", move |this, window, cx| {
+                this.trigger_extension(&open_id, window.viewport_size().width - sp(100.), false, window, cx);
+            })
+            .icon(Icon::Extension)
+            .into(),
+            MenuItem::new("Ouvrir dans un onglet", move |this, window, cx| {
+                this.trigger_extension(&tab_id, window.viewport_size().width - sp(100.), true, window, cx);
+            })
+            .icon(Icon::OpenInNew)
+            .into(),
+            MenuItem::new(if pinned { "Désépingler" } else { "Épingler" }, move |this, _, cx| {
+                this.toggle_pin_extension(&pin_id, cx);
+            })
+            .icon(if pinned { Icon::KeepFill } else { Icon::Keep })
+            .into(),
+            MenuEntry::Separator,
+            MenuItem::new("Gérer les extensions", |this, window, cx| {
+                this.show_page(InternalPage::Extensions, window, cx);
+            })
+            .icon(Icon::Settings)
+            .into(),
+        ]
+    }
 }

@@ -63,6 +63,10 @@ pub struct ExtensionInfo {
     pub path: PathBuf,
     /// Page du Chrome Web Store, si l'identifiant en vient.
     pub store_url: Option<String>,
+    /// Chemin relatif du popup (`action.default_popup` / `browser_action.default_popup`), s'il existe.
+    pub popup_path: Option<String>,
+    /// Chemin relatif de la page d'options (`options_ui.page` / `options_page`), s'il existe.
+    pub options_path: Option<String>,
 }
 
 /// Vrai pour un identifiant du Chrome Web Store : exactement 32 lettres de `a` à `p`.
@@ -441,6 +445,21 @@ pub fn read_extension(dir: &Path, enabled: bool) -> Result<ExtensionInfo> {
         .and_then(|version| u32::try_from(version).ok())
         .unwrap_or(0);
     let store_url = is_store_id(&id).then(|| format!("https://chromewebstore.google.com/detail/{id}"));
+    let popup_path = manifest_page(
+        dir,
+        ["action", "browser_action", "page_action"]
+            .into_iter()
+            .filter_map(|key| manifest.get(key)?.get("default_popup")?.as_str()),
+    );
+    let options_path = manifest_page(
+        dir,
+        [
+            manifest.get("options_ui").and_then(|o| o.get("page")).and_then(Value::as_str),
+            manifest.get("options_page").and_then(Value::as_str),
+        ]
+        .into_iter()
+        .flatten(),
+    );
     Ok(ExtensionInfo {
         name,
         version: text("version"),
@@ -450,8 +469,27 @@ pub fn read_extension(dir: &Path, enabled: bool) -> Result<ExtensionInfo> {
         manifest_version,
         path: dir.to_path_buf(),
         store_url,
+        popup_path,
+        options_path,
         id,
     })
+}
+
+/// Premier chemin de page HTML valide du manifest (popup ou options), normalisé
+/// pour `chrome-extension://<id>/<chemin>`.
+fn manifest_page<'a>(dir: &Path, candidates: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    for raw in candidates {
+        let trimmed = raw.trim().trim_start_matches(['/', '\\']);
+        if trimmed.is_empty() {
+            continue;
+        }
+        // Ignore une éventuelle chaîne de requête ou ancre pour vérifier le fichier.
+        let file_part = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+        if safe_join(dir, file_part).is_some_and(|p| p.is_file()) {
+            return Some(trimmed.replace('\\', "/"));
+        }
+    }
+    None
 }
 
 /// JSON tolérant : marque BOM et commentaires `//` ou `/* */` hors chaînes.
@@ -974,6 +1012,23 @@ mod tests {
         assert_eq!(store_id_from_crx_download_url(&removed).as_deref(), Some(bitwarden));
         assert_eq!(store_id_from_crx_download_url(&crx_url(UBLOCK)).as_deref(), Some(UBLOCK));
         assert_eq!(store_id_from_crx_download_url("https://example.org/file.crx?id=nngceckbapebfimnlniiiahkandclblb"), None);
+    }
+
+    #[test]
+    fn extensions_manifest_popup_and_options_are_detected() {
+        let dir = TempDir::new();
+        let ext = dir.0.join("demo");
+        fs::create_dir_all(ext.join("popup")).unwrap();
+        fs::write(ext.join("popup/index.html"), "<!doctype html><p>ok</p>").unwrap();
+        fs::write(ext.join("options.html"), "<!doctype html><p>opt</p>").unwrap();
+        fs::write(
+            ext.join("manifest.json"),
+            r#"{"manifest_version":3,"name":"Demo","version":"1.0","action":{"default_popup":"/popup/index.html?v=1"},"options_ui":{"page":"options.html"}}"#,
+        )
+        .unwrap();
+        let info = read_extension(&ext, true).unwrap();
+        assert_eq!(info.popup_path.as_deref(), Some("popup/index.html?v=1"));
+        assert_eq!(info.options_path.as_deref(), Some("options.html"));
     }
 
     #[test]

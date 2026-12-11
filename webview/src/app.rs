@@ -7,7 +7,7 @@
 //! [`UserEvent`] quand il faut modifier la liste des onglets.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -19,18 +19,24 @@ use titanfox_host::{platform, shortcuts};
 use titanfox_ipc::{ENGINE_TAB_ID_BASE, EngineMsg, LoadState, Rect, ShellMsg, Shortcut, TabId};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, CapturePreviewCompletedHandler,
-    ClearBrowsingDataCompletedHandler, ContainsFullScreenElementChangedEventHandler,
-    DownloadStartingEventHandler, ExecuteScriptCompletedHandler, FaviconChangedEventHandler,
-    FocusChangedEventHandler, GetCookiesCompletedHandler, GetFaviconCompletedHandler,
-    HistoryChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
-    IsMutedChangedEventHandler, LaunchingExternalUriSchemeEventHandler,
-    PermissionRequestedEventHandler, SourceChangedEventHandler, WebResourceRequestedEventHandler,
-    WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler, take_pwstr,
+    AcceleratorKeyPressedEventHandler, BrowserExtensionRemoveCompletedHandler,
+    CapturePreviewCompletedHandler, ClearBrowsingDataCompletedHandler,
+    ContainsFullScreenElementChangedEventHandler, DownloadStartingEventHandler,
+    ExecuteScriptCompletedHandler, FaviconChangedEventHandler, FocusChangedEventHandler,
+    GetCookiesCompletedHandler, GetFaviconCompletedHandler, HistoryChangedEventHandler,
+    IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEventHandler,
+    LaunchingExternalUriSchemeEventHandler, PermissionRequestedEventHandler,
+    ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
+    SourceChangedEventHandler, WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler,
+    ZoomFactorChangedEventHandler, take_pwstr,
 };
+use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{IStream, STREAM_SEEK_SET};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows::Win32::UI::Shell::SHCreateMemStream;
+use windows::Win32::UI::WindowsAndMessaging::{
+    HWND_TOP, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos,
+};
 use windows::core::{BOOL, HSTRING, Interface, PWSTR};
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
@@ -59,6 +65,8 @@ pub enum UserEvent {
     Magnet { id: TabId, url: String },
     /// Des fenêtres ouvertes par une page attendent d'être ajoutées aux onglets.
     AdoptPopups,
+    /// Le popup d'extension a demandé sa fermeture (`window.close`).
+    CloseExtensionPopup,
 }
 
 pub fn run() -> Result<(), String> {
@@ -151,6 +159,7 @@ impl ApplicationHandler<UserEvent> for App {
     fn exiting(&mut self, _: &ActiveEventLoop) {
         // Les WebView sont fermées avant la fenêtre qui les contient.
         if let Some(engine) = self.engine.as_mut() {
+            engine.extension_popup = None;
             engine.tabs.clear();
         }
     }
@@ -540,6 +549,10 @@ struct Engine {
     /// Créé au premier onglet, quand les options sont connues.
     context: Option<WebContext>,
     tabs: HashMap<TabId, Tab>,
+    /// Popup flottant d'une extension Chrome (ex. Bitwarden), posé au-dessus de la page.
+    extension_popup: Option<WebView>,
+    /// Extensions déjà synchronisées avec le profil WebView2.
+    extensions_synced: bool,
     active: Option<TabId>,
     visible: bool,
     dark: bool,
@@ -590,6 +603,8 @@ impl Engine {
             proxy,
             context: None,
             tabs: HashMap::new(),
+            extension_popup: None,
+            extensions_synced: false,
             active: None,
             visible: false,
             dark: false,
@@ -633,7 +648,7 @@ impl Engine {
             self.context = Some(WebContext::new(Some(folder)));
         }
         let bounds = self.full_bounds();
-        let extensions = self.extensions_dir();
+        let extensions_enabled = self.config.extensions && !self.config.private;
         let visible = !background && self.visible;
         let shared = self.shared.clone();
 
@@ -644,13 +659,19 @@ impl Engine {
             .with_visible(visible)
             .with_focused(false)
             .with_additional_browser_args(args);
-        if let Some(folder) = extensions {
-            builder = builder.with_browser_extensions_enabled(true).with_extensions_path(folder);
+        if extensions_enabled {
+            builder = builder.with_browser_extensions_enabled(true);
         }
         let webview = builder.build_as_child(&*self.window).map_err(|e| format!("création de la WebView : {e}"))?;
         let core = webview.webview();
         let controller = webview.controller();
         self.shared.environment.borrow_mut().get_or_insert_with(|| webview.environment());
+        if !self.extensions_synced {
+            self.extensions_synced = true;
+            if extensions_enabled {
+                self.sync_extensions(&core);
+            }
+        }
         if let Err(error) = Self::attach_events(&self.shared, id, &core, &controller) {
             eprintln!("titanfox-webview : événements de l'onglet {id} : {error}");
         }
@@ -661,14 +682,191 @@ impl Engine {
         Ok(())
     }
 
-    /// Dossier des extensions, s'il est demandé et non vide.
-    fn extensions_dir(&self) -> Option<PathBuf> {
-        if !self.config.extensions || self.config.private {
-            return None;
+    /// Synchronise `<profil>/extensions/` avec le profil WebView2 : ajoute chaque
+    /// extension active, remonte son identifiant d'exécution au shell, et retire
+    /// celles qui ont été désactivées ou supprimées.
+    fn sync_extensions(&self, core: &ICoreWebView2) {
+        let profile = unsafe {
+            core.cast::<ICoreWebView2_13>()
+                .and_then(|c| c.Profile())
+                .and_then(|p| p.cast::<ICoreWebView2Profile7>())
+        };
+        let Ok(profile) = profile else { return };
+        let dir = self.config.profile_dir.join("extensions");
+        let folders: Vec<(String, PathBuf)> = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path();
+                if path.is_dir() && path.join("manifest.json").is_file() {
+                    Some((entry.file_name().to_string_lossy().into_owned(), path))
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        fn prune_stale(profile: &ICoreWebView2Profile7, kept: Rc<RefCell<HashSet<String>>>) {
+            let _ = unsafe {
+                profile.GetBrowserExtensions(&ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(
+                    move |result, list| {
+                        let (Ok(()), Some(list)) = (result, list) else { return Ok(()) };
+                        let mut count = 0u32;
+                        list.Count(&mut count)?;
+                        let kept = kept.borrow();
+                        for index in 0..count {
+                            if let Ok(ext) = list.GetValueAtIndex(index) {
+                                let mut id_pwstr = PWSTR::null();
+                                if ext.Id(&mut id_pwstr).is_ok() {
+                                    let id = take_pwstr(id_pwstr);
+                                    if !id.is_empty() && !kept.contains(&id) {
+                                        let _ = ext.Remove(&BrowserExtensionRemoveCompletedHandler::create(Box::new(
+                                            |_| Ok(()),
+                                        )));
+                                    }
+                                }
+                            }
+                        }
+                        Ok(())
+                    },
+                )))
+            };
         }
-        let folder = self.config.profile_dir.join("extensions");
-        let has_any = std::fs::read_dir(&folder).is_ok_and(|mut entries| entries.any(|e| e.is_ok_and(|e| e.path().is_dir())));
-        has_any.then_some(folder)
+
+        let kept = Rc::new(RefCell::new(HashSet::<String>::new()));
+        if folders.is_empty() {
+            prune_stale(&profile, kept);
+            return;
+        }
+        let remaining = Rc::new(Cell::new(folders.len()));
+        for (folder, path) in folders {
+            let shared = self.shared.clone();
+            let kept_cb = kept.clone();
+            let remaining_cb = remaining.clone();
+            let profile_for_cb = profile.clone();
+            let path_hs = HSTRING::from(path.as_os_str());
+            let started = unsafe {
+                profile.AddBrowserExtension(
+                    &path_hs,
+                    &ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |result, ext| {
+                        if result.is_ok()
+                            && let Some(ext) = ext
+                        {
+                            let mut id_pwstr = PWSTR::null();
+                            if ext.Id(&mut id_pwstr).is_ok() {
+                                let runtime_id = take_pwstr(id_pwstr);
+                                if !runtime_id.is_empty() {
+                                    kept_cb.borrow_mut().insert(runtime_id.clone());
+                                    shared.send(&EngineMsg::ExtensionLoaded {
+                                        folder: folder.clone(),
+                                        runtime_id,
+                                    });
+                                }
+                            }
+                        }
+                        let left = remaining_cb.get().saturating_sub(1);
+                        remaining_cb.set(left);
+                        if left == 0 {
+                            prune_stale(&profile_for_cb, kept_cb.clone());
+                        }
+                        Ok(())
+                    })),
+                )
+            };
+            if started.is_err() {
+                let left = remaining.get().saturating_sub(1);
+                remaining.set(left);
+                if left == 0 {
+                    prune_stale(&profile, kept.clone());
+                }
+            }
+        }
+    }
+
+    /// Ouvre le popup d'une extension Chrome (ex. Bitwarden) en surimpression
+    /// en haut à droite de la zone de page, sous son icône de barre d'outils.
+    fn open_extension_popup(&mut self, url: &str, right_x: i32) {
+        self.extension_popup = None;
+        let args = browser_args(&self.config.gpu, self.smooth_scrolling);
+        if self.context.is_none() {
+            let mut name = data_folder(&self.config.gpu, self.smooth_scrolling);
+            if self.config.private {
+                name.push_str("-private");
+            }
+            self.context = Some(WebContext::new(Some(self.config.profile_dir.join(name))));
+        }
+        let (content_w, content_h) = self.shared.content_size.get().unwrap_or_else(|| {
+            let size = self.window.inner_size();
+            (size.width, size.height)
+        });
+        let scale = self.window.scale_factor();
+        let width = ((400.0 * scale).round() as u32).min(content_w.saturating_sub(16).max(200));
+        let height = ((580.0 * scale).round() as u32).min(content_h.saturating_sub(16).max(200));
+        let max_x = (content_w as i32 - width as i32 - 8).max(0);
+        let x = (right_x - width as i32).clamp(8.min(max_x), max_x);
+        let bounds = wry::Rect {
+            position: PhysicalPosition::new(x, 0).into(),
+            size: PhysicalSize::new(width.max(1), height.max(1)).into(),
+        };
+        let theme = if self.dark { wry::Theme::Dark } else { wry::Theme::Light };
+        let opener = self.active.unwrap_or(1);
+        let proxy = self.proxy.clone();
+        let close_proxy = self.proxy.clone();
+        let Some(context) = self.context.as_mut() else { return };
+        let mut builder = WebViewBuilder::new_with_web_context(context)
+            .with_url(url)
+            .with_bounds(bounds)
+            .with_visible(true)
+            .with_focused(true)
+            .with_devtools(true)
+            .with_theme(theme)
+            .with_browser_accelerator_keys(true)
+            .with_default_context_menus(true)
+            .with_additional_browser_args(args)
+            .with_new_window_req_handler(move |target_url, _| {
+                if target_url.starts_with("http://")
+                    || target_url.starts_with("https://")
+                    || target_url.starts_with("chrome-extension://")
+                {
+                    let _ = proxy.send_event(UserEvent::OpenTab { opener, url: target_url, background: false });
+                }
+                NewWindowResponse::Deny
+            });
+        if self.config.extensions && !self.config.private {
+            builder = builder.with_browser_extensions_enabled(true);
+        }
+        match builder.build_as_child(&*self.window) {
+            Ok(webview) => {
+                let core = webview.webview();
+                let controller = webview.controller();
+                let mut token = Default::default();
+                unsafe {
+                    let _ = core.add_WindowCloseRequested(
+                        &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+                            let _ = close_proxy.send_event(UserEvent::CloseExtensionPopup);
+                            Ok(())
+                        })),
+                        &mut token,
+                    );
+                    let mut hwnd = HWND::default();
+                    if controller.ParentWindow(&mut hwnd).is_ok() && !hwnd.is_invalid() {
+                        let _ = SetWindowPos(
+                            hwnd,
+                            Some(HWND_TOP),
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                        );
+                    }
+                }
+                let _ = webview.focus();
+                self.extension_popup = Some(webview);
+            },
+            Err(error) => eprintln!("titanfox-webview : popup d'extension : {error}"),
+        }
     }
 
     /// Événements de WebView2 que wry ne transmet pas.
@@ -982,6 +1180,7 @@ impl Engine {
     }
 
     fn activate(&mut self, id: TabId) {
+        self.extension_popup = None;
         if !self.tabs.contains_key(&id) {
             return;
         }
@@ -1021,6 +1220,9 @@ impl Engine {
         let visibility_changed = self.visible != visible;
         if visibility_changed {
             self.visible = visible;
+            if !visible {
+                self.extension_popup = None;
+            }
             platform::show(&self.window, visible);
             if let Some(tab) = self.active.and_then(|id| self.tabs.get(&id)) {
                 let _ = tab.webview.set_visible(visible);
@@ -1205,6 +1407,8 @@ impl Engine {
             | ShellMsg::SelectResult { .. }
             | ShellMsg::DialogResult { .. }
             | ShellMsg::FilesResult { .. } => {},
+            ShellMsg::OpenExtensionPopup { url, right_x } => self.open_extension_popup(&url, right_x),
+            ShellMsg::CloseExtensionPopup => self.extension_popup = None,
             ShellMsg::Shutdown => {},
         }
     }
@@ -1275,6 +1479,7 @@ impl Engine {
             UserEvent::Eval { request, result } => {
                 self.shared.send(&EngineMsg::EvalResult { request, result: Ok(result) });
             },
+            UserEvent::CloseExtensionPopup => self.extension_popup = None,
             UserEvent::Shell(_) | UserEvent::ShellGone => {},
         }
     }
