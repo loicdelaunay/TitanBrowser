@@ -23,8 +23,8 @@ publicités.
 - Icône de son sur les onglets avec clic pour couper/rétablir le son ; un onglet qui joue du son n'est pas mis en veille.
 - Autorisations des sites (caméra, micro, localisation, notifications…) : demande sous la barre d'adresse (Bloquer / Autoriser cette fois / Toujours), panneau du cadenas et gestion dans Réglages › Confidentialité.
 - Impression (`Ctrl+P`) et lecteur PDF intégré (WebView2, y compris depuis Servo via une fenêtre dédiée).
-- Réorganisation des favoris en glisser-déposer (barre et dossiers), renommage des favoris (clic droit et page Marque-pages) et trait d'insertion pour les onglets et les favoris.
-- Clic molette et `Ctrl+clic` sur un lien (pages web, barre de favoris, dossiers, marque-pages et historique) pour l'ouvrir dans un nouvel onglet en arrière-plan.
+- Réorganisation des favoris en glisser-déposer (barre et dossiers), renommage des favoris (clic droit et page Marque-pages), détachement d'un onglet dans une nouvelle fenêtre par glisser-déposer hors de la barre (ou clic droit) et trait d'insertion pour les onglets et les favoris.
+- Clic molette et `Ctrl+clic` sur un lien (pages web, barre de favoris, dossiers, marque-pages et historique) pour l'ouvrir dans un nouvel onglet en arrière-plan ; focus automatique sur la barre de recherche à l'ouverture d'un nouvel onglet.
 - Menu d'onglet : option « Ne jamais mettre en veille », conservée dans la session.
 
 ### Améliorations

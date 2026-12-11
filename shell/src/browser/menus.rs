@@ -49,6 +49,9 @@ impl Browser {
                 .shortcut("Ctrl+Maj+T")
                 .enabled(has_closed)
                 .into(),
+            MenuItem::new("Nouvelle fenêtre", |_, _, cx| crate::open_detached_window(Vec::new(), None, 1.0, cx))
+                .icon(Icon::OpenInNew)
+                .into(),
             MenuItem::new("Nouvelle fenêtre privée", |_, _, cx| crate::open_private_window(Vec::new(), cx))
                 .icon(Icon::Incognito)
                 .shortcut("Ctrl+Maj+N")
@@ -256,6 +259,14 @@ impl Browser {
         entries.push(MenuItem::new("Actualiser", move |this, _, cx| this.reload_tab(id, cx)).icon(Icon::Refresh).into());
         if !app {
             entries.push(MenuItem::new("Dupliquer", move |this, window, cx| this.duplicate_tab(id, window, cx)).icon(Icon::Tab).into());
+            entries.push(
+                MenuItem::new("Déplacer dans une nouvelle fenêtre", move |this, window, cx| {
+                    this.detach_tab(id, None, window, cx);
+                })
+                .icon(Icon::OpenInNew)
+                .enabled(others)
+                .into(),
+            );
         }
         entries.push(
             MenuItem::new("Mettre en veille", move |this, _, cx| {

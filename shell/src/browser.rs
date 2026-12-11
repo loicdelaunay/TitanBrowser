@@ -211,6 +211,8 @@ enum Fullscreen {
 pub enum Mode {
     /// Le navigateur, avec ses onglets.
     Main,
+    /// Fenêtre supplémentaire ouverte en détachant un onglet.
+    Window,
     /// Une application web installée, dans sa propre fenêtre.
     App(InstalledApp),
     /// Navigation privée : ni historique, ni session, ni cookies conservés.
@@ -452,6 +454,8 @@ pub struct Browser {
     permission_rect: Rc<Cell<Option<Rect>>>,
     /// Glisser-déposer d'un onglet : place d'insertion (0 … nombre d'onglets).
     tab_drop: Option<usize>,
+    /// Onglet actuellement saisi en glisser-déposer (détaché si lâché hors de la barre).
+    dragging_tab: Rc<Cell<Option<TabId>>>,
     /// Glisser-déposer d'un favori dans la barre.
     bar_drop: Option<bookmarks_bar::BarDrop>,
     /// Navigation privée : autorisations accordées « toujours », le temps de la fenêtre.
@@ -603,6 +607,7 @@ impl Browser {
             permission_prompts: Vec::new(),
             permission_rect: Rc::default(),
             tab_drop: None,
+            dragging_tab: Rc::default(),
             bar_drop: None,
             private_permissions: HashMap::new(),
             downloads_seen: false,
@@ -631,7 +636,7 @@ impl Browser {
                 }
                 this.refresh_launch_at_login();
             },
-            Mode::Private | Mode::Viewer { .. } => this.open_initial_tabs(initial),
+            Mode::Window | Mode::Private | Mode::Viewer { .. } => this.open_initial_tabs(initial),
         }
         this.saved_session = this.session_snapshot();
         this.refresh_extensions();
@@ -717,7 +722,7 @@ impl Browser {
     pub fn app_id(&self) -> Option<i64> {
         match &self.mode {
             Mode::App(app) => Some(app.id),
-            Mode::Main | Mode::Private | Mode::Viewer { .. } => None,
+            Mode::Main | Mode::Window | Mode::Private | Mode::Viewer { .. } => None,
         }
     }
 
@@ -832,6 +837,7 @@ impl Browser {
         };
         let (gpu, suffix) = match &self.mode {
             Mode::Main => (GpuPreference::Auto, String::new()),
+            Mode::Window => (GpuPreference::Auto, format!("-win-{window_id}")),
             Mode::App(app) => (app.gpu, format!("-app-{}", app.id)),
             Mode::Private => (GpuPreference::Auto, format!("-private-{window_id}")),
             Mode::Viewer { .. } => (GpuPreference::Auto, format!("-viewer-{window_id}")),
@@ -943,7 +949,7 @@ impl Browser {
         // Le choix enregistré dans Windows compte, pas seulement le réglage
         // de ce profil : il vaut pour l'exécutable du moteur.
         let requested = match &self.mode {
-            Mode::Main | Mode::Private | Mode::Viewer { .. } => {
+            Mode::Main | Mode::Window | Mode::Private | Mode::Viewer { .. } => {
                 engine_executable().map_or(GpuPreference::Auto, |exe| platform::gpu_preference_of(&exe))
             },
             Mode::App(app) => app.gpu,
@@ -1558,13 +1564,35 @@ impl Browser {
         cx.notify();
     }
 
-    /// Onglet lâché : il va à la place marquée par le trait d'insertion.
+    /// Onglet lâché dans la barre : il va à la place marquée par le trait d'insertion.
     fn drop_tab(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        self.dragging_tab.set(None);
         let Some(at) = self.tab_drop.take() else { return };
         let Some(from) = self.index_of(id) else { return };
         let to = if at > from { at - 1 } else { at };
         self.move_tab(from, to.min(self.tabs.len().saturating_sub(1)), window, cx);
         cx.notify();
+    }
+
+    /// Détache un onglet dans une nouvelle fenêtre du navigateur (glisser-déposer
+    /// hors de la barre d'onglets ou menu d'onglet).
+    fn detach_tab(&mut self, id: TabId, origin_px: Option<(i32, i32)>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_app() || self.tabs.len() <= 1 {
+            return;
+        }
+        let Some(index) = self.index_of(id) else { return };
+        let target_url = match &self.tabs[index].content {
+            TabContent::Web => self.tabs[index].url.clone(),
+            TabContent::Page(page) => page.url().to_owned(),
+        };
+        let urls = if target_url.is_empty() { Vec::new() } else { vec![target_url] };
+        let scale = window.scale_factor();
+        self.close_tab(index, window, cx);
+        if self.is_private() {
+            crate::open_private_window(urls, cx);
+        } else {
+            crate::open_detached_window(urls, origin_px, scale, cx);
+        }
     }
 
     fn duplicate_tab(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
@@ -1663,7 +1691,8 @@ impl Browser {
             input.set_text(omnibox::display_url(&self.tabs[index].url), cx)
         });
         if is_new_tab && self.visible {
-            self.new_tab_search.update(cx, |input, cx| input.focus_and_select_all(window, cx));
+            // Focus immédiat sur la barre de recherche / d'adresse (avec autocomplétion).
+            self.focus_address_bar(window, cx);
         } else {
             self.focus_content(window, cx);
         }
@@ -1675,7 +1704,7 @@ impl Browser {
     fn update_window_title(&self, window: &mut Window) {
         let title = match (&self.mode, self.tabs.get(self.active)) {
             (Mode::App(app), _) => app.name.clone(),
-            (Mode::Main, Some(tab)) => format!("{} — TitanFox", tab.display_title()),
+            (Mode::Main | Mode::Window, Some(tab)) => format!("{} — TitanFox", tab.display_title()),
             (Mode::Private, Some(tab)) => format!("{} — Navigation privée — TitanFox", tab.display_title()),
             (Mode::Viewer { .. }, Some(tab)) => format!("{} — TitanFox", tab.display_title()),
             (_, None) => "TitanFox".into(),
@@ -1693,8 +1722,8 @@ impl Browser {
         if index >= self.tabs.len() {
             return;
         }
-        if self.is_app() && self.tabs.len() == 1 {
-            // Fermer le dernier onglet d'une application ferme sa fenêtre.
+        if matches!(self.mode, Mode::App(_) | Mode::Window) && self.tabs.len() == 1 {
+            // Fermer le dernier onglet d'une application ou d'une fenêtre détachée ferme sa fenêtre.
             window.remove_window();
             return;
         }

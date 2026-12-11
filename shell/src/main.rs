@@ -125,7 +125,7 @@ fn main_window(cx: &mut App) -> Option<WindowHandle<Browser>> {
 pub fn open_viewer_window(url: String, print: bool, cx: &mut gpui::App) {
     cx.defer(move |cx| {
         let profile = cx.global::<AppProfile>().0.clone();
-        let options = window_options("TitanFox", true, cx);
+        let options = window_options("TitanFox", true, None, cx);
         cx.open_window(options, move |window, cx| {
             cx.new(|cx| Browser::new(Mode::Viewer { print }, vec![url], true, profile, window, cx))
         })
@@ -137,9 +137,26 @@ pub fn open_viewer_window(url: String, print: bool, cx: &mut gpui::App) {
 pub fn open_private_window(urls: Vec<String>, cx: &mut gpui::App) {
     cx.defer(move |cx| {
         let profile = cx.global::<AppProfile>().0.clone();
-        let options = window_options("Navigation privée — TitanFox", true, cx);
+        let options = window_options("Navigation privée — TitanFox", true, None, cx);
         cx.open_window(options, move |window, cx| {
             cx.new(|cx| Browser::new(Mode::Private, urls, true, profile, window, cx))
+        })
+        .detach_and_log_err(cx);
+    });
+}
+
+/// Ouvre une nouvelle fenêtre du navigateur avec un onglet détaché (glisser-déposer
+/// hors de la barre d'onglets ou menu « Déplacer dans une nouvelle fenêtre »).
+pub fn open_detached_window(urls: Vec<String>, origin_px: Option<(i32, i32)>, scale: f32, cx: &mut gpui::App) {
+    cx.defer(move |cx| {
+        let profile = cx.global::<AppProfile>().0.clone();
+        let origin = origin_px.map(|(x, y)| {
+            let scale = scale.max(0.5);
+            gpui::point(px((x as f32 / scale - 240.).max(0.)), px((y as f32 / scale - 20.).max(0.)))
+        });
+        let options = window_options("TitanFox", true, origin, cx);
+        cx.open_window(options, move |window, cx| {
+            cx.new(|cx| Browser::new(Mode::Window, urls, true, profile, window, cx))
         })
         .detach_and_log_err(cx);
     });
@@ -158,11 +175,15 @@ fn handle_request(request: Request, cx: &mut App) {
     }
 }
 
-fn window_options(title: &str, visible: bool, cx: &mut App) -> WindowOptions {
+fn window_options(title: &str, visible: bool, origin: Option<gpui::Point<gpui::Pixels>>, cx: &mut App) -> WindowOptions {
     // Pour les essais automatisés : ne pas prendre le focus de
     // l'application en cours d'utilisation.
     let activate = visible && std::env::var_os("TITANFOX_NO_ACTIVATE").is_none();
-    let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
+    let window_size = size(px(1280.), px(820.));
+    let bounds = match origin {
+        Some(origin) => Bounds::new(origin, window_size),
+        None => Bounds::centered(None, window_size, cx),
+    };
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
@@ -181,7 +202,7 @@ fn window_options(title: &str, visible: bool, cx: &mut App) -> WindowOptions {
 
 fn open_main_window(urls: Vec<String>, visible: bool, cx: &mut App) {
     let profile = cx.global::<AppProfile>().0.clone();
-    let options = window_options("TitanFox", visible, cx);
+    let options = window_options("TitanFox", visible, None, cx);
     cx.open_window(options, move |window, cx| {
         cx.new(|cx| Browser::new(Mode::Main, urls, visible, profile, window, cx))
     })
@@ -209,7 +230,7 @@ pub fn open_app_window(id: i64, cx: &mut App) {
         handle_request(Request::default(), cx);
         return;
     };
-    let options = window_options(&app.name, true, cx);
+    let options = window_options(&app.name, true, None, cx);
     cx.open_window(options, move |window, cx| {
         cx.new(|cx| Browser::new(Mode::App(app), Vec::new(), true, profile, window, cx))
     })

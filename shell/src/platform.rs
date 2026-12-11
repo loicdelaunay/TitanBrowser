@@ -47,14 +47,28 @@ mod imp {
     }
 
     pub fn focus_window(id: isize) {
+        if std::env::var_os("TITANFOX_NO_ACTIVATE").is_some() {
+            return;
+        }
+        use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
         let hwnd = HWND(id as *mut _);
         // SAFETY: `id` désigne la fenêtre du shell, créée par ce thread ;
         // un identifiant périmé fait seulement échouer l'appel.
         unsafe {
+            let _ = SetForegroundWindow(hwnd);
             if GetFocus() != hwnd {
                 let _ = SetFocus(Some(hwnd));
             }
         }
+    }
+
+    pub fn cursor_position() -> Option<(i32, i32)> {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+        let mut pt = POINT::default();
+        // SAFETY: `pt` est une variable locale valide.
+        unsafe { GetCursorPos(&mut pt).ok()? };
+        Some((pt.x, pt.y))
     }
 
     pub fn gpu_names() -> Vec<String> {
@@ -193,6 +207,10 @@ mod imp {
 
     pub fn focus_window(_id: isize) {}
 
+    pub fn cursor_position() -> Option<(i32, i32)> {
+        None
+    }
+
     pub fn gpu_names() -> Vec<String> {
         Vec::new()
     }
@@ -324,6 +342,11 @@ pub fn engine_for_gpu(engine: &Path, data_dir: &Path, gpu: GpuPreference) -> Pat
             engine.to_path_buf()
         },
     }
+}
+
+/// Position actuelle du curseur à l'écran (pixels physiques), si disponible.
+pub fn cursor_position() -> Option<(i32, i32)> {
+    imp::cursor_position()
 }
 
 /// Dossier « Téléchargements » de l'utilisateur.

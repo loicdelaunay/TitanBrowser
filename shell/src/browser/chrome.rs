@@ -84,6 +84,17 @@ pub(super) fn to_physical(bounds: Bounds<Pixels>, scale: f32) -> Rect {
 
 impl Browser {
     pub(super) fn render_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        // Fin d'un glisser-déposer d'onglet hors de la barre : on le détache
+        // dans une nouvelle fenêtre à l'endroit où l'utilisateur l'a lâché.
+        if !cx.has_active_drag()
+            && let Some(id) = self.dragging_tab.take()
+        {
+            let detached = self.tab_drop.take().is_none() && self.tabs.len() > 1 && !self.is_app();
+            if detached {
+                let cursor = crate::platform::cursor_position();
+                cx.defer_in(window, move |this, window, cx| this.detach_tab(id, cursor, window, cx));
+            }
+        }
         let theme = Theme::get(cx);
         let root = div()
             .relative()
@@ -324,9 +335,15 @@ impl Browser {
                     this.open_overlay(OverlayKind::Tab(id), event.position, Anchor::TopLeft, cx);
                 }),
             )
-            // Glisser-déposer : un trait montre où l'onglet ira ; il n'est
-            // déplacé qu'au moment où on le lâche.
-            .on_drag(dragged, |tab: &DraggedTab, _, _, cx| cx.new(|_| TabDragPreview(tab.clone())))
+            // Glisser-déposer : un trait montre où l'onglet ira ; lâché hors
+            // de la barre, l'onglet s'ouvre dans une nouvelle fenêtre.
+            .on_drag(dragged, {
+                let dragging = self.dragging_tab.clone();
+                move |tab: &DraggedTab, _, _, cx| {
+                    dragging.set(Some(tab.id));
+                    cx.new(|_| TabDragPreview(tab.clone()))
+                }
+            })
             .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<DraggedTab>, _, cx| {
                 let position = event.event.position;
                 if !event.bounds.contains(&position) {

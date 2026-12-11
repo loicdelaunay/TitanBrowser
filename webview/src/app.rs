@@ -332,6 +332,46 @@ const LINK_NEW_TAB_SCRIPT: &str = r#"(() => {
       openInNewTab(e);
     }
   }, true);
+  // WebView2 n'implémente pas `chrome.tabs.create` : pont pour les extensions
+  // (ex. Bitwarden : webauthn-fallback-connector, SSO, liens d'aide/réglages).
+  if (location.protocol === 'chrome-extension:' && window.ipc && typeof window.ipc.postMessage === 'function') {
+    window.chrome = window.chrome || {};
+    const origTabs = window.chrome.tabs;
+    const origCreate = origTabs && typeof origTabs.create === 'function' ? origTabs.create.bind(origTabs) : null;
+    function openViaHost(props, cb) {
+      const url = props && typeof props.url === 'string' ? props.url : '';
+      if (url && /^(https?|chrome-extension):/i.test(url)) {
+        const prefix = props.active === false ? '__tf_open_tab:' : '__tf_open_tab_fg:';
+        window.ipc.postMessage(prefix + url);
+      }
+      const fakeTab = { id: Date.now() % 1000000, url, active: props?.active !== false };
+      if (typeof cb === 'function') cb(fakeTab);
+      return Promise.resolve(fakeTab);
+    }
+    try {
+      if (!origCreate) {
+        window.chrome.tabs = Object.assign({}, origTabs || {}, { create: openViaHost });
+      } else {
+        window.chrome.tabs.create = function(props, cb) {
+          try {
+            const res = origCreate(props, (tab) => {
+              if (!tab || (window.chrome.runtime && window.chrome.runtime.lastError)) {
+                openViaHost(props, cb);
+              } else if (typeof cb === 'function') {
+                cb(tab);
+              }
+            });
+            if (res && typeof res.catch === 'function') {
+              return res.catch(() => openViaHost(props, cb));
+            }
+            return res;
+          } catch (_) {
+            return openViaHost(props, cb);
+          }
+        };
+      }
+    } catch (_) {}
+  }
 })();"#;
 
 /// Réglages et rappels communs à tous les onglets, ouverts par le shell ou
@@ -350,8 +390,11 @@ fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) 
         .with_hotkeys_zoom(true)
         .with_initialization_script(LINK_NEW_TAB_SCRIPT)
         .with_ipc_handler(move |request| {
-            if let Some(url) = request.body().strip_prefix("__tf_open_tab:") {
+            let body = request.body();
+            if let Some(url) = body.strip_prefix("__tf_open_tab:") {
                 let _ = ipc_proxy.send_event(UserEvent::OpenTab { opener: id, url: url.to_owned(), background: true });
+            } else if let Some(url) = body.strip_prefix("__tf_open_tab_fg:") {
+                let _ = ipc_proxy.send_event(UserEvent::OpenTab { opener: id, url: url.to_owned(), background: false });
             }
         })
         .with_document_title_changed_handler(move |title| {
@@ -811,7 +854,8 @@ impl Engine {
         };
         let theme = if self.dark { wry::Theme::Dark } else { wry::Theme::Light };
         let opener = self.active.unwrap_or(1);
-        let proxy = self.proxy.clone();
+        let popup_shared = self.shared.clone();
+        let ipc_proxy = self.proxy.clone();
         let close_proxy = self.proxy.clone();
         let Some(context) = self.context.as_mut() else { return };
         let mut builder = WebViewBuilder::new_with_web_context(context)
@@ -821,17 +865,20 @@ impl Engine {
             .with_focused(true)
             .with_devtools(true)
             .with_theme(theme)
+            .with_initialization_script(LINK_NEW_TAB_SCRIPT)
+            .with_ipc_handler(move |request| {
+                let body = request.body();
+                if let Some(target) = body.strip_prefix("__tf_open_tab:") {
+                    let _ = ipc_proxy.send_event(UserEvent::OpenTab { opener, url: target.to_owned(), background: true });
+                } else if let Some(target) = body.strip_prefix("__tf_open_tab_fg:") {
+                    let _ = ipc_proxy.send_event(UserEvent::OpenTab { opener, url: target.to_owned(), background: false });
+                }
+            })
             .with_browser_accelerator_keys(true)
             .with_default_context_menus(true)
             .with_additional_browser_args(args)
-            .with_new_window_req_handler(move |target_url, _| {
-                if target_url.starts_with("http://")
-                    || target_url.starts_with("https://")
-                    || target_url.starts_with("chrome-extension://")
-                {
-                    let _ = proxy.send_event(UserEvent::OpenTab { opener, url: target_url, background: false });
-                }
-                NewWindowResponse::Deny
+            .with_new_window_req_handler(move |target_url, features| {
+                open_popup(&popup_shared, opener, target_url, features)
             });
         if self.config.extensions && !self.config.private {
             builder = builder.with_browser_extensions_enabled(true);
@@ -840,11 +887,33 @@ impl Engine {
             Ok(webview) => {
                 let core = webview.webview();
                 let controller = webview.controller();
+                let perm_shared = self.shared.clone();
                 let mut token = Default::default();
                 unsafe {
                     let _ = core.add_WindowCloseRequested(
                         &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
                             let _ = close_proxy.send_event(UserEvent::CloseExtensionPopup);
+                            Ok(())
+                        })),
+                        &mut token,
+                    );
+                    let _ = core.add_PermissionRequested(
+                        &PermissionRequestedEventHandler::create(Box::new(move |_, args| {
+                            let Some(args) = args else { return Ok(()) };
+                            let mut uri = PWSTR::null();
+                            args.Uri(&mut uri)?;
+                            let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                            args.PermissionKind(&mut kind)?;
+                            let deferral = args.GetDeferral()?;
+                            let request = perm_shared.next_request.get();
+                            perm_shared.next_request.set(request + 1);
+                            perm_shared.permissions.borrow_mut().insert(request, (args, deferral));
+                            perm_shared.send(&EngineMsg::PermissionRequest {
+                                id: opener,
+                                request,
+                                origin: take_pwstr(uri),
+                                kind: permission_name(kind).into(),
+                            });
                             Ok(())
                         })),
                         &mut token,
@@ -862,6 +931,9 @@ impl Engine {
                         );
                     }
                 }
+                // Donne le focus OS au moteur (indispensable pour Windows Hello / WebAuthn
+                // dans le popup d'une extension comme Bitwarden).
+                platform::focus(&self.window);
                 let _ = webview.focus();
                 self.extension_popup = Some(webview);
             },
