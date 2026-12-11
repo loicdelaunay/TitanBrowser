@@ -50,7 +50,7 @@ pub enum UserEvent {
     ShellGone,
     Filters { filters: Box<Filters>, rules: u32, generation: u64 },
     /// Une page demande une nouvelle fenêtre : elle devient un onglet.
-    OpenTab { opener: TabId, url: String },
+    OpenTab { opener: TabId, url: String, background: bool },
     /// La page a demandé sa fermeture (`window.close`).
     CloseTab { id: TabId },
     /// Résultat d'un script (le rappel de wry doit pouvoir changer de thread).
@@ -175,6 +175,9 @@ struct Shared {
     popups: RefCell<Vec<(TabId, WebView)>>,
     /// Identifiants des onglets ouverts par le moteur.
     next_tab_id: Cell<TabId>,
+    /// Dernière taille physique demandée par le shell (prioritaire sur `window.inner_size()`
+    /// qui peut avoir un temps de retard après redimensionnement ou changement d'écran).
+    content_size: Cell<Option<(u32, u32)>>,
     window: Rc<Window>,
     proxy: EventLoopProxy<UserEvent>,
     dark: Cell<bool>,
@@ -281,12 +284,54 @@ fn source(core: &ICoreWebView2) -> String {
     }
 }
 
+/// Ouvre les liens en nouvel onglet au clic molette ou Ctrl+clic (y compris
+/// dans le Shadow DOM : YouTube, Chrome Web Store…).
+const LINK_NEW_TAB_SCRIPT: &str = r#"(() => {
+  if (window.__titanfoxLinks) return;
+  window.__titanfoxLinks = true;
+  function findLink(event) {
+    const path = event.composedPath ? event.composedPath() : [];
+    for (const node of path) {
+      if (node && node.tagName === 'A' && typeof node.href === 'string' && node.href) return node;
+    }
+    let el = event.target;
+    while (el && el.nodeType === 1) {
+      if (el.tagName === 'A' && typeof el.href === 'string' && el.href) return el;
+      el = el.parentElement;
+    }
+    return null;
+  }
+  function openInNewTab(event) {
+    const link = findLink(event);
+    if (!link || !/^https?:/i.test(link.href)) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    if (window.ipc && typeof window.ipc.postMessage === 'function') {
+      window.ipc.postMessage('__tf_open_tab:' + link.href);
+      return true;
+    }
+    return false;
+  }
+  document.addEventListener('mousedown', (e) => {
+    if (e.button === 1 && findLink(e)) e.preventDefault();
+  }, true);
+  document.addEventListener('auxclick', (e) => {
+    if (e.button === 1 && !e.defaultPrevented) openInNewTab(e);
+  }, true);
+  document.addEventListener('click', (e) => {
+    if (e.button === 0 && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && !e.defaultPrevented) {
+      openInNewTab(e);
+    }
+  }, true);
+})();"#;
+
 /// Réglages et rappels communs à tous les onglets, ouverts par le shell ou
 /// par une page.
 fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) -> WebViewBuilder<'a> {
     let (title_shared, nav_shared, load_shared, popup_shared) =
         (shared.clone(), shared.clone(), shared.clone(), shared.clone());
     let magnet_proxy = shared.proxy.clone();
+    let ipc_proxy = shared.proxy.clone();
     let theme = if shared.dark.get() { wry::Theme::Dark } else { wry::Theme::Light };
     builder
         .with_devtools(true)
@@ -294,6 +339,12 @@ fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) 
         // Ctrl+molette zoome la page ; le shell suit (ZoomFactorChanged).
         // Ctrl+plus et Ctrl+moins passent par les raccourcis du shell.
         .with_hotkeys_zoom(true)
+        .with_initialization_script(LINK_NEW_TAB_SCRIPT)
+        .with_ipc_handler(move |request| {
+            if let Some(url) = request.body().strip_prefix("__tf_open_tab:") {
+                let _ = ipc_proxy.send_event(UserEvent::OpenTab { opener: id, url: url.to_owned(), background: true });
+            }
+        })
         .with_document_title_changed_handler(move |title| {
             title_shared.send(&EngineMsg::TitleChanged { id, title: Some(title) })
         })
@@ -327,10 +378,13 @@ fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) 
 fn open_popup(shared: &Rc<Shared>, opener: TabId, url: String, features: NewWindowFeatures) -> NewWindowResponse {
     let id = shared.next_tab_id.get();
     shared.next_tab_id.set(id + 1);
-    let size = shared.window.inner_size();
+    let (width, height) = shared.content_size.get().unwrap_or_else(|| {
+        let size = shared.window.inner_size();
+        (size.width, size.height)
+    });
     let bounds = wry::Rect {
         position: PhysicalPosition::new(0, 0).into(),
-        size: PhysicalSize::new(size.width.max(1), size.height.max(1)).into(),
+        size: PhysicalSize::new(width.max(1), height.max(1)).into(),
     };
     let built = tab_builder(WebViewBuilder::new().with_environment(features.opener.environment), shared, id)
         .with_bounds(bounds)
@@ -349,12 +403,12 @@ fn open_popup(shared: &Rc<Shared>, opener: TabId, url: String, features: NewWind
             // passent par la même file, dans cet ordre.
             let _ = shared.proxy.send_event(UserEvent::AdoptPopups);
             // Le shell choisit l'onglet affiché : il répondra par ActivateTab.
-            shared.send(&EngineMsg::TabOpened { id, opener });
+            shared.send(&EngineMsg::TabOpened { id, opener, background: false });
             NewWindowResponse::Create { webview: core }
         },
         Err(error) => {
             eprintln!("titanfox-webview : fenêtre ouverte par la page : {error}");
-            let _ = shared.proxy.send_event(UserEvent::OpenTab { opener, url });
+            let _ = shared.proxy.send_event(UserEvent::OpenTab { opener, url, background: false });
             NewWindowResponse::Deny
         },
     }
@@ -522,6 +576,7 @@ impl Engine {
             next_request: Cell::new(1),
             popups: RefCell::default(),
             next_tab_id: Cell::new(ENGINE_TAB_ID_BASE),
+            content_size: Cell::new(None),
             window: window.clone(),
             proxy: proxy.clone(),
             dark: Cell::new(false),
@@ -543,10 +598,24 @@ impl Engine {
     }
 
     fn full_bounds(&self) -> wry::Rect {
-        let size = self.window.inner_size();
+        let (width, height) = self.shared.content_size.get().unwrap_or_else(|| {
+            let size = self.window.inner_size();
+            (size.width, size.height)
+        });
         wry::Rect {
             position: PhysicalPosition::new(0, 0).into(),
-            size: PhysicalSize::new(size.width.max(1), size.height.max(1)).into(),
+            size: PhysicalSize::new(width.max(1), height.max(1)).into(),
+        }
+    }
+
+    /// Applique les dimensions exactes à toutes les WebViews (redimensionnement,
+    /// changement d'écran / DPI ou réaffichage après une page interne).
+    fn sync_all_bounds(&self) {
+        let bounds = self.full_bounds();
+        for tab in self.tabs.values() {
+            let _ = tab.webview.set_bounds(bounds);
+            // SAFETY: contrôleur COM vivant pour toute la durée de `tab`.
+            let _ = unsafe { tab.webview.controller().NotifyParentWindowPositionChanged() };
         }
     }
 
@@ -925,6 +994,7 @@ impl Engine {
         if let Some(tab) = self.tabs.get(&id) {
             let _ = tab.webview.set_bounds(bounds);
             let _ = tab.webview.set_visible(self.visible);
+            let _ = unsafe { tab.webview.controller().NotifyParentWindowPositionChanged() };
         }
     }
 
@@ -942,15 +1012,22 @@ impl Engine {
 
     fn set_bounds(&mut self, rect: Rect, visible: bool) {
         let visible = visible && rect.width > 0 && rect.height > 0;
-        if visible {
+        let size_changed = rect.width > 0
+            && rect.height > 0
+            && self.shared.content_size.replace(Some((rect.width, rect.height))) != Some((rect.width, rect.height));
+        if rect.width > 0 && rect.height > 0 {
             platform::place(&self.window, rect);
         }
-        if self.visible != visible {
+        let visibility_changed = self.visible != visible;
+        if visibility_changed {
             self.visible = visible;
             platform::show(&self.window, visible);
             if let Some(tab) = self.active.and_then(|id| self.tabs.get(&id)) {
                 let _ = tab.webview.set_visible(visible);
             }
+        }
+        if visible && (size_changed || visibility_changed) {
+            self.sync_all_bounds();
         }
     }
 
@@ -1162,18 +1239,20 @@ impl Engine {
                     self.shared.send(&EngineMsg::AdblockStatus { enabled: true, rules });
                 }
             },
-            UserEvent::OpenTab { opener, url } => {
+            UserEvent::OpenTab { opener, url, background } => {
                 let id = self.shared.next_tab_id.get();
                 self.shared.next_tab_id.set(id + 1);
                 match self.create_tab(id, &url, true) {
-                    // Le shell choisit l'onglet affiché : il répondra par ActivateTab.
-                    Ok(()) => self.shared.send(&EngineMsg::TabOpened { id, opener }),
+                    // Le shell choisit l'onglet affiché : il répondra par ActivateTab si !background.
+                    Ok(()) => self.shared.send(&EngineMsg::TabOpened { id, opener, background }),
                     Err(error) => eprintln!("titanfox-webview : nouvel onglet : {error}"),
                 }
             },
             UserEvent::AdoptPopups => {
                 let popups = std::mem::take(&mut *self.shared.popups.borrow_mut());
+                let bounds = self.full_bounds();
                 for (id, webview) in popups {
+                    let _ = webview.set_bounds(bounds);
                     let core = webview.webview();
                     self.tabs.insert(id, Tab { webview, core });
                 }
@@ -1203,10 +1282,15 @@ impl Engine {
     fn handle_window_event(&mut self, event: WindowEvent) {
         match event {
             WindowEvent::Resized(size) if size.width > 0 && size.height > 0 => {
-                let bounds = self.full_bounds();
-                for tab in self.tabs.values() {
-                    let _ = tab.webview.set_bounds(bounds);
+                self.shared.content_size.set(Some((size.width, size.height)));
+                self.sync_all_bounds();
+            },
+            WindowEvent::ScaleFactorChanged { .. } => {
+                let size = self.window.inner_size();
+                if size.width > 0 && size.height > 0 {
+                    self.shared.content_size.set(Some((size.width, size.height)));
                 }
+                self.sync_all_bounds();
             },
             WindowEvent::CloseRequested => self.shared.send(&EngineMsg::CloseRequested),
             _ => {},

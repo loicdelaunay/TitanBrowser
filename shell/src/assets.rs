@@ -60,6 +60,7 @@ icons! {
     Delete => "delete",
     Description => "description",
     Download => "download",
+    Edit => "edit",
     Error => "error",
     ExpandLess => "expand_less",
     ExpandMore => "expand_more",

@@ -237,7 +237,13 @@ pub enum EngineMsg {
     /// Texte d'état (URL du lien survolé).
     StatusText { id: TabId, text: Option<String> },
     /// Une page a ouvert un nouvel onglet ; le moteur l'a déjà créé.
-    TabOpened { id: TabId, opener: TabId },
+    TabOpened {
+        id: TabId,
+        opener: TabId,
+        /// Ouvrir en arrière-plan (clic molette, Ctrl+clic).
+        #[serde(default)]
+        background: bool,
+    },
     /// La page a demandé sa fermeture (`window.close`).
     TabClosed { id: TabId },
     Shortcut { shortcut: Shortcut },

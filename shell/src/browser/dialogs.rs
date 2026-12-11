@@ -19,6 +19,14 @@ pub(super) struct PageDialog {
     _subscription: Option<Subscription>,
 }
 
+/// Dialogue de renommage d'un favori (barre de favoris ou page Marque-pages).
+pub(super) struct RenameBookmark {
+    pub id: i64,
+    pub url: String,
+    pub input: Entity<TextInput>,
+    _subscription: Subscription,
+}
+
 impl Browser {
     pub(super) fn show_page_dialog(
         &mut self,
@@ -129,6 +137,106 @@ impl Browser {
         Some(
             div()
                 .id("page-dialog-scrim")
+                .occlude()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(theme.on_surface.opacity(0.32))
+                .child(body),
+        )
+    }
+
+    // --- Renommage d'un favori -------------------------------------------
+
+    pub(super) fn start_rename_bookmark(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bookmark) = self
+            .bar
+            .bookmarks
+            .iter()
+            .chain(self.page_data.bookmarks.iter())
+            .find(|b| b.id == id)
+            .cloned()
+        else {
+            return;
+        };
+        let input = cx.new(|cx| TextInput::new("Nom du favori", window, cx));
+        input.update(cx, |input, cx| input.set_text(bookmark.title.clone(), cx));
+        let subscription = cx.subscribe_in(&input, window, |this, _, event, _, cx| match event {
+            TextInputEvent::Submit(_) => this.confirm_rename_bookmark(cx),
+            TextInputEvent::Cancel => this.cancel_rename_bookmark(cx),
+            _ => {},
+        });
+        input.update(cx, |input, cx| input.focus_and_select_all(window, cx));
+        self.rename_bookmark = Some(RenameBookmark { id, url: bookmark.url, input, _subscription: subscription });
+        self.sync_content();
+        cx.notify();
+    }
+
+    pub(super) fn confirm_rename_bookmark(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.rename_bookmark.take() else { return };
+        let title = dialog.input.read(cx).text().trim().to_owned();
+        if !title.is_empty() {
+            self.with_store(|store| store.rename_bookmark(dialog.id, &title));
+            self.refresh_bar(cx);
+        }
+        self.sync_content();
+        cx.notify();
+    }
+
+    pub(super) fn cancel_rename_bookmark(&mut self, cx: &mut Context<Self>) {
+        if self.rename_bookmark.take().is_some() {
+            self.sync_content();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn render_rename_bookmark_dialog(&mut self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let theme = Theme::get(cx);
+        let dialog = self.rename_bookmark.as_ref()?;
+        let body = div()
+            .w(sp(420.))
+            .p(sp(24.))
+            .flex()
+            .flex_col()
+            .gap(sp(16.))
+            .rounded(px(28.))
+            .bg(theme.surface_container_high)
+            .text_color(theme.on_surface)
+            .child(div().title_large().child("Renommer le favori"))
+            .child(div().truncate().body_small().text_color(theme.on_surface_variant).child(dialog.url.clone()))
+            .child(
+                div()
+                    .h(sp(40.))
+                    .px(sp(12.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(8.))
+                    .border_2()
+                    .border_color(theme.primary)
+                    .body_large()
+                    .child(dialog.input.clone()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(sp(8.))
+                    .child(
+                        text_button("rename-bookmark-cancel", "Annuler", theme.primary)
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_rename_bookmark(cx))),
+                    )
+                    .child(
+                        filled_button("rename-bookmark-ok", "Enregistrer", &theme)
+                            .on_click(cx.listener(|this, _, _, cx| this.confirm_rename_bookmark(cx))),
+                    ),
+            );
+        Some(
+            div()
+                .id("rename-bookmark-scrim")
                 .occlude()
                 .absolute()
                 .top_0()

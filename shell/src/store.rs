@@ -421,6 +421,12 @@ impl Store {
         Ok(())
     }
 
+    /// Renomme un marque-page par son identifiant.
+    pub fn rename_bookmark(&self, id: i64, title: &str) -> Result<()> {
+        self.conn.execute("UPDATE bookmarks SET title = ?1 WHERE id = ?2", params![title, id])?;
+        Ok(())
+    }
+
     /// Tous les marque-pages dans leur ordre (celui de l'ajout, qui est aussi
     /// celui des navigateurs dont ils ont été importés, puis du glisser-déposer).
     pub fn all_bookmarks(&self) -> Result<Vec<Bookmark>> {
@@ -835,6 +841,8 @@ mod tests {
         let all = s.all_bookmarks().unwrap();
         let order: Vec<_> = all.iter().map(|b| (b.title.as_str(), b.folder.as_str())).collect();
         assert_eq!(order, [("B2", "Barre de favoris"), ("A", "Barre de favoris")]);
+        s.rename_bookmark(all[0].id, "B renommé").unwrap();
+        assert_eq!(s.all_bookmarks().unwrap()[0].title, "B renommé");
         s.remove_bookmark_id(all[0].id).unwrap();
         assert_eq!(s.all_bookmarks().unwrap().len(), 1);
     }

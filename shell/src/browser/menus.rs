@@ -345,6 +345,9 @@ impl Browser {
                 .into(),
             MenuItem::new("Copier l'adresse", move |this, _, cx| this.copy_text(copy.clone(), cx)).icon(Icon::Link).into(),
             MenuEntry::Separator,
+            MenuItem::new("Renommer…", move |this, window, cx| this.start_rename_bookmark(id, window, cx))
+                .icon(Icon::Edit)
+                .into(),
             MenuItem::new("Supprimer", move |this, _, cx| {
                 this.with_store(|store| store.remove_bookmark_id(id));
                 this.refresh_bar(cx);
@@ -446,11 +449,12 @@ impl Browser {
                 },
                 BarItem::Bookmark(bookmark) => {
                     let image = self.favicon_for(&bookmark.url);
-                    let url = bookmark.url.clone();
+                    let (url, bg_url) = (bookmark.url.clone(), bookmark.url.clone());
                     links.push(url.clone());
                     let title = if bookmark.title.trim().is_empty() { bookmark.url.clone() } else { bookmark.title.clone() };
                     entries.push(
                         MenuItem::new(title, move |this, window, cx| this.navigate_input(&url, window, cx))
+                            .background(move |this, _, cx| this.open_url_in_background_tab(bg_url.clone(), cx))
                             .icon(Icon::Public)
                             .image(image)
                             .into(),

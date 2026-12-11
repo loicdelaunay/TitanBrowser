@@ -23,12 +23,15 @@ publicités.
 - Icône de son sur les onglets avec clic pour couper/rétablir le son ; un onglet qui joue du son n'est pas mis en veille.
 - Autorisations des sites (caméra, micro, localisation, notifications…) : demande sous la barre d'adresse (Bloquer / Autoriser cette fois / Toujours), panneau du cadenas et gestion dans Réglages › Confidentialité.
 - Impression (`Ctrl+P`) et lecteur PDF intégré (WebView2, y compris depuis Servo via une fenêtre dédiée).
-- Réorganisation des favoris en glisser-déposer (barre et dossiers) et trait d'insertion pour les onglets et les favoris.
+- Réorganisation des favoris en glisser-déposer (barre et dossiers), renommage des favoris (clic droit et page Marque-pages) et trait d'insertion pour les onglets et les favoris.
+- Clic molette et `Ctrl+clic` sur un lien (pages web, barre de favoris, dossiers, marque-pages et historique) pour l'ouvrir dans un nouvel onglet en arrière-plan.
 - Menu d'onglet : option « Ne jamais mettre en veille », conservée dans la session.
 
 ### Améliorations
 - Connexion Google et popups `window.open` (WebView2) : lien `window.opener` conservé pour les flux OAuth / Google Sign-In.
 - Téléchargements `blob:` / `data:` conservés nativement par WebView2 (exports côté page).
+- Extensions Chrome Web Store : version Chromium annoncée mise à jour (`145`, corrigeant Bitwarden et les extensions récentes) et interception du bouton « Ajouter à Chrome » du Store.
+- Redimensionnement et changement de DPI WebView2 fiabilisés ; découpe arrondie des panneaux flottants sans bordure DWM traversante.
 
 ## 0.3.0 — 2026-12-11
 

@@ -429,7 +429,7 @@ impl Browser {
                     );
                 }
             }
-            let (entry_id, url) = (entry.id, entry.url.clone());
+            let (entry_id, url, bg_url) = (entry.id, entry.url.clone(), entry.url.clone());
             let favicon = self.favicon_for(&entry.url);
             let lead = div()
                 .flex_none()
@@ -443,9 +443,17 @@ impl Browser {
                 });
             list = list.child(
                 Self::page_row(&theme, ("history", entry.id as u64), lead, entry.title.clone(), entry.url.clone())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_url_in_new_tab(url.clone(), window, cx)
+                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                        if event.modifiers().secondary(cx) {
+                            this.open_url_in_background_tab(url.clone(), cx);
+                        } else {
+                            this.open_url_in_new_tab(url.clone(), window, cx);
+                        }
                     }))
+                    .on_mouse_down(
+                        gpui::MouseButton::Middle,
+                        cx.listener(move |this, _, _, cx| this.open_url_in_background_tab(bg_url.clone(), cx)),
+                    )
                     .child(
                         icon_button(("history-delete", entry.id as u64), Icon::Close, &theme).on_click(
                             cx.listener(move |this, _, _, cx| {
@@ -499,7 +507,8 @@ impl Browser {
                     );
                 }
             }
-            let (url, url_to_remove) = (bookmark.url.clone(), bookmark.url.clone());
+            let (bookmark_id, url, bg_url, url_to_remove) =
+                (bookmark.id, bookmark.url.clone(), bookmark.url.clone(), bookmark.url.clone());
             let lead = div().flex_none().child(match self.favicon_for(&bookmark.url) {
                 Some(image) => img(image).size(px(18.)).into_any_element(),
                 None => icon(Icon::StarFill, px(20.), theme.primary).into_any_element(),
@@ -512,17 +521,33 @@ impl Browser {
                     bookmark.title.clone(),
                     bookmark.url.clone(),
                 )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_url_in_new_tab(url.clone(), window, cx)
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    if event.modifiers().secondary(cx) {
+                        this.open_url_in_background_tab(url.clone(), cx);
+                    } else {
+                        this.open_url_in_new_tab(url.clone(), window, cx);
+                    }
                 }))
+                .on_mouse_down(
+                    gpui::MouseButton::Middle,
+                    cx.listener(move |this, _, _, cx| this.open_url_in_background_tab(bg_url.clone(), cx)),
+                )
                 .child(
-                    icon_button(("bookmark-delete", bookmark.id as u64), Icon::Delete, &theme).on_click(
-                        cx.listener(move |this, _, _, cx| {
+                    icon_button(("bookmark-rename", bookmark.id as u64), Icon::Edit, &theme)
+                        .tooltip(crate::ui::tooltip("Renommer"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.start_rename_bookmark(bookmark_id, window, cx);
+                        })),
+                )
+                .child(
+                    icon_button(("bookmark-delete", bookmark.id as u64), Icon::Delete, &theme)
+                        .tooltip(crate::ui::tooltip("Supprimer"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.with_store(|store| store.remove_bookmark(&url_to_remove));
                             this.refresh_bar(cx);
-                        }),
-                    ),
+                        })),
                 ),
             );
         }

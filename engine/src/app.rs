@@ -290,6 +290,40 @@ impl Engine {
             muted: RefCell::default(),
         });
         engine.set_svg_fix(true);
+        // Clic molette et Ctrl+clic sur un lien : nouvel onglet.
+        engine.user_content.add_script(Rc::new(UserScript::new(
+            r#"(() => {
+  if (window.__titanfoxLinks) return;
+  window.__titanfoxLinks = true;
+  function findLink(event) {
+    const path = event.composedPath ? event.composedPath() : [];
+    for (const node of path) {
+      if (node && node.tagName === 'A' && typeof node.href === 'string' && node.href) return node;
+    }
+    let el = event.target;
+    while (el && el.nodeType === 1) {
+      if (el.tagName === 'A' && typeof el.href === 'string' && el.href) return el;
+      el = el.parentElement;
+    }
+    return null;
+  }
+  function openLink(event) {
+    const link = findLink(event);
+    if (!link || !/^https?:/i.test(link.href)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    window.open(link.href, '_blank', 'noopener');
+  }
+  document.addEventListener('auxclick', (e) => {
+    if (e.button === 1 && !e.defaultPrevented) openLink(e);
+  }, true);
+  document.addEventListener('click', (e) => {
+    if (e.button === 0 && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && !e.defaultPrevented) openLink(e);
+  }, true);
+})();"#
+                .to_owned(),
+            None,
+        )));
         engine.outbox.send(&EngineMsg::Ready { gpu, engine: "Servo 0.9.0".into(), native_ui: false });
         Ok(engine)
     }
@@ -940,7 +974,7 @@ impl WebViewDelegate for Engine {
         // Le shell décide de l'onglet affiché : il répondra par ActivateTab.
         webview.hide();
         self.insert(id, webview);
-        self.outbox.send(&EngineMsg::TabOpened { id, opener });
+        self.outbox.send(&EngineMsg::TabOpened { id, opener, background: false });
     }
 
     fn load_web_resource(&self, webview: WebView, load: WebResourceLoad) {

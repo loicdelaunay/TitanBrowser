@@ -11,19 +11,22 @@
 use titanfox_ipc::Rect;
 use winit::window::{Window, WindowAttributes};
 
-/// Parties des zones `holes` (repère de la fenêtre du shell) qui tombent dans
-/// la zone de rendu `area`, dans le repère de la zone de rendu :
-/// `(gauche, haut, droite, bas)`.
+/// Zones `holes` qui rencontrent la zone de rendu `area`, dans son repère :
+/// `(gauche, haut, droite, bas)`. Les coordonnées ne sont pas rabotées aux
+/// bords : `CreateRoundRectRgn` garde ainsi ses coins arrondis hors de la zone
+/// quand un menu déborde de la barre d'outils ou de favoris, et `CombineRgn`
+/// découpe ensuite proprement aux limites de `area`.
 pub fn local_holes(area: Rect, holes: &[Rect]) -> Vec<(i32, i32, i32, i32)> {
     let (w, h) = (area.width as i32, area.height as i32);
     holes
         .iter()
         .filter_map(|hole| {
-            let left = (hole.x - area.x).max(0);
-            let top = (hole.y - area.y).max(0);
-            let right = (hole.x + hole.width as i32 - area.x).min(w);
-            let bottom = (hole.y + hole.height as i32 - area.y).min(h);
-            (left < right && top < bottom).then_some((left, top, right, bottom))
+            let left = hole.x - area.x;
+            let top = hole.y - area.y;
+            let right = left + hole.width as i32;
+            let bottom = top + hole.height as i32;
+            let intersects = left < w && right > 0 && top < h && bottom > 0 && left < right && top < bottom;
+            intersects.then_some((left, top, right, bottom))
         })
         .collect()
 }
@@ -33,8 +36,9 @@ mod imp {
     use std::sync::Mutex;
 
     use windows_sys::Win32::Foundation::{HWND, POINT};
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DwmSetWindowAttribute};
     use windows_sys::Win32::Graphics::Gdi::{
-        ClientToScreen, CombineRgn, CreateRectRgn, DeleteObject, RGN_DIFF, SetWindowRgn,
+        ClientToScreen, CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RGN_DIFF, SetWindowRgn,
     };
     use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -54,8 +58,11 @@ mod imp {
         rect: Rect,
         /// Zones du shell à laisser voir (menus ouverts au-dessus de la page).
         holes: Vec<Rect>,
-        /// Découpe actuellement appliquée.
+        /// Découpe actuellement appliquée et taille de la fenêtre associée.
         applied_holes: Vec<(i32, i32, i32, i32)>,
+        applied_size: (u32, u32),
+        /// Facteur d'échelle DPI (pour arrondir les découpes comme le shell).
+        scale: f64,
     }
 
     // Lu par le rappel du crochet système, qui ne reçoit aucun contexte.
@@ -79,6 +86,7 @@ mod imp {
     }
 
     pub fn attach(window: &Window, shell: isize) {
+        let window_scale = window.scale_factor();
         let Some(window) = hwnd(window) else { return };
         if shell == 0 {
             return;
@@ -89,7 +97,21 @@ mod imp {
             rect: Rect::default(),
             holes: Vec::new(),
             applied_holes: Vec::new(),
+            applied_size: (0, 0),
+            scale: window_scale,
         });
+
+        // Supprime la bordure grise de 1 px dessinée par DWM sous Windows 11
+        // autour des fenêtres arrondies (sinon elle traverse les menus du shell).
+        unsafe {
+            let none = DWMWA_COLOR_NONE;
+            let _ = DwmSetWindowAttribute(
+                window,
+                DWMWA_BORDER_COLOR as u32,
+                (&none as *const u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
 
         // Suit les déplacements de la fenêtre du shell sans attendre un
         // message de sa part : pendant qu'on la fait glisser, la zone de
@@ -133,12 +155,14 @@ mod imp {
     }
 
     fn apply() {
-        let Some((window, shell, rect, holes, changed)) = PLACEMENT.lock().ok().and_then(|mut p| {
+        let Some((window, shell, rect, holes, scale, changed)) = PLACEMENT.lock().ok().and_then(|mut p| {
             p.as_mut().map(|p| {
                 let holes = local_holes(p.rect, &p.holes);
-                let changed = holes != p.applied_holes;
+                let size = (p.rect.width, p.rect.height);
+                let changed = holes != p.applied_holes || (!holes.is_empty() && size != p.applied_size);
                 p.applied_holes = holes.clone();
-                (p.window, p.shell, p.rect, holes, changed)
+                p.applied_size = size;
+                (p.window, p.shell, p.rect, holes, p.scale, changed)
             })
         }) else {
             return;
@@ -147,6 +171,8 @@ mod imp {
             return;
         }
         if changed {
+            // Arrondi identique aux panneaux flottants du shell (`shape::MEDIUM` = 12 px).
+            let diameter = (24.0 * scale).round() as i32;
             // SAFETY: les régions créées ici sont soit confiées au système
             // par `SetWindowRgn` (qui les libère), soit supprimées.
             unsafe {
@@ -155,7 +181,7 @@ mod imp {
                 } else {
                     let region = CreateRectRgn(0, 0, rect.width as i32, rect.height as i32);
                     for (left, top, right, bottom) in holes {
-                        let hole = CreateRectRgn(left, top, right, bottom);
+                        let hole = CreateRoundRectRgn(left, top, right + 1, bottom + 1, diameter, diameter);
                         CombineRgn(region, region, hole, RGN_DIFF);
                         DeleteObject(hole);
                     }
@@ -195,11 +221,12 @@ mod imp {
         apply();
     }
 
-    pub fn place(_window: &Window, rect: Rect) {
+    pub fn place(window: &Window, rect: Rect) {
         if let Ok(mut placement) = PLACEMENT.lock()
             && let Some(placement) = placement.as_mut()
         {
             placement.rect = rect;
+            placement.scale = window.scale_factor();
         }
         apply();
     }
@@ -312,12 +339,13 @@ mod tests {
     #[test]
     fn holes_are_clipped_to_the_render_area() {
         let area = rect(10, 100, 800, 600);
-        // Menu sous la barre d'outils, débordant au-dessus de la zone.
-        assert_eq!(local_holes(area, &[rect(500, 80, 200, 300)]), [(490, 0, 690, 280)]);
+        // Menu sous la barre d'outils, débordant au-dessus de la zone :
+        // `top` reste négatif pour que l'arrondi du haut ne morde pas dans la page.
+        assert_eq!(local_holes(area, &[rect(500, 80, 200, 300)]), [(490, -20, 690, 280)]);
         // Entièrement en dehors : ignoré.
         assert!(local_holes(area, &[rect(0, 0, 100, 50)]).is_empty());
         // Débordement à droite et en bas.
-        assert_eq!(local_holes(area, &[rect(700, 600, 300, 300)]), [(690, 500, 800, 600)]);
+        assert_eq!(local_holes(area, &[rect(700, 600, 300, 300)]), [(690, 500, 990, 800)]);
         assert!(local_holes(area, &[]).is_empty());
     }
 }

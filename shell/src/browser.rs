@@ -432,6 +432,7 @@ pub struct Browser {
     favicons: HashMap<String, Option<Arc<Image>>>,
     bar: bookmarks_bar::BarState,
     page_dialog: Option<dialogs::PageDialog>,
+    rename_bookmark: Option<dialogs::RenameBookmark>,
     inspector: Option<inspector::Inspector>,
     inspector_drag: bool,
     /// Zone de page et inspecteur, mesurée à chaque image.
@@ -514,9 +515,9 @@ impl Browser {
                     this.install_extension_from_store(text.trim().to_owned(), cx);
                 }
             }),
-            cx.subscribe_in(&download_input, window, |this, _, event, _, cx| {
+            cx.subscribe_in(&download_input, window, |this, _, event, window, cx| {
                 if let TextInputEvent::Submit(_) = event {
-                    this.add_download_from_input(cx);
+                    this.add_download_from_input(window, cx);
                 }
             }),
             cx.subscribe_in(&filter_list_input, window, |this, _, event, _, cx| {
@@ -589,6 +590,7 @@ impl Browser {
             favicons: HashMap::new(),
             bar: bookmarks_bar::BarState::default(),
             page_dialog: None,
+            rename_bookmark: None,
             inspector: None,
             inspector_drag: false,
             content_area: Rc::default(),
@@ -1000,6 +1002,7 @@ impl Browser {
         self.visible
             && self.install.is_none()
             && self.page_dialog.is_none()
+            && self.rename_bookmark.is_none()
             && self.engine_ready()
             && self.tabs.get(self.active).is_some_and(|tab| tab.is_web() && tab.crashed.is_none())
     }
@@ -1143,7 +1146,7 @@ impl Browser {
             },
             // Pas encore d'endroit où l'afficher sans recouvrir la page.
             EngineMsg::StatusText { .. } => return,
-            EngineMsg::TabOpened { id, opener } => {
+            EngineMsg::TabOpened { id, opener, background } => {
                 let position = self.index_of(opener).map_or(self.tabs.len(), |index| index + 1);
                 let mut tab = Tab::web(id, String::new());
                 tab.in_engine = true;
@@ -1151,7 +1154,11 @@ impl Browser {
                 if position <= self.active {
                     self.active += 1;
                 }
-                self.activate(position, window, cx);
+                if background {
+                    self.save_session(false);
+                } else {
+                    self.activate(position, window, cx);
+                }
             },
             EngineMsg::TabClosed { id } => {
                 if let Some(index) = self.index_of(id) {
@@ -1283,7 +1290,18 @@ impl Browser {
                 crate::open_viewer_window(url, false, cx);
             },
             EngineMsg::Download { url, referrer, cookies, user_agent, filename, .. } => {
-                self.start_download(url, referrer, cookies, user_agent, filename, cx);
+                // Bouton « Ajouter à Chrome » du Chrome Web Store : WebView2 redirige
+                // le CRX vers `permanently-removed.invalid` ; on l'installe nous-mêmes.
+                if let Some(id) = crate::extensions::store_id_from_crx_download_url(&url) {
+                    self.install_extension_from_store(id, cx);
+                    self.show_page(InternalPage::Extensions, window, cx);
+                } else {
+                    self.start_download(
+                        titanfox_downloads::HttpRequest { url, referrer, cookies, user_agent, filename, dir: None },
+                        window,
+                        cx,
+                    );
+                }
             },
         }
         self.update_window_title(window);

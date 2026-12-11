@@ -83,32 +83,25 @@ fn is_active(info: &DownloadInfo) -> bool {
 
 impl Browser {
     /// Le moteur a intercepté un téléchargement : il passe au gestionnaire.
-    pub(super) fn start_download(
-        &mut self,
-        url: String,
-        referrer: Option<String>,
-        cookies: Option<String>,
-        user_agent: Option<String>,
-        filename: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn start_download(&mut self, request: HttpRequest, window: &Window, cx: &mut Context<Self>) {
         let manager = manager(cx);
-        let lower = url.to_ascii_lowercase();
-        let is_torrent_file = url::Url::parse(&url).is_ok_and(|u| u.path().to_ascii_lowercase().ends_with(".torrent"));
+        let lower = request.url.to_ascii_lowercase();
+        let is_torrent_file =
+            url::Url::parse(&request.url).is_ok_and(|u| u.path().to_ascii_lowercase().ends_with(".torrent"));
         if lower.starts_with("magnet:") {
-            manager.add_torrent(TorrentSource::Magnet(url), None);
+            manager.add_torrent(TorrentSource::Magnet(request.url), None);
         } else if is_torrent_file {
-            manager.add_torrent(TorrentSource::Url(url), None);
+            manager.add_torrent(TorrentSource::Url(request.url), None);
         } else {
-            manager.add_http(HttpRequest { url, referrer, cookies, user_agent, filename, dir: None });
+            manager.add_http(request);
         }
         self.downloads_seen = true;
-        self.open_downloads_panel(cx);
+        self.open_downloads_panel(window, cx);
         cx.notify();
     }
 
     /// Adresse ou lien magnet saisi sur la page des téléchargements.
-    pub(super) fn add_download_from_input(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn add_download_from_input(&mut self, window: &Window, cx: &mut Context<Self>) {
         let input = self.download_input.read(cx).text().trim().to_owned();
         if input.is_empty() {
             return;
@@ -121,7 +114,11 @@ impl Browser {
             return;
         }
         self.download_input.update(cx, |input, cx| input.set_text("", cx));
-        self.start_download(input, None, None, None, None, cx);
+        self.start_download(
+            HttpRequest { url: input, referrer: None, cookies: None, user_agent: None, filename: None, dir: None },
+            window,
+            cx,
+        );
     }
 
     /// Ajoute un fichier .torrent de l'ordinateur.
@@ -148,8 +145,9 @@ impl Browser {
     }
 
     /// Ouvre le panneau rapide sous le bouton de la barre d'outils.
-    fn open_downloads_panel(&mut self, cx: &mut Context<Self>) {
-        let position = self.download_button_at.unwrap_or(point(px(900.), sp(92.)));
+    fn open_downloads_panel(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let fallback = point(window.viewport_size().width - sp(136.), sp(92.));
+        let position = self.download_button_at.unwrap_or(fallback);
         self.open_overlay(OverlayKind::Downloads, position, Anchor::TopRight, cx);
     }
 
@@ -417,7 +415,7 @@ impl Browser {
                     .child(self.download_input.clone()),
             )
             .child(filled_button("download-add", "Télécharger", &theme).on_click(cx.listener(
-                |this, _: &ClickEvent, _, cx| this.add_download_from_input(cx),
+                |this, _: &ClickEvent, window, cx| this.add_download_from_input(window, cx),
             )))
             .child(text_button("download-torrent-file", "Fichier .torrent…", theme.primary).on_click(cx.listener(
                 |this, _: &ClickEvent, _, cx| this.add_torrent_file(cx),

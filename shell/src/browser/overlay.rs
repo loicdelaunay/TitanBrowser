@@ -12,8 +12,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Anchor, Bounds, Context, Div, Image, Pixels, Point, SharedString, Stateful, Window,
-    anchored, canvas, deferred, div, img, prelude::*, px,
+    AnyElement, Anchor, Bounds, ClickEvent, Context, Div, Image, MouseButton, Pixels, Point, SharedString, Stateful,
+    Window, anchored, canvas, deferred, div, img, prelude::*, px,
 };
 use titanfox_ipc::{PageMenuEntry, PageOption, Rect, ShellMsg, TabId};
 
@@ -36,6 +36,8 @@ pub(super) struct MenuItem {
     /// Ouvre un sous-niveau (flèche à droite, le menu reste ouvert).
     submenu: bool,
     action: Handler,
+    /// Action secondaire (clic molette ou Ctrl+clic : ouvrir en arrière-plan).
+    background_action: Option<Handler>,
 }
 
 impl MenuItem {
@@ -52,7 +54,16 @@ impl MenuItem {
             checked: None,
             submenu: false,
             action: Rc::new(action),
+            background_action: None,
         }
+    }
+
+    pub fn background(
+        mut self,
+        action: impl Fn(&mut Browser, &mut Window, &mut Context<Browser>) + 'static,
+    ) -> Self {
+        self.background_action = Some(Rc::new(action));
+        self
     }
 
     pub fn icon(mut self, icon: Icon) -> Self {
@@ -239,7 +250,7 @@ impl Browser {
         panel
             .relative()
             .occlude()
-            .rounded(shape::SMALL)
+            .rounded(shape::MEDIUM)
             .bg(theme.surface_container)
             .border_1()
             .border_color(theme.outline_variant.opacity(0.5))
@@ -248,13 +259,9 @@ impl Browser {
             .child(
                 canvas(
                     move |bounds: Bounds<Pixels>, _window, cx| {
-                        // L'ombre déborde un peu : la découpe aussi.
-                        let margin = px(6.);
-                        let grown = Bounds::new(
-                            bounds.origin - Point::new(margin, margin),
-                            bounds.size + gpui::size(margin * 2., margin * 2.),
-                        );
-                        let rect = Some(to_physical(grown, scale));
+                        // Découpe exacte du panneau (arrondie côté moteur par `CreateRoundRectRgn`) :
+                        // sans marge rectangulaire qui laisserait apparaître un cadre sombre.
+                        let rect = Some(to_physical(bounds, scale));
                         if slot.replace(rect) != rect {
                             browser.update(cx, |this, _| this.sync_occlusion());
                         }
@@ -336,7 +343,7 @@ impl Browser {
     }
 
     fn render_menu_item(index: usize, item: MenuItem, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
-        let MenuItem { label, icon: glyph, image, shortcut, enabled, checked, submenu, action } = item;
+        let MenuItem { label, icon: glyph, image, shortcut, enabled, checked, submenu, action, background_action } = item;
         let content = if enabled { theme.on_surface } else { theme.on_surface.opacity(0.38) };
         let muted = if enabled { theme.on_surface_variant } else { theme.on_surface.opacity(0.38) };
         let hover = theme.hover(theme.on_surface);
@@ -361,7 +368,9 @@ impl Browser {
             .children(shortcut.map(|s| div().pl(sp(16.)).body_small().text_color(muted).child(s)))
             .children(submenu.then(|| icon(Icon::ChevronRight, ic(18.), muted)));
         if enabled {
-            row = row.hover(move |style| style.bg(hover)).on_click(cx.listener(move |this, _, window, cx| {
+            let bg_click = background_action.clone();
+            row = row.hover(move |style| style.bg(hover)).on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                let run_bg = event.modifiers().secondary(cx) && bg_click.is_some();
                 if !submenu {
                     this.overlay_rect.set(None);
                     // Le menu est fermé avant l'action : elle peut en ouvrir un autre.
@@ -371,9 +380,23 @@ impl Browser {
                     }
                     this.sync_occlusion();
                 }
-                action(this, window, cx);
+                if run_bg && let Some(bg) = &bg_click {
+                    bg(this, window, cx);
+                } else {
+                    action(this, window, cx);
+                }
                 cx.notify();
             }));
+            if let Some(bg) = background_action {
+                row = row.on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |this, _, window, cx| {
+                        this.close_overlay(cx);
+                        bg(this, window, cx);
+                        cx.notify();
+                    }),
+                );
+            }
         }
         row
     }

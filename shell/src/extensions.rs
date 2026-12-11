@@ -26,9 +26,9 @@ const DISABLED_DIR: &str = "extensions-disabled";
 /// Dossiers de travail des installations et suppressions.
 const STAGING_DIR: &str = "extensions-staging";
 /// Version de Chromium annoncée au Chrome Web Store.
-const CHROME_VERSION: &str = "131.0.0.0";
+const CHROME_VERSION: &str = "145.0.0.0";
 const CHROME_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
-     (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+     (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36";
 /// Taille maximale d'un CRX téléchargé.
 const MAX_CRX_BYTES: u64 = 256 * 1024 * 1024;
 /// Taille maximale d'une extension décompressée (protection « zip bomb »).
@@ -96,6 +96,32 @@ pub fn store_id(input: &str) -> Option<String> {
         [id] | [_, id] if is_store_id(id) => Some((*id).to_owned()),
         _ => None,
     }
+}
+
+/// Identifiant d'extension tiré d'une URL de téléchargement CRX interceptée
+/// par WebView2 (ex. quand on clique le bouton « Ajouter à Chrome » du Store,
+/// que WebView2 redirige vers `permanently-removed.invalid` ou `clients2.google.com`).
+pub fn store_id_from_crx_download_url(input: &str) -> Option<String> {
+    let url = url::Url::parse(input.trim()).ok()?;
+    let host = url.host_str()?.to_ascii_lowercase();
+    if host != "permanently-removed.invalid" && host != "clients2.google.com" {
+        return None;
+    }
+    for (key, value) in url.query_pairs() {
+        if key == "id" && is_store_id(&value) {
+            return Some(value.into_owned());
+        }
+        if key == "x" {
+            for part in value.split('&') {
+                if let Some(id) = part.strip_prefix("id=")
+                    && is_store_id(id)
+                {
+                    return Some(id.to_owned());
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Adresse de téléchargement du CRX d'une extension du Chrome Web Store
@@ -933,10 +959,21 @@ mod tests {
         assert_eq!(
             crx_url(UBLOCK),
             format!(
-                "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=131.0.0.0\
+                "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=145.0.0.0\
                  &acceptformat=crx2,crx3&x=id%3D{UBLOCK}%26installsource%3Dondemand%26uc"
             )
         );
+    }
+
+    #[test]
+    fn extensions_crx_download_url_extraction() {
+        let bitwarden = "nngceckbapebfimnlniiiahkandclblb";
+        let removed = format!(
+            "https://permanently-removed.invalid/?response=redirect&os=win&arch=x64&prod=chromiumcrx&prodchannel=&prodversion=145.0&x=id%3D{bitwarden}%26installsource%3Dondemand%26uc"
+        );
+        assert_eq!(store_id_from_crx_download_url(&removed).as_deref(), Some(bitwarden));
+        assert_eq!(store_id_from_crx_download_url(&crx_url(UBLOCK)).as_deref(), Some(UBLOCK));
+        assert_eq!(store_id_from_crx_download_url("https://example.org/file.crx?id=nngceckbapebfimnlniiiahkandclblb"), None);
     }
 
     #[test]
