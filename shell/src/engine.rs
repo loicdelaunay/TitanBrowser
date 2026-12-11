@@ -128,7 +128,7 @@ fn engine_executable() -> Result<PathBuf> {
 
 /// Jeton imprévisible, tiré des clés aléatoires que la bibliothèque standard
 /// demande au système pour ses tables de hachage.
-fn random_token() -> String {
+pub(crate) fn random_token() -> String {
     let part = || std::collections::hash_map::RandomState::new().build_hasher().finish();
     format!("{:016x}{:016x}", part(), part())
 }
@@ -249,8 +249,8 @@ mod tests {
         fake_engine.join().unwrap();
 
         assert!(matches!(
-            events_rx.try_next(),
-            Ok(Some(EngineEvent::Msg(EngineMsg::ContentFocused)))
+            events_rx.try_recv(),
+            Ok(EngineEvent::Msg(EngineMsg::ContentFocused))
         ));
         assert!(reason.contains("fermé") || reason.contains("perdue"), "{reason}");
         let mut child = child.into_inner().unwrap();

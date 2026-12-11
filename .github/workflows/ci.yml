@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  windows:
+    name: Windows (x64)
+    runs-on: windows-latest
+    # Servo est long à compiler sans cache.
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      # La version de Rust vient de rust-toolchain.toml.
+      - name: Toolchain Rust
+        run: rustup show
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # Les deux workspaces écrivent dans le même dossier target/.
+          workspaces: |
+            . -> target
+            engine -> ../target
+
+      - name: Tests du shell et du protocole
+        run: cargo test --workspace --release
+
+      - name: Tests du moteur
+        run: cargo test --release --manifest-path engine/Cargo.toml
+
+      - name: Build du shell
+        run: cargo build --release -p titanfox
+
+      - name: Build du moteur
+        run: cargo build --release --manifest-path engine/Cargo.toml
+
+      - name: Assemblage
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/TitanFox | Out-Null
+          Copy-Item target/release/titanfox.exe, target/release/titanfox-engine.exe dist/TitanFox/
+          Copy-Item README.md dist/TitanFox/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TitanFox-windows-x64
+          path: dist/TitanFox
+          if-no-files-found: error
+
+  # Android : pas encore de job. GPUI 0.3 n'a pas de backend Android, donc le
+  # shell ne peut pas y être compilé ; seul Servo le peut. Il faudra une
+  # interface dédiée (ou un backend GPUI Android) avant d'ajouter ce build.

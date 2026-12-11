@@ -10,6 +10,7 @@ mod browser;
 mod engine;
 mod keys;
 mod logging;
+mod mcp;
 mod omnibox;
 mod platform;
 mod settings;

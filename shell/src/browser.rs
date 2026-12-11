@@ -4,6 +4,7 @@ mod chrome;
 mod pages;
 
 use std::cell::Cell;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -13,9 +14,11 @@ use gpui::{
     Action, App, Context, Entity, FocusHandle, Focusable, KeyBinding, Subscription, Task, Window,
     WindowAppearance, actions, prelude::*,
 };
+use serde_json::{Value, json};
 use titanfox_ipc::{EngineMsg, LoadState, Rect, ShellMsg, Shortcut, TabId};
 
 use crate::engine::{Engine, EngineEvent};
+use crate::mcp;
 use crate::omnibox::{self, Destination, InternalPage};
 use crate::platform;
 use crate::settings::{Settings, SettingsFile};
@@ -244,6 +247,9 @@ pub struct Browser {
     gpu_names: Vec<String>,
     /// Message affiché après un changement de GPU.
     gpu_notice: Option<String>,
+    /// Adresse du serveur MCP, s'il est démarré.
+    mcp_address: Option<SocketAddr>,
+    mcp_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -295,11 +301,14 @@ impl Browser {
             sent_bounds: None,
             gpu_names: platform::gpu_names(),
             gpu_notice: None,
+            mcp_address: None,
+            mcp_task: None,
             _subscriptions: subscriptions,
         };
         this.apply_theme(window, cx);
         this.open_initial_tabs(initial);
         this.spawn_engine(window, cx);
+        this.start_mcp(window, cx);
         this.activate(0, window, cx);
         this
     }
@@ -579,6 +588,123 @@ impl Browser {
             Shortcut::Forward => self.go_forward(cx),
             Shortcut::SelectTab(index) => self.select_tab(index as usize, window, cx),
         }
+    }
+
+    // --- Pilotage par MCP ------------------------------------------------
+
+    /// Démarre le serveur MCP s'il est activé dans les réglages, ou si
+    /// `TITANFOX_MCP_PORT` est définie (développement).
+    fn start_mcp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let forced = std::env::var("TITANFOX_MCP_PORT").ok().and_then(|port| port.parse::<u16>().ok());
+        let Some(port) = forced.or(self.settings().mcp_enabled.then_some(self.settings().mcp_port))
+        else {
+            return;
+        };
+        let started = mcp::load_or_create_token(&self.profile_dir)
+            .and_then(|token| mcp::start(port, token));
+        match started {
+            Ok((address, mut calls)) => {
+                log::info!("serveur MCP : http://{address}/mcp");
+                self.mcp_address = Some(address);
+                self.mcp_task = Some(cx.spawn_in(window, async move |this, cx| {
+                    while let Some(call) = calls.next().await {
+                        let result = this.update_in(cx, |this, window, cx| {
+                            this.mcp_call(&call.tool, &call.args, window, cx)
+                        });
+                        match result {
+                            Ok(result) => drop(call.reply.send(result)),
+                            Err(_) => break,
+                        }
+                    }
+                }));
+            },
+            Err(error) => log::error!("serveur MCP non démarré sur le port {port} : {error}"),
+        }
+    }
+
+    fn tab_json(&self, index: usize) -> Value {
+        let tab = &self.tabs[index];
+        json!({
+            "id": tab.id,
+            "index": index,
+            "active": index == self.active,
+            "kind": if tab.is_web() { "web" } else { "internal" },
+            "url": tab.url,
+            "title": tab.display_title(),
+            "loading": tab.loading,
+            "can_go_back": tab.can_go_back,
+            "can_go_forward": tab.can_go_forward,
+            "blocked_requests": tab.blocked,
+            "zoom": tab.zoom,
+            "crashed": tab.crashed,
+        })
+    }
+
+    fn mcp_call(
+        &mut self,
+        tool: &str,
+        args: &Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Value, String> {
+        let tab_index = |this: &Self| -> Result<usize, String> {
+            let id = args.get("id").and_then(Value::as_u64).ok_or("paramètre « id » manquant")?;
+            this.index_of(id).ok_or_else(|| format!("onglet {id} introuvable"))
+        };
+        match tool {
+            "get_state" => {
+                return Ok(json!({
+                    "engine": match &self.engine_state {
+                        EngineState::Starting => "starting".to_owned(),
+                        EngineState::Ready => "ready".to_owned(),
+                        EngineState::Failed(reason) => format!("failed: {reason}"),
+                    },
+                    "pages_gpu": self.engine_gpu,
+                    "adblock_enabled": self.settings().adblock_enabled,
+                    "adblock_rules": self.adblock_rules,
+                    "tab_layout": self.settings().tab_layout,
+                    "dark": Theme::get(cx).dark,
+                    "tab_count": self.tabs.len(),
+                    "active_tab": self.tab_json(self.active),
+                    "profile_dir": self.profile_dir,
+                }));
+            },
+            "list_tabs" => {
+                return Ok(Value::Array((0..self.tabs.len()).map(|i| self.tab_json(i)).collect()));
+            },
+            "open_tab" => match args.get("url").and_then(Value::as_str) {
+                Some(input) => {
+                    match omnibox::resolve(input, self.settings().search_engine) {
+                        Some(Destination::Url(url)) => self.open_url_in_new_tab(url, window, cx),
+                        Some(Destination::Internal(page)) => self.show_page(page, window, cx),
+                        None => return Err("url vide".into()),
+                    }
+                },
+                None => self.new_tab(window, cx),
+            },
+            "close_tab" => {
+                let index = tab_index(self)?;
+                self.close_tab(index, window, cx);
+            },
+            "activate_tab" => {
+                let index = tab_index(self)?;
+                self.activate(index, window, cx);
+            },
+            "navigate" => {
+                let input = args.get("url").and_then(Value::as_str).ok_or("paramètre « url » manquant")?;
+                if args.get("id").is_some() {
+                    let index = tab_index(self)?;
+                    self.activate(index, window, cx);
+                }
+                let destination = omnibox::resolve(input, self.settings().search_engine).ok_or("url vide")?;
+                self.navigate(destination, window, cx);
+            },
+            "reload" => self.reload(cx),
+            "go_back" => self.go_back(cx),
+            "go_forward" => self.go_forward(cx),
+            _ => return Err(format!("outil inconnu : {tool}")),
+        }
+        Ok(self.tab_json(self.active))
     }
 
     // --- Données ---------------------------------------------------------

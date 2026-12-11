@@ -14,6 +14,7 @@ macOS et Android, qui ne sont pas encore compilés ni testés.
 - Bloqueur de publicités (adblock-rust, listes EasyList et EasyPrivacy mises en cache).
 - Marque-pages et historique locaux (SQLite), avec recherche.
 - Choix du GPU (préférence Windows par exécutable, appliquée au redémarrage).
+- Serveur MCP local pour piloter le navigateur (voir plus bas).
 
 ## Architecture
 
@@ -48,12 +49,25 @@ Tests : `cargo test --workspace`, puis `cargo test` dans `engine/`.
 Le profil utilisateur est dans `%LOCALAPPDATA%\TitanFox` ; la variable
 `TITANFOX_PROFILE_DIR` permet d'en utiliser un autre.
 
+## Pilotage par MCP
+
+Désactivé par défaut ; s'active dans Réglages › Pilotage par MCP (pris en compte
+au démarrage suivant) ou, pour un essai, avec la variable `TITANFOX_MCP_PORT`.
+Le serveur écoute sur `http://127.0.0.1:47800/mcp` (transport HTTP, JSON-RPC)
+et exige l'en-tête `Authorization: Bearer <jeton>`, le jeton étant dans le
+fichier `mcp-token` du profil.
+
+Outils : `get_state`, `list_tabs`, `open_tab`, `close_tab`, `activate_tab`,
+`navigate`, `reload`, `go_back`, `go_forward`.
+
 ## Feuille de route
 
-- Serveur MCP pour piloter le navigateur.
+- MCP : capture d'écran et exécution de JavaScript dans la page.
 - Mode portable : base SQLite à côté de l'exécutable (cache, onglets hibernés).
 - Import des marque-pages de Chrome et de Firefox.
-- CI (Windows, puis Android) et mise à jour automatique depuis les releases GitHub.
+- Mise à jour automatique depuis les releases GitHub, avec changelog.
+- Android : GPUI n'a pas de backend Android ; il faudra une interface dédiée
+  autour de Servo avant de pouvoir y compiler TitanFox.
 - Lancement en arrière-plan, applications web installables (PWA).
 - VPN WireGuard/OpenVPN limité au navigateur.
 - Synchronisation entre appareils (onglets, marque-pages, historique).

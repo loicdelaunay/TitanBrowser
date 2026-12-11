@@ -702,6 +702,28 @@ impl Browser {
                             .child(info_line("GPU présents", detected)),
                     ),
             )
+            // --- Pilotage
+            .child(Self::section(&theme, Icon::Settings, "Pilotage par MCP"))
+            .child(card(&theme).child(
+                setting_row(
+                    "Autoriser le contrôle par un assistant",
+                    match self.mcp_address {
+                        Some(address) => format!(
+                            "Actif : http://{address}/mcp — jeton dans le fichier mcp-token du profil."
+                        ),
+                        None if settings.mcp_enabled => {
+                            "Sera actif au prochain démarrage de TitanFox.".to_owned()
+                        },
+                        None => "Serveur local protégé par jeton ; désactivé par défaut.".to_owned(),
+                    },
+                    &theme,
+                )
+                .child(switch("mcp-switch", settings.mcp_enabled, &theme).on_click(cx.listener(
+                    |this, _: &gpui::ClickEvent, _, cx| {
+                        this.update_settings(cx, |settings| settings.mcp_enabled = !settings.mcp_enabled)
+                    },
+                ))),
+            ))
             // --- À propos
             .child(Self::section(&theme, Icon::Info, "À propos"))
             .child(

@@ -72,6 +72,9 @@ pub struct Settings {
     /// URL des listes de filtres du bloqueur.
     pub filter_lists: Vec<String>,
     pub gpu: GpuPreference,
+    /// Serveur MCP local pour piloter le navigateur (désactivé par défaut).
+    pub mcp_enabled: bool,
+    pub mcp_port: u16,
 }
 
 impl Default for Settings {
@@ -87,6 +90,8 @@ impl Default for Settings {
             adblock_enabled: true,
             filter_lists: default_filter_lists(),
             gpu: GpuPreference::default(),
+            mcp_enabled: false,
+            mcp_port: 47800,
         }
     }
 }
