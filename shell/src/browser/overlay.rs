@@ -250,6 +250,7 @@ impl Browser {
             self.suggest_rect.get(),
             self.permission_rect.get(),
             self.tooltip_rect.get(),
+            self.update_toast_rect.get(),
         ]
         .into_iter()
         .flatten()

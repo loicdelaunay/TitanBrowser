@@ -24,6 +24,11 @@ use crate::ui::icon;
 /// et de Firefox, sous les noms que leur donne l'import.
 const DEFAULT_BAR_FOLDERS: [&str; 2] = ["Barre de favoris", "Barre personnelle"];
 const MAX_ITEM_WIDTH: f32 = 180.;
+/// Hauteur d'un favori de la barre.
+const BAR_ITEM_HEIGHT: f32 = 26.;
+/// Espace sous les favoris : le même qu'entre la barre d'adresse et le bas de
+/// la barre d'outils (48 − 36) / 2, et que la marge autour de la page.
+const BAR_GAP: f32 = 6.;
 
 #[derive(Default)]
 pub(super) struct BarState {
@@ -267,7 +272,7 @@ impl Browser {
             div()
                 .id("bar-overflow")
                 .occlude()
-                .h(sp(26.))
+                .h(sp(BAR_ITEM_HEIGHT))
                 .w(overflow_width)
                 .flex_none()
                 .flex()
@@ -290,13 +295,18 @@ impl Browser {
         let measured = self.bar.width.clone();
         let browser = cx.entity();
         let item_count = widths.len().min(fitting);
+        // Favoris (26 de haut) collés au haut de la barre et 6 d'espace dessous :
+        // autant qu'entre la barre d'adresse et le bas de la barre d'outils, et
+        // que la marge autour de la page. L'espace est le même au-dessus et
+        // en dessous des favoris.
         div()
             .id("bookmarks-bar")
-            .h(sp(32.))
+            .h(sp(BAR_ITEM_HEIGHT + BAR_GAP))
             .w_full()
             .flex_none()
             .flex()
             .items_center()
+            .pb(sp(BAR_GAP))
             .px(sp(8.))
             // Glisser-déposer : hors des favoris, le trait va à la fin.
             .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<DraggedBookmark>, _, cx| {
@@ -387,7 +397,7 @@ impl Browser {
                     cx.notify();
                 }
             }))
-            .h(sp(26.))
+            .h(sp(BAR_ITEM_HEIGHT))
             .max_w(width)
             .flex_none()
             .px(sp(8.))

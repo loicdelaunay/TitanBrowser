@@ -525,6 +525,14 @@ pub struct Browser {
 
     update: UpdateStatus,
     update_task: Option<Task<()>>,
+    /// Versions plus récentes trouvées à la dernière recherche (gardées
+    /// pendant le téléchargement, pour leurs notes).
+    update_releases: Vec<crate::update::Release>,
+    /// Notification de mise à jour, en haut à droite.
+    update_toast: Option<updates_page::UpdateToast>,
+    update_toast_rect: Rc<Cell<Option<Rect>>>,
+    /// Recherche périodique des mises à jour (fenêtre principale).
+    _update_poll: Option<Task<()>>,
     install: Option<install::InstallDialog>,
 
     /// Menu ou panneau flottant ouvert.
@@ -757,6 +765,10 @@ impl Browser {
             mcp_task: None,
             update: UpdateStatus::Idle,
             update_task: None,
+            update_releases: Vec::new(),
+            update_toast: None,
+            update_toast_rect: Rc::default(),
+            _update_poll: None,
             install: None,
             overlay: None,
             overlay_rect: Rc::default(),
@@ -821,9 +833,7 @@ impl Browser {
                     this.open_initial_tabs(initial);
                     this.start_mcp(window, cx);
                     this.show_whats_new();
-                    if this.settings().check_updates {
-                        this.check_for_updates(false, window, cx);
-                    }
+                    this.start_update_checks(window, cx);
                     this.refresh_launch_at_login();
                     platform::refresh_default_browser_registration();
                 },

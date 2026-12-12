@@ -178,6 +178,41 @@ fn tab_bottom_ear(right_side: bool, fill: Hsla, stroke: Option<Hsla>) -> AnyElem
     }
 }
 
+/// Barre d'onglets du haut : l'onglet relié (36 de haut) garde cet espace
+/// sous son contenu…
+const STRIP_TAB_GAP: f32 = 2.;
+/// … et les autres onglets (30 de haut) celui-ci sous leur pastille : les
+/// titres sont ainsi exactement à la même hauteur, actif ou non.
+const STRIP_PILL_GAP: f32 = (36. - 30.) / 2. + STRIP_TAB_GAP / 2.;
+/// Hauteur relative du texte dans l'onglet relié (0 en haut, 1 en bas).
+const TAB_TEXT_HEIGHT: f32 = (36. - STRIP_TAB_GAP) / 2. / 36.;
+
+/// Dégradé de l'onglet relié : opacité de la couleur de la page en haut de
+/// la rampe longue (toute la hauteur) et de la rampe courte (le haut).
+const TAB_TINT_LONG: f32 = 0.35;
+const TAB_TINT_SHORT: f32 = 0.6;
+const TAB_TINT_SHORT_SPAN: f32 = 0.6;
+
+/// Opacité de la teinte à la hauteur `t` de l'onglet relié (0 en haut, 1 en
+/// bas) : les deux rampes superposées donnent un dégradé marqué en haut qui
+/// ralentit et s'efface en douceur vers la barre d'outils.
+fn tab_tint_alpha(t: f32) -> f32 {
+    let long = TAB_TINT_LONG * (1. - t).clamp(0., 1.);
+    let short = TAB_TINT_SHORT * (1. - t / TAB_TINT_SHORT_SPAN).clamp(0., 1.);
+    1. - (1. - long) * (1. - short)
+}
+
+/// Luminance approximative (0 noir, 1 blanc).
+fn luminance(color: Hsla) -> f32 {
+    let c = gpui::Rgba::from(color);
+    0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+}
+
+/// Calque d'un onglet (fond, contour) : posé sous le contenu, il ne décale rien.
+fn tab_layer() -> Div {
+    div().absolute().top_0().left_0().size_full()
+}
+
 /// Convertit un rectangle en pixels logiques (repère de la fenêtre) en
 /// pixels physiques, l'unité du moteur.
 pub(crate) fn to_physical(bounds: Bounds<Pixels>, scale: f32) -> Rect {
@@ -228,6 +263,7 @@ impl Browser {
         layers.extend(self.render_page_dialog(cx).map(IntoElement::into_any_element));
         layers.extend(self.render_rename_bookmark_dialog(cx).map(IntoElement::into_any_element));
         layers.extend(self.render_install_dialog(window, cx).map(IntoElement::into_any_element));
+        layers.extend(self.render_update_toast(window, cx));
 
         let mut root = root.id("window-root").on_drag_move::<DraggedTab>(cx.listener(|this, _, _, cx| {
             if this.tab_drop.is_none() {
@@ -522,7 +558,8 @@ impl Browser {
 
         match place {
             TabPlace::Strip { fill_height } => {
-                let outer = outer.pl(sp(4.)).pr(sp(2.)).pb(sp(6.));
+                // Pastille de 24 centrée sur la ligne de texte des onglets.
+                let outer = outer.pl(sp(4.)).pr(sp(2.)).pb(sp(STRIP_PILL_GAP + 3.));
                 if fill_height { outer.h_full().items_end() } else { outer.h(sp(36.)).items_end() }
             },
             TabPlace::Rail => outer.w_full().h(sp(30.)).px(sp(4.)),
@@ -552,17 +589,25 @@ impl Browser {
 
         let toolbar_bg = theme.surface_container;
         let page_color = self.settings().tab_theme_color.then(|| self.resolved_tab_color(tab)).flatten();
-        let page_lum = page_color.map(|c| {
-            let r = ((c >> 16) & 0xFF) as f32 / 255.0;
-            let g = ((c >> 8) & 0xFF) as f32 / 255.0;
-            let b = (c & 0xFF) as f32 / 255.0;
-            0.2126 * r + 0.7152 * g + 0.0722 * b
-        });
-        let toolbar_lum = if theme.dark { 0.10 } else { 0.92 };
+        let page_lum = page_color.map(|c| luminance(rgb(c).into()));
+        let toolbar_lum = luminance(toolbar_bg);
         let page_fg: Option<Hsla> = page_lum.map(|lum| {
-            // En mode connecté, le texte repose au milieu du dégradé couleur-onglet → barre d'outils.
-            let eff_lum = if connected { 0.58 * lum + 0.42 * toolbar_lum } else { lum };
-            if eff_lum > 0.54 { rgb(0x14171D).into() } else { gpui::white() }
+            // Onglet relié : le texte repose sur le dégradé déjà bien estompé
+            // (environ un tiers de la couleur de la page sur la barre d'outils).
+            let eff_lum = if connected {
+                let tint = tab_tint_alpha(TAB_TEXT_HEIGHT);
+                tint * lum + (1. - tint) * toolbar_lum
+            } else {
+                lum
+            };
+            if connected && (eff_lum > 0.5) == (toolbar_lum > 0.5) {
+                // Même contraste que la barre : la couleur de texte du thème suffit.
+                theme.on_surface
+            } else if eff_lum > 0.5 {
+                rgb(0x14171D).into()
+            } else {
+                gpui::white()
+            }
         });
         let content: Hsla = if active {
             page_fg.unwrap_or(theme.on_surface)
@@ -580,6 +625,11 @@ impl Browser {
         let group_name = SharedString::from(format!("tab-{id}"));
         let group_swatch = tab.group.and_then(|gid| self.group(gid)).map(|g| g.color.swatch(theme.dark));
 
+        // Le texte et l'icône restent exactement au même endroit, onglet actif
+        // ou non : fonds et contours sont des calques posés sous le contenu
+        // (aucune bordure ne décale la mise en page) et, dans la barre du
+        // haut, l'onglet relié (plus haut) garde son contenu à la hauteur de
+        // celui des autres onglets (voir `STRIP_TAB_GAP`).
         let mut pill = div()
             .relative()
             .w_full()
@@ -587,38 +637,43 @@ impl Browser {
             .flex()
             .items_center()
             .gap(sp(8.))
-            .text_color(content)
-            .child(Self::tab_icon(tab, &theme, active, active.then_some(page_fg).flatten()));
+            .text_color(content);
 
         if connected {
             // Onglet actif horizontal relié à la barre d'outils : coins arrondis en haut,
-            // bord bas plat fusionné avec deux courbes concaves (oreilles) et un dégradé
-            // fluide entre la couleur de l'onglet / barre de recherche et la barre d'outils.
-            let top_color: Hsla = page_color.map_or(theme.surface_container_highest, |c| rgb(c).into());
-            let outline = if multi_selected {
-                theme.primary
-            } else if let Some(lum) = page_lum {
-                if lum > 0.56 {
-                    Hsla::from(rgb(0x14171D)).opacity(0.32)
-                } else {
-                    gpui::white().opacity(0.40)
-                }
-            } else {
-                theme.outline_variant.opacity(0.55)
-            };
+            // bord bas plat fusionné avec deux courbes concaves (oreilles). La couleur de
+            // la page teinte le haut et s'estompe en douceur : presque rien en bas.
+            let tint: Hsla = page_color.map_or(theme.surface_container_highest, |c| rgb(c).into());
+            let outline = if multi_selected { theme.primary } else { theme.outline_variant.opacity(0.6) };
+            let radius = px(10.);
             pill = pill
-                .rounded_t(px(10.))
-                .bg(linear_gradient(
-                    180.,
-                    linear_color_stop(top_color, 0.14),
-                    linear_color_stop(toolbar_bg, 0.82),
-                ))
-                .border_t_1()
-                .border_l_1()
-                .border_r_1()
-                .border_color(outline)
-                .child(tab_bottom_ear(false, toolbar_bg, Some(outline.opacity(0.6))))
-                .child(tab_bottom_ear(true, toolbar_bg, Some(outline.opacity(0.6))));
+                .pb(sp(STRIP_TAB_GAP))
+                .rounded_t(radius)
+                .bg(toolbar_bg)
+                // Deux rampes superposées : une longue, une courte plus forte en haut.
+                // Ensemble, elles donnent un dégradé qui ralentit vers le bas.
+                .child(
+                    tab_layer()
+                        .rounded_t(radius)
+                        .bg(linear_gradient(
+                            180.,
+                            linear_color_stop(tint.opacity(TAB_TINT_LONG), 0.),
+                            linear_color_stop(tint.opacity(0.), 1.),
+                        )),
+                )
+                .child(
+                    tab_layer()
+                        .h(gpui::relative(TAB_TINT_SHORT_SPAN))
+                        .rounded_t(radius)
+                        .bg(linear_gradient(
+                            180.,
+                            linear_color_stop(tint.opacity(TAB_TINT_SHORT), 0.),
+                            linear_color_stop(tint.opacity(0.), 1.),
+                        )),
+                )
+                .child(tab_layer().rounded_t(radius).border_t_1().border_l_1().border_r_1().border_color(outline))
+                .child(tab_bottom_ear(false, toolbar_bg, Some(outline)))
+                .child(tab_bottom_ear(true, toolbar_bg, Some(outline)));
         } else if active {
             let bg: Hsla = page_color.map_or(theme.secondary_container, |c| rgb(c).into());
             let outline = if multi_selected {
@@ -632,23 +687,29 @@ impl Browser {
             } else {
                 theme.primary.opacity(0.55)
             };
-            pill = pill.rounded(shape::MEDIUM).bg(bg).border_1().border_color(outline).shadow_xs();
+            pill = pill
+                .rounded(shape::MEDIUM)
+                .bg(bg)
+                .shadow_xs()
+                .child(tab_layer().rounded(shape::MEDIUM).border_1().border_color(outline));
         } else if multi_selected {
             pill = pill
                 .rounded(shape::MEDIUM)
                 .bg(theme.secondary_container.opacity(0.55))
-                .border_1()
-                .border_color(theme.primary.opacity(0.75));
+                .child(tab_layer().rounded(shape::MEDIUM).border_1().border_color(theme.primary.opacity(0.75)));
         } else if let Some(c) = page_color {
+            // Onglet de fond teinté : la même teinte, légère et estompée vers le bas.
+            let tint = Hsla::from(rgb(c));
             pill = pill
                 .rounded(shape::MEDIUM)
-                .bg(Hsla::from(rgb(c)).opacity(0.20))
+                .bg(linear_gradient(180., linear_color_stop(tint.opacity(0.24), 0.), linear_color_stop(tint.opacity(0.10), 1.)))
                 .group_hover(group_name.clone(), move |style| style.bg(hover));
         } else {
             pill = pill
                 .rounded(shape::MEDIUM)
                 .group_hover(group_name.clone(), move |style| style.bg(hover));
         }
+        pill = pill.child(Self::tab_icon(tab, &theme, active, active.then_some(page_fg).flatten()));
         if let Some(swatch) = group_swatch {
             let accent = if vertical {
                 div().absolute().top(px(5.)).bottom(px(5.)).left(px(0.)).w(px(3.)).rounded_full().bg(swatch)
@@ -808,7 +869,7 @@ impl Browser {
                     .min_w(sp(40.))
                     .max_w(sp(232.))
                     .items_end()
-                    .when(!active, |s| s.pb(sp(5.)));
+                    .when(!active, |s| s.pb(sp(STRIP_PILL_GAP)));
                 if fill_height { outer.h_full() } else { outer.h(sp(36.)) }
             },
             TabPlace::Rail => outer.w_full().h(sp(40.)).flex_none(),
@@ -897,10 +958,12 @@ impl Browser {
                     .group_hover("new-tab", move |style| style.bg(hover))
                     .child(icon(Icon::Add, ic(20.), theme.on_surface_variant)),
             );
+        // Bouton de 32 centré sur la ligne de texte des onglets.
+        let new_tab_gap = sp(36. - (36. - STRIP_TAB_GAP) / 2. - 16.);
         let new_tab = if fill_height {
-            new_tab.h_full().items_end().pb(sp(4.))
+            new_tab.h_full().items_end().pb(new_tab_gap)
         } else {
-            new_tab.h(sp(36.)).items_end().pb(sp(4.))
+            new_tab.h(sp(36.)).items_end().pb(new_tab_gap)
         };
         let receiving_external = self.external_tab_drop.is_some();
         div()
@@ -1410,11 +1473,22 @@ impl Browser {
         div().flex_1().min_w_0().flex().items_center().justify_center().px(sp(4.)).child(bar)
     }
 
-    /// Puce « Mise à jour » quand une nouvelle version est disponible.
+    /// Puce « Mise à jour » : nouvelle version disponible, en téléchargement
+    /// ou prête. Elle rouvre la notification.
     fn render_update_chip(&mut self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let UpdateStatus::Available(releases) = &self.update else { return None };
+        let version = self.update_releases.first()?.version.to_string();
+        let (glyph, label, tip) = match &self.update {
+            UpdateStatus::Available(_) | UpdateStatus::Checking | UpdateStatus::Failed(_) => {
+                (Icon::Update, format!("Version {version}"), format!("TitanFox {version} est disponible"))
+            },
+            UpdateStatus::Downloading { received, total } => {
+                let percent = if *total > 0 { (*received * 100 / *total).min(100) } else { 0 };
+                (Icon::Download, format!("{percent} %"), format!("Téléchargement de TitanFox {version}"))
+            },
+            UpdateStatus::Ready => (Icon::Update, "Redémarrer".to_owned(), format!("TitanFox {version} est prête : redémarrez pour l'installer")),
+            UpdateStatus::Idle | UpdateStatus::UpToDate => return None,
+        };
         let theme = Theme::get(cx);
-        let version = releases.first()?.version.to_string();
         let hover = theme.hovered(theme.tertiary, theme.surface);
         Some(
             div()
@@ -1432,9 +1506,10 @@ impl Browser {
                 .text_color(theme.surface)
                 .label_medium()
                 .hover(move |style| style.bg(hover))
-                .on_click(cx.listener(|this, _, window, cx| this.show_page(InternalPage::Updates, window, cx)))
-                .child(icon(Icon::Update, ic(18.), theme.surface))
-                .child(format!("Version {version}")),
+                .tooltip(crate::ui::tooltip(tip))
+                .on_click(cx.listener(|this, _, _, cx| this.show_update_toast(true, cx)))
+                .child(icon(glyph, ic(18.), theme.surface))
+                .child(label),
         )
     }
 
@@ -1649,6 +1724,32 @@ mod tests {
     use gpui::{point, size};
 
     use super::*;
+
+    #[test]
+    fn tab_titles_share_one_baseline() {
+        // Centre du contenu, depuis le bas de la barre (36 de haut).
+        let connected = (36. + STRIP_TAB_GAP) / 2.;
+        let pill = STRIP_PILL_GAP + 30. / 2.;
+        let group_chip = STRIP_PILL_GAP + 3. + 24. / 2.;
+        let new_tab = 36. - (36. - STRIP_TAB_GAP) / 2. - 16. + 32. / 2.;
+        assert_eq!(connected, pill);
+        assert_eq!(connected, group_chip);
+        assert_eq!(connected, new_tab);
+    }
+
+    #[test]
+    fn tab_gradient_fades_out_softly() {
+        assert!(tab_tint_alpha(0.) > 0.7, "teinte nette en haut");
+        assert_eq!(tab_tint_alpha(1.), 0., "rien en bas : l'onglet se fond dans la barre");
+        let samples: Vec<f32> = (0..=10).map(|i| tab_tint_alpha(i as f32 / 10.)).collect();
+        assert!(samples.windows(2).all(|w| w[1] < w[0]), "décroissant : {samples:?}");
+        // Plus léger vers la fin : la pente ralentit.
+        let head = samples[0] - samples[3];
+        let tail = samples[7] - samples[10];
+        assert!(tail < head * 0.5, "pente en haut {head}, en bas {tail}");
+        // Le texte repose sur une teinte déjà discrète.
+        assert!(tab_tint_alpha(TAB_TEXT_HEIGHT) < 0.4);
+    }
 
     #[test]
     fn physical_rect_scales_and_keeps_edges_aligned() {

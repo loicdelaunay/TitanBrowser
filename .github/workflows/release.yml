@@ -1,56 +1,104 @@
 name: Release
 
-# Publier une version : mettre à jour la version dans shell/Cargo.toml, ajouter
-# sa section en tête de CHANGELOG.md (« ## 0.3.0 — date », un paragraphe de
-# résumé puis le détail), puis pousser l'étiquette « v0.3.0 ». TitanFox
-# retrouve l'archive TitanFox-windows-x64.zip et les notes de version pour se
-# mettre à jour.
+# Chaque poussée sur main publie une version de TitanFox sur GitHub. Les
+# installations portables la trouvent toutes seules (recherche toutes les
+# heures par défaut), la téléchargent en arrière-plan et l'installent au
+# redémarrage.
+#
+# Numéro de version : celui de shell/Cargo.toml s'il dépasse la dernière
+# version publiée, sinon la dernière version + 1 (0.4.1 → 0.4.2). Pour une
+# version majeure, changer shell/Cargo.toml (0.5.0) et, si on le souhaite,
+# écrire sa section « ## 0.5.0 — date » en tête de CHANGELOG.md : un
+# paragraphe de résumé (affiché dans la notification) puis le détail.
+# Sans section, les notes sont la liste des commits depuis la version
+# précédente (voir .github/scripts/release_info.py).
+#
+# Pousser sans publier : ajouter [skip ci] au message du commit.
+
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+    paths-ignore:
+      - "README.md"
+      - "README_TECHNICAL.md"
+      - "docs/**"
+      - ".github/workflows/ci.yml"
+  workflow_dispatch:
 
 permissions:
   contents: write
+
+# Une publication à la fois. Une poussée plus récente remplace celle en
+# cours : sa version contient aussi les commits précédents.
+concurrency:
+  group: release
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
 
 jobs:
+  prepare:
+    name: Version et notes
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.info.outputs.skip }}
+      version: ${{ steps.info.outputs.version }}
+      tag: ${{ steps.info.outputs.tag }}
+      prerelease: ${{ steps.info.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Étiquettes et historique : dernière version publiée et notes.
+          fetch-depth: 0
+
+      - name: Calcul de la version
+        id: info
+        run: python3 .github/scripts/release_info.py release
+
+      - if: steps.info.outputs.skip != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-info
+          path: release/
+          if-no-files-found: error
+
   windows:
     name: Windows (x64)
+    needs: prepare
+    if: needs.prepare.outputs.skip != 'true'
     runs-on: windows-latest
+    # Servo est long à compiler sans cache.
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-info
+          path: release
+
+      # L'exécutable annonce cette version (CARGO_PKG_VERSION) et embarque
+      # ses notes (CHANGELOG.md) : le dépôt lui-même n'est pas modifié.
+      - name: Version ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: |
+          version='${{ needs.prepare.outputs.version }}'
+          sed -i "0,/^version = \".*\"/s//version = \"$version\"/" shell/Cargo.toml
+          grep -q "^version = \"$version\"" shell/Cargo.toml
+          cp release/CHANGELOG.md CHANGELOG.md
+
+      # La version de Rust vient de rust-toolchain.toml.
       - name: Toolchain Rust
         run: rustup show
 
       - uses: Swatinem/rust-cache@v2
         with:
+          # Les deux workspaces écrivent dans le même dossier target/.
           workspaces: |
             . -> target
             engine -> ../target
-
-      - name: Version et notes
-        id: notes
-        shell: pwsh
-        run: |
-          $version = "${{ github.ref_name }}".TrimStart('v')
-          $declared = (Select-String -Path shell/Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
-          if ($declared -ne $version) { throw "L'étiquette v$version ne correspond pas à la version $declared de shell/Cargo.toml" }
-          # Section de cette version dans CHANGELOG.md, sans son titre.
-          $lines = Get-Content CHANGELOG.md -Encoding UTF8
-          $start = ($lines | Select-String -Pattern "^## $([regex]::Escape($version))\b").LineNumber
-          if (-not $start) { throw "CHANGELOG.md n'a pas de section pour $version" }
-          $section = @()
-          foreach ($line in $lines[$start..($lines.Count - 1)]) {
-            if ($line -match '^## ') { break }
-            $section += $line
-          }
-          ($section -join "`n").Trim() | Set-Content -Encoding UTF8 release-notes.md
-          "prerelease=$($version.Contains('-'))" >> $env:GITHUB_OUTPUT
 
       - name: Tests
         run: |
@@ -62,6 +110,7 @@ jobs:
           cargo build --release -p titanfox -p titanfox-webview
           cargo build --release --manifest-path engine/Cargo.toml
 
+      # TitanFox retrouve cette archive par son nom pour se mettre à jour.
       - name: Archive
         shell: pwsh
         run: |
@@ -71,7 +120,10 @@ jobs:
 
       - uses: softprops/action-gh-release@v2
         with:
-          name: TitanFox ${{ github.ref_name }}
-          body_path: release-notes.md
-          prerelease: ${{ steps.notes.outputs.prerelease }}
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: TitanFox ${{ needs.prepare.outputs.tag }}
+          body_path: release/notes.md
+          prerelease: ${{ needs.prepare.outputs.prerelease }}
           files: TitanFox-windows-x64.zip
+          fail_on_unmatched_files: true

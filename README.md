@@ -138,7 +138,7 @@ Les mesures locales ci-dessous ont été réalisées le **12 décembre 2026** su
 
 - **Importer vos favoris** : allez dans *Réglages › Marque-pages* pour récupérer vos favoris Chrome, Edge, Brave, Firefox, Opera ou Vivaldi en un clic.
 - **Définir comme navigateur par défaut** : un bouton dédié est disponible dans *Réglages › Démarrage*.
-- **Mises à jour automatiques** : TitanFox vérifie les nouvelles versions sur GitHub et propose la mise à jour directement dans l'application.
+- **Mises à jour automatiques** : TitanFox cherche les nouvelles versions sur GitHub toutes les heures (fréquence réglable), les télécharge en arrière-plan et les annonce par une notification en haut à droite (*Voir plus* pour le détail des changements) ; un clic sur *Redémarrer* les installe.
 
 ---
 

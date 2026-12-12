@@ -3,6 +3,24 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.4.1 — 2026-12-12
+
+TitanFox **se met à jour tout seul** : une nouvelle version est trouvée dans
+l'heure, téléchargée en arrière-plan et annoncée par une notification ; un
+clic sur *Redémarrer* l'installe. Les onglets gagnent aussi en élégance.
+
+### Nouveautés
+- Notification de mise à jour en haut à droite : résumé des changements, *Voir plus* pour le détail de chaque version, *Plus tard* pour la fermer.
+- Recherche des mises à jour au démarrage puis toutes les heures ; fréquence réglable de 15 min à 24 h (*Réglages › Mises à jour*).
+- Téléchargement automatique en arrière-plan (désactivable) : la nouvelle version s'installe au redémarrage, ou au lancement suivant.
+- La puce de la barre d'outils suit le téléchargement puis propose *Redémarrer*.
+- Une version est publiée automatiquement à chaque modification de la branche principale.
+
+### Améliorations
+- Onglet actif : dégradé plus léger, qui s'efface en douceur vers la barre d'outils ; onglets de fond teintés plus discrètement.
+- Le titre et l'icône d'un onglet restent exactement en place, qu'il soit actif ou non.
+- Barre de favoris : le même espace au-dessus et en dessous des favoris.
+
 ## 0.4.0 — 2026-12-12
 
 TitanFox 0.4.0 passe au **moteur WebView2 (Chromium) par défaut** (avec Servo

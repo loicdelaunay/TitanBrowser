@@ -1932,20 +1932,55 @@ impl Browser {
             UpdateStatus::Failed(error) => format!("Échec : {error}"),
         };
         let _ = window;
-        Block {
-            id: "updates",
-            title: "Mises à jour",
-            rows: vec![
-                Row::new("Rechercher automatiquement", "Une fois par jour, au démarrage.").keywords("auto").control(
-                    switch("check-updates", settings.check_updates, theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.update_settings(cx, |s| s.check_updates = !s.check_updates)
-                    })),
-                ),
+        let interval = super::updates_page::CHECK_INTERVALS
+            .iter()
+            .find(|(minutes, _)| *minutes == settings.update_check_minutes)
+            .map_or_else(|| format!("{} min", settings.update_check_minutes), |(_, label)| (*label).to_owned());
+        let frequency = segmented(
+            "update-interval",
+            &super::updates_page::CHECK_INTERVALS,
+            settings.update_check_minutes,
+            theme,
+            Self::setter(cx, |this, minutes, _, cx| this.update_settings(cx, |s| s.update_check_minutes = minutes)),
+        );
+        let installable = self.profile.portable;
+        let mut rows = vec![
+            Row::new(
+                "Rechercher automatiquement",
+                format!("Au démarrage, puis toutes les {interval} ; une notification annonce les nouveautés."),
+            )
+            .keywords("auto notification")
+            .control(switch("check-updates", settings.check_updates, theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.update_settings(cx, |s| s.check_updates = !s.check_updates)
+            }))),
+        ];
+        if settings.check_updates {
+            rows.push(Row::new("Fréquence", "Intervalle entre deux recherches.").keywords("intervalle heure frequence").control(frequency));
+        }
+        rows.push(
+            Row::new(
+                "Télécharger automatiquement",
+                if installable {
+                    "La nouvelle version se prépare en arrière-plan et s'installe au redémarrage de TitanFox."
+                } else {
+                    "Disponible en mode portable : ici, la notification propose la page de téléchargement."
+                },
+            )
+            .keywords("auto installer telechargement")
+            .control(switch("auto-download-updates", settings.auto_download_updates, theme).on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| this.update_settings(cx, |s| s.auto_download_updates = !s.auto_download_updates),
+            ))),
+        );
+        rows.push(
                 Row::new("État", status).keywords("version nouveautes changelog").control(
                     text_button("open-updates", "Voir", theme.primary)
                         .on_click(cx.listener(|this, _, window, cx| this.show_page(InternalPage::Updates, window, cx))),
                 ),
-            ],
+        );
+        Block {
+            id: "updates",
+            title: "Mises à jour",
+            rows,
             advanced: vec![Row::new("Préversions", "Recevoir aussi les versions de test.").keywords("beta canal").control(
                 switch("prereleases", settings.include_prereleases, theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.update_settings(cx, |s| s.include_prereleases = !s.include_prereleases)

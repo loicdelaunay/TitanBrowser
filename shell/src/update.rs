@@ -282,10 +282,11 @@ pub fn parse_notes(body: &str) -> Notes {
     notes
 }
 
-/// Mise en forme dans le texte : `**gras**` et `` `code` ``.
+/// Mise en forme dans le texte : `**gras**`, `*italique*` et `` `code` ``.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Emphasis {
     Strong,
+    Italic,
     Code,
 }
 
@@ -295,14 +296,16 @@ pub fn inline_spans(text: &str) -> (String, Vec<(std::ops::Range<usize>, Emphasi
     let mut spans = Vec::new();
     let mut rest = text;
     while !rest.is_empty() {
-        let next = [("**", Emphasis::Strong), ("`", Emphasis::Code)]
+        // La marque qui commence le plus tôt ; à égalité, la plus longue
+        // (« ** » avant « * »).
+        let next = [("**", Emphasis::Strong), ("`", Emphasis::Code), ("*", Emphasis::Italic)]
             .into_iter()
             .filter_map(|(mark, kind)| {
                 let start = rest.find(mark)?;
                 let end = rest[start + mark.len()..].find(mark)? + start + mark.len();
-                Some((start, end, mark.len(), kind))
+                (end > start + mark.len()).then_some((start, end, mark.len(), kind))
             })
-            .min_by_key(|(start, ..)| *start);
+            .min_by_key(|(start, _, len, _)| (*start, std::cmp::Reverse(*len)));
         let Some((start, end, mark_len, kind)) = next else {
             out.push_str(rest);
             break;
@@ -453,7 +456,7 @@ fn old_path(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Supprime les restes d'une mise à jour précédente.
+/// Supprime les anciens exécutables laissés par une mise à jour précédente.
 pub fn cleanup(install_dir: &Path) {
     let Ok(entries) = fs::read_dir(install_dir) else { return };
     for entry in entries.flatten() {
@@ -462,7 +465,57 @@ pub fn cleanup(install_dir: &Path) {
             let _ = fs::remove_file(path);
         }
     }
-    let _ = fs::remove_dir_all(install_dir.join("data").join("update"));
+}
+
+// --- Mise à jour préparée ---------------------------------------------------
+//
+// La nouvelle version est téléchargée et décompressée en arrière-plan dans
+// le dossier de préparation, sans toucher aux exécutables en service : une
+// fenêtre ouverte entre-temps lance encore un moteur de la même version que
+// le shell. Les fichiers sont mis en place au redémarrage (bouton
+// « Redémarrer ») ou, à défaut, au lancement suivant de TitanFox.
+
+/// Dossier de préparation, dans le dossier de données du profil.
+pub const STAGING_DIR: &str = "update";
+/// Fichier du dossier de préparation qui donne la version prête.
+const STAGED_MARKER: &str = "version.txt";
+
+/// Note que le dossier de préparation contient `version`, complète.
+pub fn mark_staged(staging: &Path, version: &Version) -> Result<()> {
+    fs::write(staging.join(STAGED_MARKER), version.to_string()).context("préparation de la mise à jour")
+}
+
+/// Version prête dans le dossier de préparation, avec ses fichiers.
+pub fn staged(staging: &Path) -> Option<(Version, Vec<PathBuf>)> {
+    let version = Version::parse(&fs::read_to_string(staging.join(STAGED_MARKER)).ok()?)?;
+    let mut files: Vec<PathBuf> = fs::read_dir(staging)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file() && path.file_name().is_some_and(|name| name != STAGED_MARKER))
+        .collect();
+    files.sort();
+    Some((version, files))
+}
+
+/// Met en place la version préparée si elle est plus récente que `current`
+/// et renvoie cette version. Le dossier de préparation est vidé dans tous
+/// les cas : une version dépassée ou qui n'a pas pu s'installer sera
+/// simplement téléchargée de nouveau.
+pub fn apply_staged(staging: &Path, install_dir: &Path, current: &Version) -> Result<Option<Version>> {
+    let ready = staged(staging).filter(|(version, files)| version > current && !files.is_empty());
+    let result = match ready {
+        Some((version, files)) => apply(&files, install_dir).map(|()| Some(version)),
+        None => Ok(None),
+    };
+    let _ = fs::remove_dir_all(staging);
+    result
+}
+
+/// Chemin du shell dans le dossier d'installation (celui de la nouvelle
+/// version une fois les fichiers en place).
+pub fn shell_path(install_dir: &Path) -> PathBuf {
+    install_dir.join(format!("titanfox{}", std::env::consts::EXE_SUFFIX))
 }
 
 #[cfg(test)]
@@ -552,6 +605,12 @@ mod tests {
         assert_eq!((text.as_str(), spans.len()), ("pas de **fermeture", 0));
         let (text, _) = inline_spans("é **à** ü");
         assert_eq!(text, "é à ü");
+        let (text, spans) = inline_spans("Cliquez sur *Redémarrer* puis **ok** (*Réglages › Mises à jour*)");
+        assert_eq!(text, "Cliquez sur Redémarrer puis ok (Réglages › Mises à jour)");
+        assert_eq!(spans.iter().map(|(_, kind)| *kind).collect::<Vec<_>>(), [Emphasis::Italic, Emphasis::Strong, Emphasis::Italic]);
+        assert_eq!(&text[spans[0].0.clone()], "Redémarrer");
+        let (text, spans) = inline_spans("5 * 3 = 15");
+        assert_eq!((text.as_str(), spans.len()), ("5 * 3 = 15", 0));
     }
 
     #[test]
@@ -625,6 +684,46 @@ mod tests {
 
         cleanup(&install);
         assert!(!install.join("titanfox.exe.old").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn staged_updates_are_applied_once_and_only_when_newer() {
+        let dir = temp("staged");
+        let install = dir.join("app");
+        let staging = dir.join("data").join(STAGING_DIR);
+        fs::create_dir_all(&install).unwrap();
+        fs::write(install.join("titanfox.exe"), b"old").unwrap();
+
+        // Rien de préparé : rien ne change.
+        assert_eq!(apply_staged(&staging, &install, &v("0.4.0")).unwrap(), None);
+
+        // Téléchargement interrompu (pas de marque) : ignoré et effacé.
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(staging.join("titanfox.exe"), b"partial").unwrap();
+        assert!(staged(&staging).is_none());
+        assert_eq!(apply_staged(&staging, &install, &v("0.4.0")).unwrap(), None);
+        assert!(!staging.exists());
+        assert_eq!(fs::read(install.join("titanfox.exe")).unwrap(), b"old");
+
+        // Version préparée, plus récente : mise en place, dossier vidé.
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(staging.join("titanfox.exe"), b"new").unwrap();
+        mark_staged(&staging, &v("0.4.1")).unwrap();
+        let (version, files) = staged(&staging).unwrap();
+        assert_eq!((version, files.len()), (v("0.4.1"), 1), "la marque n'est pas un fichier à installer");
+        assert_eq!(apply_staged(&staging, &install, &v("0.4.0")).unwrap(), Some(v("0.4.1")));
+        assert_eq!(fs::read(install.join("titanfox.exe")).unwrap(), b"new");
+        assert!(!staging.exists());
+
+        // Version préparée mais déjà installée : effacée sans rien toucher.
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(staging.join("titanfox.exe"), b"same").unwrap();
+        mark_staged(&staging, &v("0.4.1")).unwrap();
+        assert_eq!(apply_staged(&staging, &install, &v("0.4.1")).unwrap(), None);
+        assert_eq!(fs::read(install.join("titanfox.exe")).unwrap(), b"new");
+        assert!(!staging.exists());
+        assert_eq!(shell_path(&install), install.join(format!("titanfox{}", std::env::consts::EXE_SUFFIX)));
         fs::remove_dir_all(dir).unwrap();
     }
 }

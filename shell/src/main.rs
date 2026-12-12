@@ -71,6 +71,24 @@ fn main() {
     logging::init(&profile.logs_dir());
     if let Some(dir) = profile::exe_dir() {
         update::cleanup(&dir);
+        // Mise à jour téléchargée en arrière-plan et pas encore installée :
+        // aucune autre instance ne tourne (voir `forward`), ses fichiers
+        // peuvent prendre la place des anciens, puis la nouvelle version
+        // est relancée avec les mêmes arguments.
+        if profile.portable {
+            let staging = profile.data_dir.join(update::STAGING_DIR);
+            match update::apply_staged(&staging, &dir, &update::Version::current()) {
+                Ok(Some(version)) => {
+                    log::info!("mise à jour {version} installée au démarrage");
+                    match std::process::Command::new(update::shell_path(&dir)).args(std::env::args_os().skip(1)).spawn() {
+                        Ok(_) => return,
+                        Err(error) => log::error!("relance après la mise à jour : {error}"),
+                    }
+                },
+                Ok(None) => {},
+                Err(error) => log::error!("installation de la mise à jour préparée : {error:#}"),
+            }
+        }
     }
     let requests = instance::listen(&profile.data_dir)
         .inspect_err(|error| log::warn!("instance unique indisponible : {error}"))

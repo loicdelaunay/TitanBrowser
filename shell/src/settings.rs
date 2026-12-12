@@ -548,6 +548,11 @@ pub struct Settings {
     /// La proposition de lancement en arrière-plan a reçu une réponse.
     pub background_prompt_done: bool,
     pub check_updates: bool,
+    /// Intervalle entre deux recherches automatiques de mise à jour, en minutes.
+    pub update_check_minutes: u32,
+    /// Une nouvelle version est téléchargée en arrière-plan puis installée
+    /// au redémarrage suivant.
+    pub auto_download_updates: bool,
     pub include_prereleases: bool,
     /// Espacements et tailles de l'interface.
     pub density: Density,
@@ -634,6 +639,8 @@ impl Default for Settings {
             background_mode: false,
             background_prompt_done: false,
             check_updates: true,
+            update_check_minutes: 60,
+            auto_download_updates: true,
             include_prereleases: false,
             density: Density::default(),
             bookmarks_bar: BarVisibility::default(),

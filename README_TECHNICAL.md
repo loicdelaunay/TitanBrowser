@@ -187,15 +187,20 @@ cargo test --workspace
 cargo test --manifest-path engine/Cargo.toml
 ```
 
-### Publication GitHub Actions (`.github/workflows/release.yml`)
-1. Mettre à jour `version` dans `shell/Cargo.toml`.
-2. Ajouter la section `## X.Y.Z — AAAA-MM-JJ` en tête de `CHANGELOG.md` (un paragraphe de résumé utilisé par le gestionnaire de mises à jour intégré, puis les sections `###`).
-3. Créer et pousser l'étiquette `vX.Y.Z` :
-   ```powershell
-   git tag -a v0.4.0 -m "TitanFox v0.4.0"
-   git push origin v0.4.0
-   ```
-Le workflow `Release` exécute l'intégralité des tests en mode `--release`, compile les trois exécutables, empaquette `TitanFox-windows-x64.zip` et publie la Release GitHub. L'auto-updater intégré (`shell/src/update.rs`) vérifie les versions quotidiennement, contrôle le condensat SHA-256 de l'archive et remplace les binaires en mode portable au redémarrage.
+### Publication automatique (`.github/workflows/release.yml`)
+Chaque poussée sur `main` publie une version :
+1. **Version** (`.github/scripts/release_info.py`) : celle de `shell/Cargo.toml` si elle dépasse la dernière étiquette `vX.Y.Z`, sinon la dernière version publiée + 1 (`0.4.1` → `0.4.2`, `0.5.0-beta.2` → `0.5.0-beta.3`). Pour une nouvelle version mineure ou majeure, il suffit de changer `version` dans `shell/Cargo.toml`.
+2. **Notes** : la section `## X.Y.Z — AAAA-MM-JJ` de `CHANGELOG.md` si elle existe (un paragraphe de résumé, affiché dans la notification, puis les sections `###`), sinon la liste des commits depuis la version précédente. Le binaire publié embarque ces notes ; le dépôt n'est pas modifié.
+3. **Tests, compilation et Release** : tests complets en `--release`, compilation des trois exécutables, archive `TitanFox-windows-x64.zip`, étiquette `vX.Y.Z` et Release GitHub (préversion si le numéro contient `-`).
+
+Pour pousser sans publier, ajouter `[skip ci]` au message du commit. Le workflow `CI` vérifie les pull requests.
+
+### Mises à jour côté navigateur (`shell/src/update.rs`, `shell/src/browser/updates_page.rs`)
+- **Recherche** au démarrage puis toutes les heures (*Réglages › Mises à jour › Fréquence* : 15 min à 24 h) via l'API Releases de GitHub.
+- **Téléchargement en arrière-plan** (mode portable) : l'archive est vérifiée (SHA-256 fourni par GitHub) puis décompressée dans `data/update/` avec un fichier `version.txt`. Les exécutables en service ne sont pas touchés : une fenêtre ouverte entre-temps démarre toujours un moteur de la même version que le shell.
+- **Installation** au clic sur *Redémarrer* ou, à défaut, au lancement suivant (avant toute fenêtre, seulement si aucune autre instance ne tourne) : les anciens exécutables deviennent `*.old` (supprimés au démarrage suivant), puis la nouvelle version est relancée.
+- **Notification** en haut à droite de la page (découpée dans la fenêtre du moteur comme les menus) : résumé, *Voir plus* pour le détail de chaque version, *Plus tard* (elle ne revient plus pour cette version ; la puce de la barre d'outils la rouvre).
+- **Essai sans GitHub** : la variable `TITANFOX_UPDATE_FEED` désigne un fichier JSON au format de l'API Releases.
 
 ---
 
