@@ -30,7 +30,7 @@ use webview2_com::{
     GetCookiesCompletedHandler, GetFaviconCompletedHandler, HistoryChangedEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEventHandler,
     LaunchingExternalUriSchemeEventHandler, NavigationCompletedEventHandler,
-    PermissionRequestedEventHandler, ProfileAddBrowserExtensionCompletedHandler,
+    NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProfileAddBrowserExtensionCompletedHandler,
     ProfileGetBrowserExtensionsCompletedHandler, SourceChangedEventHandler,
     TrySuspendCompletedHandler, WebResourceRequestedEventHandler,
     WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler, take_pwstr,
@@ -44,17 +44,18 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, HSTRING, Interface, PWSTR};
 use winit::application::ApplicationHandler;
-use winit::dpi::{PhysicalPosition, PhysicalSize};
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
-use winit::window::{Window, WindowId};
+use winit::platform::windows::WindowAttributesExtWindows;
+use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use winit::window::{Icon, Window, WindowId};
 use wry::{
-    NewWindowFeatures, NewWindowResponse, PageLoadEvent, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
-    WebViewExtWindows,
+    NewWindowResponse, PageLoadEvent, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows,
 };
 
 use crate::lists::ListCache;
-use crate::scripts;
+use crate::{popup, scripts};
 
 /// Événements postés dans la boucle winit.
 pub enum UserEvent {
@@ -71,8 +72,10 @@ pub enum UserEvent {
     Eval { request: u64, result: String },
     /// Lien magnet cliqué dans la page.
     Magnet { id: TabId, url: String },
-    /// Des fenêtres ouvertes par une page attendent d'être ajoutées aux onglets.
-    AdoptPopups,
+    /// Des pages ont demandé de nouvelles fenêtres (`Shared::new_windows`).
+    NewWindows,
+    /// Une fenêtre popup se ferme (`window.close` de sa page).
+    ClosePopupWindow { id: TabId },
     /// Le popup d'extension a demandé sa fermeture (`window.close`).
     CloseExtensionPopup,
 }
@@ -146,6 +149,12 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::Shell(ShellMsg::Shutdown) | UserEvent::ShellGone => event_loop.exit(),
+            // Les fenêtres popup se créent avec la boucle d'événements.
+            UserEvent::NewWindows => {
+                if let Some(engine) = self.engine.as_mut() {
+                    engine.open_new_windows(event_loop);
+                }
+            },
             UserEvent::Shell(msg) => match self.engine.as_mut() {
                 Some(engine) => engine.handle_shell(msg),
                 None => self.pending.push(msg),
@@ -167,6 +176,7 @@ impl ApplicationHandler<UserEvent> for App {
     fn exiting(&mut self, _: &ActiveEventLoop) {
         // Les WebView sont fermées avant la fenêtre qui les contient.
         if let Some(engine) = self.engine.as_mut() {
+            engine.popup_windows.clear();
             engine.extension_popup = None;
             engine.side_panels.clear();
             engine.tabs.clear();
@@ -187,16 +197,13 @@ struct Shared {
     /// Demandes d'autorisation en attente : arguments et report de WebView2.
     permissions: RefCell<HashMap<u64, (ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2Deferral)>>,
     next_request: Cell<u64>,
-    /// Fenêtres ouvertes par une page (`window.open`) : créées dans le rappel
-    /// de WebView2, liées à la page d'origine (`window.opener`), en attente
-    /// d'être ajoutées aux onglets (id, id de la page d'origine, WebView).
-    popups: RefCell<Vec<(TabId, WebView)>>,
+    /// Fenêtres demandées par les pages, en attente de leur WebView.
+    new_windows: RefCell<Vec<NewWindowRequest>>,
     /// Identifiants des onglets ouverts par le moteur.
     next_tab_id: Cell<TabId>,
     /// Dernière taille physique demandée par le shell (prioritaire sur `window.inner_size()`
     /// qui peut avoir un temps de retard après redimensionnement ou changement d'écran).
     content_size: Cell<Option<(u32, u32)>>,
-    window: Rc<Window>,
     proxy: EventLoopProxy<UserEvent>,
     dark: Cell<bool>,
     private: bool,
@@ -446,8 +453,8 @@ const LINK_NEW_TAB_SCRIPT: &str = r#"(() => {
 /// Réglages et rappels communs à tous les onglets, ouverts par le shell ou
 /// par une page.
 fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) -> WebViewBuilder<'a> {
-    let (title_shared, nav_shared, load_shared, popup_shared, ipc_shared) =
-        (shared.clone(), shared.clone(), shared.clone(), shared.clone(), shared.clone());
+    let (title_shared, nav_shared, load_shared, ipc_shared) =
+        (shared.clone(), shared.clone(), shared.clone(), shared.clone());
     let magnet_proxy = shared.proxy.clone();
     let ipc_proxy = shared.proxy.clone();
     let nav_proxy = shared.proxy.clone();
@@ -533,54 +540,152 @@ fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) 
             };
             load_shared.send(&EngineMsg::LoadStateChanged { id, state });
         })
-        .with_new_window_req_handler(move |url, features| open_popup(&popup_shared, id, url, features))
+        // Sans gestionnaire, wry refuse les nouvelles fenêtres ; `watch_new_windows`
+        // (inscrit après lui) reprend la main sur sa réponse.
         .with_theme(theme)
         .with_browser_accelerator_keys(true)
         .with_default_context_menus(true)
 }
 
-/// Fenêtre demandée par une page (`window.open`, lien `target=_blank`) :
-/// elle devient un onglet, mais créé ici et remis à WebView2 pour que la
-/// page d'origine garde son lien avec elle (`window.opener`, `postMessage`,
-/// `window.closed`). Sans ce lien, les connexions « Se connecter avec
-/// Google » (et OAuth en fenêtre) restent sur une page blanche.
-fn open_popup(shared: &Rc<Shared>, opener: TabId, url: String, features: NewWindowFeatures) -> NewWindowResponse {
-    let id = shared.next_tab_id.get();
-    shared.next_tab_id.set(id + 1);
-    let (width, height) = shared.content_size.get().unwrap_or_else(|| {
-        let size = shared.window.inner_size();
-        (size.width, size.height)
-    });
-    let bounds = wry::Rect {
-        position: PhysicalPosition::new(0, 0).into(),
-        size: PhysicalSize::new(width.max(1), height.max(1)).into(),
-    };
-    let built = tab_builder(WebViewBuilder::new().with_environment(features.opener.environment), shared, id)
-        .with_bounds(bounds)
-        .with_visible(false)
-        .with_focused(false)
-        .build_as_child(&*shared.window);
-    match built {
-        Ok(webview) => {
-            let core = webview.webview();
-            let controller = webview.controller();
-            if let Err(error) = Engine::attach_events(shared, id, &core, &controller) {
-                eprintln!("titanfox-webview : événements de la fenêtre {id} : {error}");
-            }
-            shared.popups.borrow_mut().push((id, webview));
-            // L'onglet est ajouté avant toute réponse du shell : les deux
-            // passent par la même file, dans cet ordre.
-            let _ = shared.proxy.send_event(UserEvent::AdoptPopups);
-            // Le shell choisit l'onglet affiché : il répondra par ActivateTab.
-            shared.send(&EngineMsg::TabOpened { id, opener, background: false });
-            NewWindowResponse::Create { webview: core }
-        },
-        Err(error) => {
-            eprintln!("titanfox-webview : fenêtre ouverte par la page : {error}");
-            let _ = shared.proxy.send_event(UserEvent::OpenTab { opener, url, background: false });
-            NewWindowResponse::Deny
-        },
+/// Fenêtre demandée par une page (`window.open`, lien `target=_blank`), en
+/// attente : WebView2 patiente (report) le temps que le moteur crée, dans sa
+/// boucle d'événements, la WebView qui l'accueille.
+struct NewWindowRequest {
+    /// Onglet de la page qui l'a demandée : un nouvel onglet se place à côté.
+    opener: TabId,
+    args: ICoreWebView2NewWindowRequestedEventArgs,
+    deferral: ICoreWebView2Deferral,
+    /// Environnement de la page d'origine : WebView2 exige le même.
+    environment: ICoreWebView2Environment,
+    /// Adresse demandée (vide pour `window.open('')`).
+    uri: String,
+    /// Taille et position demandées, en pixels CSS.
+    size: Option<popup::Size>,
+    position: Option<popup::Position>,
+}
+
+impl NewWindowRequest {
+    /// Remet la WebView `core` à WebView2 : elle devient la fenêtre demandée,
+    /// liée à la page d'origine (`window.opener`, `postMessage`), et WebView2
+    /// y charge l'adresse.
+    fn accept(&self, core: &ICoreWebView2) -> Result<(), String> {
+        // SAFETY: arguments et report reçus de WebView2, vivants jusqu'à `Complete`.
+        unsafe {
+            self.args.SetNewWindow(core).map_err(|error| format!("SetNewWindow : {error}"))?;
+            let _ = self.args.SetHandled(true);
+            let _ = self.deferral.Complete();
+        }
+        Ok(())
     }
+
+    /// Repli : la fenêtre popup de WebView2 elle-même, qui garde elle aussi
+    /// le lien avec la page d'origine.
+    fn fall_back(&self) {
+        // SAFETY: idem.
+        unsafe {
+            let _ = self.args.SetHandled(false);
+            let _ = self.deferral.Complete();
+        }
+    }
+}
+
+/// Suit les fenêtres demandées par la page de `core` (`window.open`, liens
+/// `target=_blank`). La réponse attend (report) : la WebView qui les accueille
+/// est créée dans la boucle du moteur, hors de ce rappel, puis remise à
+/// WebView2 pour que la page garde son lien avec elle (`window.opener`,
+/// `postMessage`), indispensable aux connexions « Se connecter avec Google »
+/// et aux autres fenêtres OAuth. `opener` : l'onglet à côté duquel ouvrir.
+fn watch_new_windows(shared: &Rc<Shared>, opener: TabId, core: &ICoreWebView2) -> windows::core::Result<()> {
+    let shared = shared.clone();
+    let mut token = Default::default();
+    // SAFETY: inscription COM sur une WebView vivante ; le rappel est appelé
+    // sur ce thread tant qu'elle existe.
+    unsafe {
+        core.add_NewWindowRequested(
+            &NewWindowRequestedEventHandler::create(Box::new(move |sender, args| {
+                let Some(args) = args else { return Ok(()) };
+                let environment = sender
+                    .and_then(|core| core.cast::<ICoreWebView2_2>().ok())
+                    .and_then(|core| core.Environment().ok());
+                let Some(environment) = environment else {
+                    // Sans environnement, pas de WebView à remettre : WebView2
+                    // ouvre sa propre fenêtre.
+                    args.SetHandled(false)?;
+                    return Ok(());
+                };
+                let mut uri = PWSTR::null();
+                let _ = args.Uri(&mut uri);
+                let (size, position) = window_features(&args);
+                let deferral = args.GetDeferral()?;
+                shared.new_windows.borrow_mut().push(NewWindowRequest {
+                    opener,
+                    args,
+                    deferral,
+                    environment,
+                    uri: take_pwstr(uri),
+                    size,
+                    position,
+                });
+                let _ = shared.proxy.send_event(UserEvent::NewWindows);
+                Ok(())
+            })),
+            &mut token,
+        )
+    }
+}
+
+/// Taille et position demandées par `window.open(…, …, "width=…,left=…")`.
+fn window_features(args: &ICoreWebView2NewWindowRequestedEventArgs) -> (Option<popup::Size>, Option<popup::Position>) {
+    // SAFETY: lectures COM pendant le rappel.
+    unsafe {
+        let Ok(features) = args.WindowFeatures() else { return (None, None) };
+        let (mut has_size, mut has_position) = (BOOL::default(), BOOL::default());
+        let _ = features.HasSize(&mut has_size);
+        let _ = features.HasPosition(&mut has_position);
+        let size = has_size.as_bool().then(|| {
+            let (mut width, mut height) = (0, 0);
+            let _ = features.Width(&mut width);
+            let _ = features.Height(&mut height);
+            (width, height)
+        });
+        let position = has_position.as_bool().then(|| {
+            let (mut left, mut top) = (0u32, 0u32);
+            let _ = features.Left(&mut left);
+            let _ = features.Top(&mut top);
+            (left as i32, top as i32)
+        });
+        (size, position)
+    }
+}
+
+/// Fenêtre popup ouverte par une page (connexion OAuth, paiement…).
+struct PopupWindow {
+    /// Gardée en vie avec la popup, fermée avant la fenêtre qui la contient
+    /// (ordre des champs).
+    _webview: WebView,
+    window: Rc<Window>,
+    /// Onglet de la page qui l'a ouverte.
+    opener: TabId,
+}
+
+/// Poignée Win32 d'une fenêtre winit.
+fn window_hwnd(window: &Window) -> Option<isize> {
+    match window.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+        _ => None,
+    }
+}
+
+/// Icône de TitanFox pour les fenêtres popup.
+fn window_icon() -> Option<Icon> {
+    let image = image::load_from_memory_with_format(
+        include_bytes!("../../shell/assets/titanfox-256.png"),
+        image::ImageFormat::Png,
+    )
+    .ok()?
+    .into_rgba8();
+    let (width, height) = image.dimensions();
+    Icon::from_rgba(image.into_raw(), width, height).ok()
 }
 
 /// Nom d'une autorisation dans le protocole.
@@ -798,6 +903,11 @@ struct Engine {
     default_user_agent: Option<String>,
     /// Popup flottant d'une extension Chrome (ex. Bitwarden), posé au-dessus de la page.
     extension_popup: Option<WebView>,
+    /// Fenêtres popup ouvertes par les pages (connexions OAuth…).
+    popup_windows: HashMap<TabId, PopupWindow>,
+    /// Onglets ouverts par une page (`window.open`, `target=_blank`) et
+    /// l'onglet de cette page.
+    openers: HashMap<TabId, TabId>,
     /// Extensions déjà synchronisées avec le profil WebView2.
     extensions_synced: bool,
     active: Option<TabId>,
@@ -847,10 +957,9 @@ impl Engine {
             environment: RefCell::default(),
             permissions: RefCell::default(),
             next_request: Cell::new(1),
-            popups: RefCell::default(),
+            new_windows: RefCell::default(),
             next_tab_id: Cell::new(ENGINE_TAB_ID_BASE),
             content_size: Cell::new(None),
-            window: window.clone(),
             proxy: proxy.clone(),
             dark: Cell::new(false),
             private: config.private,
@@ -877,6 +986,8 @@ impl Engine {
             shell_holes: Vec::new(),
             default_user_agent: None,
             extension_popup: None,
+            popup_windows: HashMap::new(),
+            openers: HashMap::new(),
             extensions_synced: false,
             active: None,
             visible: false,
@@ -1227,6 +1338,12 @@ impl Engine {
 
     /// Suspend nativement un onglet en arrière-plan pour libérer la RAM et stopper les timers.
     fn suspend_tab(&mut self, id: TabId) {
+        // La page d'une fenêtre encore ouverte doit continuer de tourner : une
+        // connexion OAuth ouvre souvent une fenêtre vide, puis la page d'origine
+        // y charge l'adresse de connexion et attend sa réponse.
+        if self.has_open_windows(id) {
+            return;
+        }
         let Some(tab) = self.tabs.get_mut(&id) else { return };
         if tab.suspended {
             return;
@@ -1750,7 +1867,6 @@ impl Engine {
         };
         let theme = if self.dark { wry::Theme::Dark } else { wry::Theme::Light };
         let opener = self.active.unwrap_or(1);
-        let popup_shared = self.shared.clone();
         let ipc_proxy = self.proxy.clone();
         let close_proxy = self.proxy.clone();
         let Some(context) = self.context.as_mut() else { return };
@@ -1772,10 +1888,7 @@ impl Engine {
             })
             .with_browser_accelerator_keys(true)
             .with_default_context_menus(true)
-            .with_additional_browser_args(args)
-            .with_new_window_req_handler(move |target_url, features| {
-                open_popup(&popup_shared, opener, target_url, features)
-            });
+            .with_additional_browser_args(args);
         if self.config.extensions && !self.config.private {
             builder = builder.with_browser_extensions_enabled(true);
         }
@@ -1783,6 +1896,9 @@ impl Engine {
             Ok(webview) => {
                 let core = webview.webview();
                 let controller = webview.controller();
+                if let Err(error) = watch_new_windows(&self.shared, opener, &core) {
+                    eprintln!("titanfox-webview : fenêtres du popup d'extension : {error}");
+                }
                 let perm_shared = self.shared.clone();
                 let mut token = Default::default();
                 unsafe {
@@ -2172,7 +2288,151 @@ impl Engine {
                 &mut token,
             )?;
         }
+        watch_new_windows(shared_ref, id, core)
+    }
+
+    /// Ouvre les fenêtres demandées par les pages : une popup si la page a
+    /// demandé une taille ou une position (connexion OAuth, paiement…), comme
+    /// dans Chrome et Firefox, sinon un onglet. En cas d'échec, WebView2 ouvre
+    /// sa propre fenêtre, toujours liée à la page.
+    fn open_new_windows(&mut self, event_loop: &ActiveEventLoop) {
+        let requests = std::mem::take(&mut *self.shared.new_windows.borrow_mut());
+        for request in requests {
+            let opened = if popup::is_popup(request.size, request.position) {
+                self.open_popup_window(event_loop, &request)
+            } else {
+                self.open_window_tab(&request)
+            };
+            if let Err(error) = opened {
+                eprintln!("titanfox-webview : fenêtre demandée par la page ({}) : {error}", request.uri);
+                request.fall_back();
+            }
+        }
+    }
+
+    /// Nouvel onglet demandé par une page, lié à elle.
+    fn open_window_tab(&mut self, request: &NewWindowRequest) -> Result<(), String> {
+        let id = self.shared.next_tab_id.get();
+        let webview = tab_builder(WebViewBuilder::new().with_environment(request.environment.clone()), &self.shared, id)
+            .with_bounds(self.full_bounds())
+            .with_visible(false)
+            .with_focused(false)
+            .build_as_child(&*self.window)
+            .map_err(|error| format!("création de la WebView : {error}"))?;
+        let core = webview.webview();
+        request.accept(&core)?;
+        self.shared.next_tab_id.set(id + 1);
+        // Après `SetNewWindow` : WebView2 demande d'y inscrire le filtre des
+        // requêtes (bloqueur) ensuite.
+        if let Err(error) = Self::attach_events(&self.shared, id, &core, &webview.controller()) {
+            eprintln!("titanfox-webview : événements de l'onglet {id} : {error}");
+        }
+        self.apply_tracking_prevention(&core);
+        self.apply_default_bg(&webview);
+        self.apply_memory_target(&core);
+        self.apply_reduced_motion(&core);
+        let runtime_script_id = Rc::new(RefCell::new(None));
+        self.install_runtime_script(&core, &runtime_script_id);
+        self.tabs.insert(id, Tab { webview, core, runtime_script_id, suspended: false });
+        self.openers.insert(id, request.opener);
+        // Le shell le place à côté de la page d'origine et répondra par ActivateTab.
+        self.shared.send(&EngineMsg::TabOpened { id, opener: request.opener, background: false });
         Ok(())
+    }
+
+    /// Fenêtre popup demandée par une page : posée sur la page (centrée, ou à
+    /// la position demandée si elle tient à l'écran), au-dessus du navigateur.
+    /// La page d'origine reste affichée et active pendant la connexion.
+    fn open_popup_window(&mut self, event_loop: &ActiveEventLoop, request: &NewWindowRequest) -> Result<(), String> {
+        let scale = self.window.scale_factor();
+        let origin = self.window.outer_position().unwrap_or_default();
+        let size = self.window.inner_size();
+        let page = Rect { x: origin.x, y: origin.y, width: size.width, height: size.height };
+        let screen = self.window.current_monitor().map_or(page, |monitor| {
+            let (position, size) = (monitor.position(), monitor.size());
+            Rect { x: position.x, y: position.y, width: size.width, height: size.height }
+        });
+        let place = popup::place(request.size, request.position, scale, page, screen);
+        let mut attributes = Window::default_attributes()
+            .with_title(popup::initial_title(&request.uri))
+            .with_window_icon(window_icon())
+            .with_inner_size(PhysicalSize::new(place.width, place.height))
+            .with_position(PhysicalPosition::new(place.x, place.y))
+            .with_min_inner_size(LogicalSize::new(popup::MIN_SIZE.0, popup::MIN_SIZE.1))
+            .with_theme(Some(if self.dark { winit::window::Theme::Dark } else { winit::window::Theme::Light }))
+            .with_visible(false)
+            .with_skip_taskbar(true);
+        // Possédée par la zone de page : toujours au-dessus du navigateur,
+        // réduite et fermée avec lui.
+        if let Some(owner) = window_hwnd(&self.window) {
+            attributes = attributes.with_owner_window(owner);
+        }
+        let window = Rc::new(event_loop.create_window(attributes).map_err(|error| format!("fenêtre popup : {error}"))?);
+
+        let id = self.shared.next_tab_id.get();
+        let title_window = Rc::downgrade(&window);
+        let theme = if self.dark { wry::Theme::Dark } else { wry::Theme::Light };
+        let webview = WebViewBuilder::new()
+            .with_environment(request.environment.clone())
+            .with_incognito(self.shared.private)
+            .with_devtools(true)
+            .with_hotkeys_zoom(true)
+            .with_theme(theme)
+            .with_browser_accelerator_keys(true)
+            .with_default_context_menus(true)
+            .with_document_title_changed_handler(move |title| {
+                if let Some(window) = title_window.upgrade()
+                    && !title.trim().is_empty()
+                {
+                    window.set_title(&title);
+                }
+            })
+            .build(&*window)
+            .map_err(|error| format!("création de la WebView : {error}"))?;
+        let core = webview.webview();
+        request.accept(&core)?;
+        self.shared.next_tab_id.set(id + 1);
+
+        let proxy = self.proxy.clone();
+        let mut token = Default::default();
+        // SAFETY: inscription COM sur une WebView vivante.
+        unsafe {
+            let _ = core.add_WindowCloseRequested(
+                &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+                    let _ = proxy.send_event(UserEvent::ClosePopupWindow { id });
+                    Ok(())
+                })),
+                &mut token,
+            );
+        }
+        // Une fenêtre ouverte depuis la popup suit les mêmes règles.
+        if let Err(error) = watch_new_windows(&self.shared, request.opener, &core) {
+            eprintln!("titanfox-webview : fenêtres de la popup {id} : {error}");
+        }
+        window.set_visible(true);
+        window.focus_window();
+        let _ = webview.focus();
+        self.popup_windows.insert(id, PopupWindow { _webview: webview, window, opener: request.opener });
+        Ok(())
+    }
+
+    /// Ferme une fenêtre popup et rend la main à la page.
+    fn close_popup_window(&mut self, id: TabId) {
+        let Some(popup) = self.popup_windows.remove(&id) else { return };
+        popup.window.set_visible(false);
+        drop(popup);
+        if self.visible {
+            platform::focus(&self.window);
+            if let Some(tab) = self.active.and_then(|id| self.tabs.get(&id)) {
+                let _ = tab.webview.focus();
+            }
+        }
+    }
+
+    /// L'onglet `id` a-t-il ouvert un onglet ou une popup encore ouverts ?
+    fn has_open_windows(&self, id: TabId) -> bool {
+        self.popup_windows.values().any(|popup| popup.opener == id)
+            || self.openers.iter().any(|(child, opener)| *opener == id && self.tabs.contains_key(child))
     }
 
     fn activate(&mut self, id: TabId) {
@@ -2200,6 +2460,7 @@ impl Engine {
 
     fn remove(&mut self, id: TabId) {
         self.tabs.remove(&id);
+        self.openers.remove(&id);
         self.shared.blocked.borrow_mut().remove(&id);
         self.shared.documents.borrow_mut().remove(&id);
         self.shared.https_upgraded.borrow_mut().remove(&id);
@@ -2520,21 +2781,7 @@ impl Engine {
                     Err(error) => eprintln!("titanfox-webview : nouvel onglet : {error}"),
                 }
             },
-            UserEvent::AdoptPopups => {
-                let popups = std::mem::take(&mut *self.shared.popups.borrow_mut());
-                let bounds = self.full_bounds();
-                for (id, webview) in popups {
-                    let _ = webview.set_bounds(bounds);
-                    let core = webview.webview();
-                    self.apply_tracking_prevention(&core);
-                    self.apply_default_bg(&webview);
-                    self.apply_memory_target(&core);
-                    self.apply_reduced_motion(&core);
-                    let runtime_script_id = Rc::new(RefCell::new(None));
-                    self.install_runtime_script(&core, &runtime_script_id);
-                    self.tabs.insert(id, Tab { webview, core, runtime_script_id, suspended: false });
-                }
-            },
+            UserEvent::ClosePopupWindow { id } => self.close_popup_window(id),
             UserEvent::RedirectTab { id, url, original_http } => {
                 if let Some(orig) = original_http {
                     self.shared.https_upgraded.borrow_mut().insert(id, orig);
@@ -2565,11 +2812,17 @@ impl Engine {
                 self.shared.send(&EngineMsg::EvalResult { request, result: Ok(result) });
             },
             UserEvent::CloseExtensionPopup => self.extension_popup = None,
-            UserEvent::Shell(_) | UserEvent::ShellGone => {},
+            UserEvent::NewWindows | UserEvent::Shell(_) | UserEvent::ShellGone => {},
         }
     }
 
     fn handle_window_event(&mut self, window_id: WindowId, event: WindowEvent) {
+        if let Some(id) = self.popup_windows.iter().find(|(_, popup)| popup.window.id() == window_id).map(|(id, _)| *id) {
+            if matches!(event, WindowEvent::CloseRequested | WindowEvent::Destroyed) {
+                self.close_popup_window(id);
+            }
+            return;
+        }
         if window_id == self.panel_window.id() {
             match event {
                 WindowEvent::Resized(size) if size.width > 0 && size.height > 0 => {
@@ -2585,6 +2838,10 @@ impl Engine {
                 },
                 _ => {},
             }
+            return;
+        }
+        // Derniers événements d'une popup déjà fermée : rien à voir avec la page.
+        if window_id != self.window.id() {
             return;
         }
         match event {

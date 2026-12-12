@@ -3,6 +3,17 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.4.2 — 2026-12-12
+
+Les connexions **« Se connecter avec Google »** et les autres fenêtres de
+connexion (OAuth, paiements…) fonctionnent comme dans Chrome et Firefox :
+elles s'ouvrent dans une petite fenêtre posée sur la page, qui se ferme
+d'elle-même une fois connecté.
+
+### Corrections
+- Connexion avec Google (Twitch, etc.) : plus d'onglet vide qui reste bloqué. La page d'origine n'est plus mise en veille pendant la connexion.
+- Les fenêtres demandées avec une taille (connexions, paiements, partage) s'ouvrent en fenêtre popup au-dessus du navigateur, les autres en nouvel onglet, toujours liées à la page qui les a ouvertes.
+
 ## 0.4.1 — 2026-12-12
 
 TitanFox **se met à jour tout seul** : une nouvelle version est trouvée dans

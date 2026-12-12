@@ -8,6 +8,7 @@ description = "Processus moteur de TitanFox basé sur le WebView du système (We
 [dependencies]
 titanfox-ipc = { path = "../shared/ipc" }
 log = "0.4"
+url = "2.5"
 
 # Seul Windows (WebView2) est intégré pour l'instant ; wry permettra
 # WKWebView (macOS) et WebKitGTK (Linux).
@@ -32,4 +33,3 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 base64 = "0.23"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-url = "2.5"

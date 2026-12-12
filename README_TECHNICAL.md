@@ -66,6 +66,12 @@ Pour que les éléments flottants du shell GPUI (menus contextuels, panneau Bouc
 - La première navigation d'un onglet est mise en file d'attente jusqu'à l'achèvement asynchrone de `AddScriptToExecuteOnDocumentCreated`, garantissant que les scripts d'initialisation (confidentialité, mode sombre, extraction de couleur) soient actifs dès le premier document.
 - Un garde-fou léger surveille les squelettes SPA incomplets au premier chargement après restauration et déclenche une récupération unique si nécessaire.
 
+### Fenêtres ouvertes par les pages : connexions OAuth (`webview/src/app.rs`, `webview/src/popup.rs`)
+- `NewWindowRequested` est traité par le moteur (`watch_new_windows`) avec un report (`GetDeferral`) : la WebView de la nouvelle fenêtre est créée dans la boucle d'événements, hors du rappel COM, dans l'environnement de la page d'origine, puis remise à WebView2 par `SetNewWindow`. La page garde ainsi son lien avec la fenêtre (`window.opener`, `postMessage`), indispensable à « Se connecter avec Google » et aux autres connexions OAuth.
+- Comme dans Chrome et Firefox, une fenêtre demandée avec une taille ou une position (`window.open(url, nom, "width=…,height=…")`) s'ouvre en **fenêtre popup** posée sur la page (centrée, ou à la position demandée si elle tient à l'écran), possédée par la fenêtre du moteur ; sinon (`target=_blank`, `window.open(url)`) en nouvel onglet à côté de la page d'origine. `window.close()` ferme la popup et rend la main à la page.
+- Une page qui a ouvert un onglet ou une popup encore ouverts n'est jamais suspendue (`TrySuspend`) : une connexion ouvre souvent une fenêtre vide, puis la page d'origine y charge l'adresse de connexion et attend sa réponse.
+- Si `SetNewWindow` échoue, WebView2 ouvre sa propre fenêtre (`Handled = false`), elle aussi liée à la page.
+
 ### Extensions Chrome Web Store (`shell/src/extensions.rs` + `webview/`)
 - Téléchargement direct depuis les serveurs de mise à jour Google (`clients2.google.com/service/update2/crx`) avec version Chromium déclarée à jour, extraction des en-têtes CRX2/CRX3 vers ZIP puis décompression dans `data/extensions/<id>/`.
 - Chargement natif dans le profil WebView2 (`ICoreWebView2Profile7::AddBrowserExtension`) lorsque les extensions sont activées, épinglage dans la barre d'outils et ouverture des popups d'extensions (`action.default_popup`).
@@ -98,7 +104,7 @@ Cinq modes mémorisés par nom d'hôte (`SiteDarkRule` dans `settings.json`) :
 
 ### Performances (`PerformanceConfig`)
 - Mode basse mémoire WebView2 (`COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW`).
-- Suspension native des onglets en arrière-plan (`TrySuspend` / `Resume`) et hibernation complète par le shell (`hibernate_tab`, libérant le processus de rendu tout en conservant l'onglet dans la barre et la session SQLite).
+- Suspension native des onglets en arrière-plan (`TrySuspend` / `Resume`, jamais pour une page dont une fenêtre ouverte est encore affichée) et hibernation complète par le shell (`hibernate_tab`, libérant le processus de rendu tout en conservant l'onglet dans la barre et la session SQLite).
 - Drapeaux Chromium au lancement (`TITANFOX_ENGINE_FLAGS`) : accélération matérielle GPU, rasterisation GPU Zero-Copy, limitation des timers en arrière-plan, préchargement DNS, blocage de l'autoplay, `loading="lazy"` automatique et `prefers-reduced-motion`.
 
 ---

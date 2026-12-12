@@ -13,6 +13,7 @@
 mod app;
 #[cfg(windows)]
 mod lists;
+mod popup;
 #[cfg(windows)]
 mod scripts;
 
