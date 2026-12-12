@@ -1082,7 +1082,7 @@ impl Browser {
 
         let content: AnyElement = if entry.mobile && entry.phone_frame {
             let (mw, mh) = entry.mobile_size.dimensions();
-            let clock = jiff::Zoned::now().strftime("%H:%M").to_string();
+            let clock = jiff::ZonedDateTime::now().strftime("%H:%M").to_string();
             let phone = div()
                 .w(px(mw + 20.))
                 .h_full()

@@ -51,6 +51,7 @@ pub fn local_holes(area: Rect, holes: &[Rect]) -> Vec<(i32, i32, i32, i32)> {
 
 #[cfg(windows)]
 mod imp {
+    use std::ptr;
     use std::sync::Mutex;
 
     use windows_sys::Win32::Foundation::{HWND, POINT};
@@ -70,8 +71,8 @@ mod imp {
     use super::*;
 
     struct Placement {
-        window: HWND,
-        shell: HWND,
+        window: isize,
+        shell: isize,
         /// Emplacement demandé, relatif à la zone cliente du shell.
         rect: Rect,
         /// Zones du shell à laisser voir (menus, infobulles, panneau latéral).
@@ -98,7 +99,7 @@ mod imp {
             .with_corner_preference(CornerPreference::Round)
     }
 
-    fn hwnd(window: &Window) -> Option<HWND> {
+    fn hwnd(window: &Window) -> Option<isize> {
         match window.window_handle().ok()?.as_raw() {
             RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
             _ => None,
@@ -130,7 +131,7 @@ mod imp {
         unsafe {
             let none = DWMWA_COLOR_NONE;
             let _ = DwmSetWindowAttribute(
-                window,
+                window as HWND,
                 DWMWA_BORDER_COLOR as u32,
                 (&none as *const u32).cast(),
                 std::mem::size_of::<u32>() as u32,
@@ -148,12 +149,12 @@ mod imp {
             // boucle de messages.
             unsafe {
                 let mut process = 0;
-                let thread = GetWindowThreadProcessId(shell, &mut process);
+                let thread = GetWindowThreadProcessId(shell as HWND, &mut process);
                 if thread != 0 {
                     SetWinEventHook(
                         EVENT_OBJECT_LOCATIONCHANGE,
                         EVENT_OBJECT_LOCATIONCHANGE,
-                        0,
+                        ptr::null_mut(),
                         Some(on_shell_moved),
                         process,
                         thread,
@@ -176,16 +177,17 @@ mod imp {
         if object != OBJID_WINDOW {
             return;
         }
-        let is_shell = PLACEMENTS.lock().is_ok_and(|list| list.iter().any(|p| p.shell == hwnd));
+        let target = hwnd as isize;
+        let is_shell = PLACEMENTS.lock().is_ok_and(|list| list.iter().any(|p| p.shell == target));
         if is_shell {
             apply(None);
         }
     }
 
-    fn apply(only: Option<HWND>) {
+    fn apply(only: Option<isize>) {
         struct Work {
-            window: HWND,
-            shell: HWND,
+            window: isize,
+            shell: isize,
             rect: Rect,
             holes: Vec<(i32, i32, i32, i32, i32)>,
             changed: bool,
@@ -246,7 +248,7 @@ mod imp {
                 // par `SetWindowRgn` (qui les libère), soit supprimées.
                 unsafe {
                     if holes.is_empty() {
-                        SetWindowRgn(window, 0, 1);
+                        SetWindowRgn(window as HWND, ptr::null_mut(), 1);
                     } else {
                         let region = CreateRectRgn(0, 0, rect.width as i32, rect.height as i32);
                         for (left, top, right, bottom, d) in holes {
@@ -258,7 +260,7 @@ mod imp {
                             CombineRgn(region, region, hole, RGN_DIFF);
                             DeleteObject(hole);
                         }
-                        if SetWindowRgn(window, region, 1) == 0 {
+                        if SetWindowRgn(window as HWND, region, 1) == 0 {
                             DeleteObject(region);
                         }
                     }
@@ -270,12 +272,12 @@ mod imp {
             // périmés, les appels échouent sans autre effet.
             unsafe {
                 let mut origin = POINT { x: 0, y: 0 };
-                if ClientToScreen(shell, &mut origin) == 0 {
+                if ClientToScreen(shell as HWND, &mut origin) == 0 {
                     continue;
                 }
                 SetWindowPos(
-                    window,
-                    0,
+                    window as HWND,
+                    ptr::null_mut(),
                     origin.x + rect.x,
                     origin.y + rect.y,
                     rect.width as i32,
@@ -321,7 +323,7 @@ mod imp {
         let Some(target) = hwnd(window) else { return };
         // SAFETY: `target` est la fenêtre possédée valide de `window`.
         unsafe {
-            SetWindowPos(target, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            SetWindowPos(target as HWND, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
     }
 
@@ -331,7 +333,7 @@ mod imp {
         // la barre d'adresse.
         // SAFETY: `hwnd` est la fenêtre de `window`.
         unsafe {
-            ShowWindow(hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
+            ShowWindow(hwnd as HWND, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
         }
     }
 
@@ -339,7 +341,7 @@ mod imp {
         let Some(hwnd) = hwnd(window) else { return };
         // SAFETY: idem.
         unsafe {
-            SetForegroundWindow(hwnd);
+            SetForegroundWindow(hwnd as HWND);
         }
     }
 
@@ -348,7 +350,7 @@ mod imp {
         if let Some(shell) = shell {
             // SAFETY: identifiant de fenêtre ; périmé, l'appel échoue.
             unsafe {
-                SetForegroundWindow(shell);
+                SetForegroundWindow(shell as HWND);
             }
         }
     }

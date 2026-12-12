@@ -13,11 +13,11 @@ titanfox-ipc = { path = "../shared/ipc" }
 # Gestionnaire de téléchargements (HTTP segmenté, torrents).
 titanfox-downloads = { path = "../shared/downloads" }
 anyhow = "1"
-base64 = "0.22"
+base64 = "0.23"
 futures = "0.3"
 # Icônes des applications web : lecture des formats courants, écriture PNG et ICO.
 image = { version = "0.25", default-features = false, features = ["png", "ico", "jpeg", "webp", "gif", "bmp"] }
-jiff = "0.2"
+jiff = "1"
 log = "0.4"
 material-colors = "0.5"
 raw-window-handle = "0.6"

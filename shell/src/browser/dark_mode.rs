@@ -24,7 +24,7 @@ pub(super) struct TabDarkReport {
 
 /// Minutes écoulées depuis minuit en heure locale (`0..1440`).
 pub(super) fn current_day_minutes() -> u16 {
-    let now = jiff::Zoned::now();
+    let now = jiff::ZonedDateTime::now();
     (now.hour().max(0) as u16) * 60 + (now.minute().max(0) as u16)
 }
 

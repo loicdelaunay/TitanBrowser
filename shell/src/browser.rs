@@ -202,6 +202,53 @@ fn host_of(url: &str) -> Option<String> {
     url::Url::parse(url).ok()?.host_str().map(|host| host.trim_start_matches("www.").to_owned())
 }
 
+/// Extrait la couleur dominante vive d'une icône PNG (favicon) pour colorer l'onglet.
+/// Renvoie `None` si l'icône est purement monochrome (noir/blanc/gris) afin de laisser
+/// la main à la couleur du site en secours.
+fn dominant_favicon_color(bytes: &[u8]) -> Option<u32> {
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    // 4 bits par canal (4096 paniers max), conserve les sommes exactes (r, g, b, count).
+    let mut buckets: HashMap<u16, (u64, u64, u64, u32)> = HashMap::new();
+    for px in img.pixels() {
+        let [r, g, b, a] = px.0;
+        if a < 160 {
+            continue;
+        }
+        let max = r.max(g).max(b) as f32;
+        let min = r.min(g).min(b) as f32;
+        let sat = if max == 0.0 { 0.0 } else { (max - min) / max };
+        let lum = (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32) / 255.0;
+        // Ignore le blanc/noir/gris neutre pour privilégier la vraie couleur de marque du logo.
+        if sat < 0.22 || !(0.08..=0.94).contains(&lum) {
+            continue;
+        }
+        let key = (((r as u16) >> 4) << 8) | (((g as u16) >> 4) << 4) | ((b as u16) >> 4);
+        let entry = buckets.entry(key).or_insert((0, 0, 0, 0));
+        entry.0 += u64::from(r);
+        entry.1 += u64::from(g);
+        entry.2 += u64::from(b);
+        entry.3 += 1;
+    }
+    let best = buckets.into_values().max_by(|a, b| {
+        let score = |&(sr, sg, sb, n): &(u64, u64, u64, u32)| -> f64 {
+            let nf = f64::from(n);
+            let r = sr as f64 / nf;
+            let g = sg as f64 / nf;
+            let bl = sb as f64 / nf;
+            let max = r.max(g).max(bl);
+            let min = r.min(g).min(bl);
+            let sat = if max == 0.0 { 0.0 } else { (max - min) / max };
+            nf * (0.5 + 3.5 * sat * sat)
+        };
+        score(a).total_cmp(&score(b))
+    })?;
+    let n = u64::from(best.3.max(1));
+    let r = (best.0 / n).min(255) as u32;
+    let g = (best.1 / n).min(255) as u32;
+    let b = (best.2 / n).min(255) as u32;
+    Some((r << 16) | (g << 8) | b)
+}
+
 /// Cible d'un glisser-déposer d'onglet(s) ou de groupe dans la barre.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum TabDrop {
@@ -294,7 +341,11 @@ struct Tab {
     muted: bool,
     /// Groupe d'onglets auquel appartient cet onglet.
     group: Option<groups::GroupId>,
-    /// Couleur extraite de la page (`theme-color` ou en-tête) pour teinter l'onglet.
+    /// Couleur déclarée par le manifeste PWA (`<link rel="manifest">`).
+    pwa_theme_color: Option<u32>,
+    /// Couleur dominante extraite du favicon de l'onglet.
+    favicon_color: Option<u32>,
+    /// Couleur extraite de la page (`theme-color` ou en-tête) en secours.
     theme_color: Option<u32>,
     /// Dernier statut rapporté par le module Mode sombre sur cet onglet.
     dark_report: Option<dark_mode::TabDarkReport>,
@@ -322,6 +373,8 @@ impl Tab {
             audible: false,
             muted: false,
             group: None,
+            pwa_theme_color: None,
+            favicon_color: None,
             theme_color: None,
             dark_report: None,
         }
@@ -487,6 +540,8 @@ pub struct Browser {
     sent_occlusion: Vec<Rect>,
     /// Icônes de sites déjà chargées, par nom d'hôte.
     favicons: HashMap<String, Option<Arc<Image>>>,
+    /// Couleur dominante du favicon de chaque site, par nom d'hôte.
+    favicon_colors: HashMap<String, Option<u32>>,
     bar: bookmarks_bar::BarState,
     page_dialog: Option<dialogs::PageDialog>,
     rename_bookmark: Option<dialogs::RenameBookmark>,
@@ -711,6 +766,7 @@ impl Browser {
             tooltip_rect,
             sent_occlusion: Vec::new(),
             favicons: HashMap::new(),
+            favicon_colors: HashMap::new(),
             bar: bookmarks_bar::BarState::default(),
             page_dialog: None,
             rename_bookmark: None,
@@ -833,6 +889,9 @@ impl Browser {
             for (index, entry) in saved.iter().enumerate() {
                 let id = self.allocate_tab_id();
                 let mut tab = Tab::restored(id, entry);
+                if tab.is_web() {
+                    tab.favicon = self.favicon_for(&tab.url);
+                }
                 if tab.group.is_some_and(|gid| !valid_groups.contains(&gid)) {
                     tab.group = None;
                 }
@@ -1343,6 +1402,8 @@ impl Browser {
                 let host_changed = host_of(&self.tabs[index].url) != host_of(&url);
                 self.tabs[index].url = url.clone();
                 if host_changed {
+                    self.tabs[index].pwa_theme_color = None;
+                    self.tabs[index].favicon_color = None;
                     self.tabs[index].theme_color = None;
                     self.tabs[index].dark_report = None;
                     // Les demandes de l'ancien site n'ont plus lieu d'être.
@@ -1574,6 +1635,11 @@ impl Browser {
                     self.tabs[index].theme_color = color;
                 }
             },
+            EngineMsg::PwaThemeColor { id, color } => {
+                if let Some(index) = self.index_of(id) {
+                    self.tabs[index].pwa_theme_color = color;
+                }
+            },
             EngineMsg::DarkModeReport { id, host, page_is_dark, applied, anti_flash_triggered } => {
                 self.on_dark_mode_report(id, host, page_is_dark, applied, anti_flash_triggered, cx);
             },
@@ -1763,8 +1829,10 @@ impl Browser {
     fn on_favicon(&mut self, id: TabId, png: Option<String>) {
         let Some(index) = self.index_of(id) else { return };
         let bytes = png.and_then(|png| base64::engine::general_purpose::STANDARD.decode(png).ok());
+        let fav_color = bytes.as_deref().and_then(dominant_favicon_color);
         let image = bytes.as_ref().map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes.clone())));
         self.tabs[index].favicon = image.clone();
+        self.tabs[index].favicon_color = fav_color;
         // L'icône d'un document (PDF…) n'est pas celle du site.
         let document = url::Url::parse(&self.tabs[index].url)
             .is_ok_and(|url| url.path().to_ascii_lowercase().ends_with(".pdf"));
@@ -1774,6 +1842,7 @@ impl Browser {
             if !self.is_private() {
                 self.with_store(|store| store.set_favicon(&host, &bytes, now()));
             }
+            self.favicon_colors.insert(host.clone(), fav_color);
             self.favicons.insert(host, image);
         }
     }
@@ -1784,13 +1853,46 @@ impl Browser {
         if let Some(cached) = self.favicons.get(&host) {
             return cached.clone();
         }
-        let image = self
-            .store
-            .as_ref()
-            .and_then(|store| store.favicon(&host).ok().flatten())
-            .map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
+        let raw = self.store.as_ref().and_then(|store| store.favicon(&host).ok().flatten());
+        let fav_color = raw.as_deref().and_then(dominant_favicon_color);
+        let image = raw.map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
+        self.favicon_colors.insert(host.clone(), fav_color);
         self.favicons.insert(host, image.clone());
         image
+    }
+
+    /// Couleur d'onglet selon l'ordre de priorité :
+    /// 1. Couleur définie dans la PWA (app installée ou manifeste `<link rel="manifest">`),
+    /// 2. Couleur prioritaire du favicon,
+    /// 3. Couleur du site (`theme-color` ou en-tête/fond).
+    fn resolved_tab_color(&self, tab: &Tab) -> Option<u32> {
+        if !tab.is_web() {
+            return None;
+        }
+        // 1a. PWA installée correspondant à l'origine du site.
+        if let Some(origin) = permissions::origin_of(&tab.url)
+            && let Some(app_color) = self
+                .page_data
+                .apps
+                .iter()
+                .find(|app| permissions::origin_of(&app.start_url).as_deref() == Some(origin.as_str()))
+                .and_then(|app| app.theme_color)
+        {
+            return Some(app_color);
+        }
+        // 1b. Couleur déclarée dans le manifeste PWA de la page.
+        if let Some(pwa) = tab.pwa_theme_color {
+            return Some(pwa);
+        }
+        // 2. Couleur dominante vive du favicon.
+        if let Some(fav) = tab
+            .favicon_color
+            .or_else(|| host_of(&tab.url).and_then(|h| self.favicon_colors.get(&h).copied().flatten()))
+        {
+            return Some(fav);
+        }
+        // 3. Couleur du site (`meta[name="theme-color"]` ou en-tête/fond).
+        tab.theme_color
     }
 
     // --- Onglets ---------------------------------------------------------
@@ -3079,5 +3181,27 @@ mod tests {
         assert!(!is_web_url("about:blank"));
         assert!(!is_web_url("titanfox://settings"));
         assert!(!is_web_url("file:///C:/x.html"));
+    }
+
+    #[test]
+    fn dominant_favicon_color_picks_brand_over_neutral_and_skips_monochrome() {
+        // Icône style YouTube : carré rouge vif avec triangle blanc au centre.
+        let mut img = image::RgbaImage::from_pixel(16, 16, image::Rgba([220, 20, 20, 255]));
+        for y in 5..11 {
+            for x in 5..11 {
+                img.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
+            }
+        }
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let color = dominant_favicon_color(png.get_ref()).unwrap();
+        let (r, g, b) = ((color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF);
+        assert!(r > 200 && g < 40 && b < 40, "attendu rouge vif, obtenu #{color:06x}");
+
+        // Icône purement monochrome (noir et blanc) : renvoie None pour laisser la couleur du site.
+        let mono = image::RgbaImage::from_pixel(8, 8, image::Rgba([30, 30, 30, 255]));
+        let mut mono_png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(mono).write_to(&mut mono_png, image::ImageFormat::Png).unwrap();
+        assert_eq!(dominant_favicon_color(mono_png.get_ref()), None);
     }
 }

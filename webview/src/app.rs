@@ -235,9 +235,21 @@ impl Shared {
             let _ = args.ResourceContext(&mut context);
             (take_pwstr(uri), take_pwstr(verb), context)
         };
-        let page = source(core);
+        let raw_source = source(core);
+        // Au démarrage à froid avant le commit de la page, `core.Source()` vaut encore
+        // « about:blank » : on utilise l'URL de navigation en cours afin qu'adblock-rust
+        // reconnaisse bien le domaine de première partie (ex. youtube.com) et ne bloque
+        // pas ses propres scripts via des règles `$third-party`.
+        let page = if raw_source.is_empty() || raw_source == "about:blank" {
+            self.documents.borrow().get(&id).cloned().unwrap_or(raw_source.clone())
+        } else {
+            raw_source.clone()
+        };
         let main_frame = context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT
-            && (self.documents.borrow().get(&id).is_some_and(|document| *document == url) || page == url);
+            && (raw_source.is_empty()
+                || raw_source == "about:blank"
+                || self.documents.borrow().get(&id).is_some_and(|document| *document == url)
+                || page == url);
         let kind = request_type(context);
         let privacy = self.privacy.borrow().clone();
         let third_party = !main_frame && scripts::is_third_party(&url, &page);
@@ -456,6 +468,9 @@ fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) 
             } else if let Some(hex) = body.strip_prefix("__tf_theme_color:") {
                 let color = (!hex.is_empty()).then(|| u32::from_str_radix(hex, 16).ok()).flatten();
                 ipc_shared.send(&EngineMsg::ThemeColor { id, color });
+            } else if let Some(hex) = body.strip_prefix("__tf_pwa_color:") {
+                let color = (!hex.is_empty()).then(|| u32::from_str_radix(hex, 16).ok()).flatten();
+                ipc_shared.send(&EngineMsg::PwaThemeColor { id, color });
             } else if let Some(rest) = body.strip_prefix("__tf_dark_report:") {
                 let mut parts = rest.split('|');
                 if let (Some(host), Some(dark_s), Some(applied_s), Some(af_s)) =
@@ -1004,13 +1019,12 @@ impl Engine {
         self.apply_memory_target(&core);
         self.apply_reduced_motion(&core);
         let runtime_script_id = Rc::new(RefCell::new(None));
-        self.install_runtime_script(&core, &runtime_script_id);
         Self::apply_controller_bounds(&webview, width, height);
-        self.tabs.insert(id, Tab { webview, core: core.clone(), runtime_script_id, suspended: false });
+        self.tabs.insert(id, Tab { webview, core: core.clone(), runtime_script_id: runtime_script_id.clone(), suspended: false });
         if !background {
             self.activate(id);
         }
-        if !url.is_empty() {
+        let initial_nav = if !url.is_empty() {
             let privacy = self.shared.privacy.borrow().clone();
             let mut nav_url = url.to_owned();
             if privacy.strip_tracking_params
@@ -1029,9 +1043,14 @@ impl Engine {
                 }
             }
             self.shared.navigation_started(id, nav_url.clone());
-            // SAFETY: `core` est vivant et `HSTRING` vit le temps de l'appel.
-            let _ = unsafe { core.Navigate(&HSTRING::from(nav_url.as_str())) };
-        }
+            Some(nav_url)
+        } else {
+            None
+        };
+        // Attend la fin de `AddScriptToExecuteOnDocumentCreated` avant la toute première
+        // navigation (quelques ms) pour stabiliser le contrôleur au démarrage à froid et
+        // garantir l'injection du script dès le 1er octet.
+        self.install_runtime_script_then(&core, &runtime_script_id, initial_nav);
         Ok(())
     }
 
@@ -1110,6 +1129,15 @@ impl Engine {
 
     /// Enregistre le script de démarrage document (anti-flash, mode sombre, anti-empreinte, theme-color).
     fn install_runtime_script(&self, core: &ICoreWebView2, slot: &Rc<RefCell<Option<String>>>) {
+        self.install_runtime_script_then(core, slot, None);
+    }
+
+    fn install_runtime_script_then(
+        &self,
+        core: &ICoreWebView2,
+        slot: &Rc<RefCell<Option<String>>>,
+        navigate_after: Option<String>,
+    ) {
         if let Some(old_id) = slot.borrow_mut().take() {
             // SAFETY: appel COM sur une WebView vivante.
             let _ = unsafe { core.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(old_id.as_str())) };
@@ -1121,17 +1149,27 @@ impl Engine {
             scripts::build_document_script(&privacy, &perf, &dark)
         };
         let slot_cb = slot.clone();
+        let core_cb = core.clone();
+        let nav_fallback = navigate_after.clone();
         // SAFETY: appel COM sur une WebView vivante.
-        unsafe {
-            let _ = core.AddScriptToExecuteOnDocumentCreated(
+        let started = unsafe {
+            core.AddScriptToExecuteOnDocumentCreated(
                 &HSTRING::from(script.as_str()),
                 &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |res, id| {
                     if res.is_ok() {
                         *slot_cb.borrow_mut() = Some(id);
                     }
+                    if let Some(url) = navigate_after.as_deref() {
+                        let _ = core_cb.Navigate(&HSTRING::from(url));
+                    }
                     Ok(())
                 })),
-            );
+            )
+        };
+        if started.is_err()
+            && let Some(url) = nav_fallback.as_deref()
+        {
+            let _ = unsafe { core.Navigate(&HSTRING::from(url)) };
         }
     }
 
@@ -1509,12 +1547,14 @@ impl Engine {
                 &mut token,
             );
             // Bloqueur de publicités également actif dans les panneaux latéraux.
+            // `DOCUMENT` (et non `ALL`) évite le blocage connu des Service Workers
+            // de WebView2 au démarrage à froid (YouTube, Twitter/X…).
             let filter = HSTRING::from("*");
             let _ = match core.cast::<ICoreWebView2_22>() {
                 Ok(core22) => core22.AddWebResourceRequestedFilterWithRequestSourceKinds(
                     &filter,
                     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-                    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+                    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_DOCUMENT,
                 ),
                 Err(_) => core.AddWebResourceRequestedFilter(&filter, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL),
             };
@@ -2108,14 +2148,16 @@ impl Engine {
                 &mut token,
             )?;
 
-            // Toutes les requêtes passent par le bloqueur, y compris celles
-            // des cadres et des workers quand WebView2 le permet.
+            // Toutes les requêtes des documents et cadres passent par le bloqueur.
+            // On utilise `DOCUMENT` (et non `ALL`) pour éviter le deadlock connu de
+            // WebView2 sur l'initialisation des Service Workers au démarrage à froid
+            // (ex. squelette YouTube figé sans rechargement manuel).
             let filter = HSTRING::from("*");
             match core.cast::<ICoreWebView2_22>() {
                 Ok(core22) => core22.AddWebResourceRequestedFilterWithRequestSourceKinds(
                     &filter,
                     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-                    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+                    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_DOCUMENT,
                 )?,
                 Err(_) => core.AddWebResourceRequestedFilter(&filter, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?,
             }

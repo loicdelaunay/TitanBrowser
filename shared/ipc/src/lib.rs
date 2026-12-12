@@ -623,6 +623,11 @@ pub enum EngineMsg {
         id: TabId,
         color: Option<u32>,
     },
+    /// Couleur déclarée dans le manifeste PWA (`<link rel="manifest">` › `theme_color`).
+    PwaThemeColor {
+        id: TabId,
+        color: Option<u32>,
+    },
     /// Rapport en direct du module Mode sombre pour l'onglet (site déjà sombre, appliqué, anti-flash).
     DarkModeReport {
         id: TabId,

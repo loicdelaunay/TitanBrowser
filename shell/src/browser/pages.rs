@@ -30,7 +30,7 @@ pub(super) const MONTHS: [&str; 12] = [
 
 /// Date locale d'un instant Unix.
 fn local_date_time(timestamp: i64) -> Option<(Date, String)> {
-    let zoned = jiff::Timestamp::from_second(timestamp).ok()?.to_zoned(jiff::tz::TimeZone::system());
+    let zoned = jiff::Timestamp::from_second(timestamp).ok()?.to_zoned_datetime(jiff::tz::TimeZone::system());
     Some((zoned.date(), format!("{:02}:{:02}", zoned.hour(), zoned.minute())))
 }
 
@@ -191,7 +191,7 @@ impl Browser {
 
     fn render_history(&mut self, cx: &mut Context<Self>) -> Div {
         let theme = Theme::get(cx);
-        let today = jiff::Zoned::now().date();
+        let today = jiff::ZonedDateTime::now().date();
 
         let clear = if self.page_data.history.is_empty() {
             None

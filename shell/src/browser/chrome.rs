@@ -461,12 +461,14 @@ impl Browser {
         let id = tab.id;
         let active = index == self.active;
         let multi_selected = self.is_multi_selected(id);
-        let page_color = self.settings().tab_theme_color.then_some(tab.theme_color).flatten();
-        let page_fg = page_color.map(|c| {
+        let page_color = self.settings().tab_theme_color.then(|| self.resolved_tab_color(tab)).flatten();
+        let page_lum = page_color.map(|c| {
             let r = ((c >> 16) & 0xFF) as f32 / 255.0;
             let g = ((c >> 8) & 0xFF) as f32 / 255.0;
             let b = (c & 0xFF) as f32 / 255.0;
-            let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        });
+        let page_fg: Option<gpui::Hsla> = page_lum.map(|lum| {
             if lum > 0.56 { rgb(0x14171D).into() } else { gpui::white() }
         });
         let content: gpui::Hsla = if active {
@@ -499,13 +501,26 @@ impl Browser {
             .child(Self::tab_icon(tab, &theme, active, active.then_some(page_fg).flatten()));
         pill = if active {
             let bg: gpui::Hsla = page_color.map_or(theme.secondary_container, |c| rgb(c).into());
-            pill.bg(bg).when(multi_selected, |s| s.border_1().border_color(theme.primary))
+            // Léger contour « selected » sur l'onglet actif pour le distinguer immédiatement
+            // (notamment lorsque plusieurs onglets du même site partagent la même couleur).
+            let outline = if multi_selected {
+                theme.primary
+            } else if let Some(lum) = page_lum {
+                if lum > 0.56 {
+                    gpui::Hsla::from(rgb(0x14171D)).opacity(0.45)
+                } else {
+                    gpui::white().opacity(0.65)
+                }
+            } else {
+                theme.primary.opacity(0.55)
+            };
+            pill.bg(bg).border_1().border_color(outline).shadow_xs()
         } else if multi_selected {
             pill.bg(theme.secondary_container.opacity(0.55))
                 .border_1()
                 .border_color(theme.primary.opacity(0.75))
         } else if let Some(c) = page_color {
-            pill.bg(gpui::Hsla::from(rgb(c)).opacity(0.22))
+            pill.bg(gpui::Hsla::from(rgb(c)).opacity(0.20))
                 .group_hover(group_name.clone(), move |style| style.bg(hover))
         } else {
             pill.group_hover(group_name.clone(), move |style| style.bg(hover))

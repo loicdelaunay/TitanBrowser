@@ -770,7 +770,7 @@ impl Browser {
     }
 
     fn render_clock_card(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let now = jiff::Zoned::now();
+        let now = jiff::ZonedDateTime::now();
         let time_str = format!("{:02}:{:02}", now.hour(), now.minute());
         let weekday = WEEKDAYS_LONG[(now.weekday().to_monday_zero_offset()) as usize];
         let day = if now.day() == 1 { "1er".to_owned() } else { now.day().to_string() };

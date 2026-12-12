@@ -77,7 +77,7 @@ impl Browser {
     /// Date et heure de la dernière recherche, si elle a eu lieu.
     pub(super) fn last_update_check(&self) -> Option<String> {
         let seconds: i64 = self.store.as_ref()?.get_value(LAST_CHECK).ok().flatten()?.parse().ok()?;
-        let zoned = jiff::Timestamp::from_second(seconds).ok()?.to_zoned(jiff::tz::TimeZone::system());
+        let zoned = jiff::Timestamp::from_second(seconds).ok()?.to_zoned_datetime(jiff::tz::TimeZone::system());
         Some(format!("{:02}/{:02}/{} à {:02}:{:02}", zoned.day(), zoned.month(), zoned.year(), zoned.hour(), zoned.minute()))
     }
 

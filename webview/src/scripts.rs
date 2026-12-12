@@ -503,6 +503,58 @@ const RUNTIME_JS: &str = r#"(() => {
     }
   }
 
+  let fetchedManifestHref = '';
+  let lastSentPwaColor = null;
+  function extractPwaColor() {
+    if (!isWeb || window.top !== window) return;
+    const link = document.querySelector('link[rel~="manifest" i]');
+    if (!link || !link.href) return;
+    const href = link.href;
+    if (href === fetchedManifestHref) return;
+    fetchedManifestHref = href;
+    fetch(href, { credentials: 'same-origin' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((manifest) => {
+        if (!manifest || typeof manifest !== 'object') return;
+        let c = parseCssColor(manifest.theme_color);
+        if (!c && manifest.background_color) {
+          const bg = parseCssColor(manifest.background_color);
+          if (bg && rgbSat(bg) > 0.15) c = bg;
+        }
+        const hex = c
+          ? ((1 << 24) | (c.r << 16) | (c.g << 8) | c.b).toString(16).slice(1)
+          : '';
+        if (hex && hex !== lastSentPwaColor) {
+          lastSentPwaColor = hex;
+          post('__tf_pwa_color:' + hex);
+        }
+      })
+      .catch(() => {});
+  }
+
+  // Garde-fou unique contre le squelette YouTube figé au démarrage à froid WebView2.
+  function checkYoutubeColdStartSkeleton() {
+    if (window.top !== window || !/(^|\.)youtube\.com$/i.test(location.hostname)) return;
+    if (!location.pathname.startsWith('/watch')) return;
+    const key = '__tf_yt_healed:' + location.href;
+    try {
+      if (sessionStorage.getItem(key)) return;
+    } catch (_) { return; }
+    setTimeout(() => {
+      try {
+        const skel = document.getElementById('watch-page-skeleton');
+        const flexy = document.querySelector('ytd-watch-flexy');
+        const app = document.querySelector('ytd-app');
+        const skelVisible = skel && getComputedStyle(skel).display !== 'none' && skel.offsetHeight > 100;
+        const appEmpty = !flexy || !app || app.children.length === 0;
+        if (skelVisible && appEmpty) {
+          sessionStorage.setItem(key, '1');
+          location.reload();
+        }
+      } catch (_) {}
+    }, 2200);
+  }
+
   // =========================================================================
   // 4. MODE SOMBRE HAUTE PERFORMANCE (Dark Reader intégré) + ANTI-FLASHS BLANCS
   // =========================================================================
@@ -946,11 +998,13 @@ const RUNTIME_JS: &str = r#"(() => {
     applyPerformance(state.performance);
     applyDarkMode(state.dark);
     extractThemeColor();
+    extractPwaColor();
     // Seconde passe légère après hydratation SPA (React / YouTube / Notion)
     setTimeout(() => {
       applyPerformance(state.performance);
       applyDarkMode(state.dark);
       extractThemeColor();
+      extractPwaColor();
     }, 450);
   };
 
@@ -962,6 +1016,8 @@ const RUNTIME_JS: &str = r#"(() => {
   window.addEventListener('load', () => {
     applyDarkMode(state.dark);
     extractThemeColor();
+    extractPwaColor();
+    checkYoutubeColdStartSkeleton();
   }, { once: true });
 
   // Suivi des navigations SPA (`pushState` / `popstate`) pour rafraîchir couleur et mode sombre.
