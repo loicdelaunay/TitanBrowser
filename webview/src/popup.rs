@@ -28,6 +28,13 @@ pub fn is_popup(size: Option<Size>, position: Option<Position>) -> bool {
     size.is_some() || position.is_some()
 }
 
+/// Fenêtre ouverte par une extension (`chrome.windows.create`, ex. la fenêtre
+/// « Déverrouiller » de Bitwarden) : WebView2 l'ouvre lui-même, dans sa propre
+/// fenêtre, la seule où les API de fenêtres des extensions fonctionnent.
+pub fn is_extension_page(url: &str) -> bool {
+    url.get(..19).is_some_and(|scheme| scheme.eq_ignore_ascii_case("chrome-extension://"))
+}
+
 /// Place de la zone de contenu d'une popup, en pixels physiques.
 ///
 /// `size` et `position` sont ceux demandés par la page (pixels CSS, position
@@ -80,6 +87,16 @@ mod tests {
         assert!(is_popup(Some((500, 600)), None));
         assert!(is_popup(None, Some((10, 10))));
         assert!(!is_popup(None, None), "lien target=_blank ou window.open(adresse) : un onglet");
+    }
+
+    #[test]
+    fn extension_windows_are_left_to_webview2() {
+        let unlock = "chrome-extension://nngceckbapebfimnlniiiahkandclblb/popup/index.html?uilocation=popout#/lock";
+        assert!(is_extension_page(unlock));
+        assert!(is_extension_page("CHROME-EXTENSION://abc/page.html"));
+        assert!(!is_extension_page("https://accounts.google.com/o/oauth2/auth"));
+        assert!(!is_extension_page("chrome-extension:"));
+        assert!(!is_extension_page(""));
     }
 
     #[test]

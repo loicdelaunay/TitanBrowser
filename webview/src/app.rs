@@ -2293,12 +2293,16 @@ impl Engine {
 
     /// Ouvre les fenêtres demandées par les pages : une popup si la page a
     /// demandé une taille ou une position (connexion OAuth, paiement…), comme
-    /// dans Chrome et Firefox, sinon un onglet. En cas d'échec, WebView2 ouvre
-    /// sa propre fenêtre, toujours liée à la page.
+    /// dans Chrome et Firefox, sinon un onglet. Les fenêtres des extensions,
+    /// et toute fenêtre qui n'a pas pu être créée, sont ouvertes par WebView2
+    /// lui-même, toujours liées à la page.
     fn open_new_windows(&mut self, event_loop: &ActiveEventLoop) {
         let requests = std::mem::take(&mut *self.shared.new_windows.borrow_mut());
         for request in requests {
-            let opened = if popup::is_popup(request.size, request.position) {
+            let opened = if popup::is_extension_page(&request.uri) {
+                request.fall_back();
+                continue;
+            } else if popup::is_popup(request.size, request.position) {
                 self.open_popup_window(event_loop, &request)
             } else {
                 self.open_window_tab(&request)

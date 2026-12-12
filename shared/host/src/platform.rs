@@ -54,16 +54,18 @@ mod imp {
     use std::ptr;
     use std::sync::Mutex;
 
-    use windows_sys::Win32::Foundation::{HWND, POINT};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows_sys::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DwmSetWindowAttribute};
     use windows_sys::Win32::Graphics::Gdi::{
         ClientToScreen, CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RGN_DIFF, SetWindowRgn,
     };
     use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EVENT_OBJECT_LOCATIONCHANGE, GetWindowThreadProcessId, HWND_TOP, OBJID_WINDOW, SW_HIDE,
         SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        SetForegroundWindow, SetWindowPos, ShowWindow, WINEVENT_OUTOFCONTEXT,
+        SetForegroundWindow, SetWindowPos, ShowWindow, WINEVENT_OUTOFCONTEXT, WM_NCACTIVATE,
+        WM_NCDESTROY, WM_NCPAINT,
     };
     use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -138,6 +140,13 @@ mod imp {
             );
         }
 
+        // Jamais de barre de titre dessinée par-dessus la page (voir `no_frame`).
+        // SAFETY: `window` est la fenêtre vivante de ce thread ; `no_frame` est
+        // une fonction statique qui se retire elle-même à sa destruction.
+        unsafe {
+            SetWindowSubclass(window as HWND, Some(no_frame), NO_FRAME_SUBCLASS, 0);
+        }
+
         // Suit les déplacements de la fenêtre du shell sans attendre un
         // message de sa part : pendant qu'on la fait glisser, la zone de
         // rendu reste collée. Un seul crochet suffit pour toutes les fenêtres.
@@ -161,6 +170,45 @@ mod imp {
                         WINEVENT_OUTOFCONTEXT,
                     );
                 }
+            }
+        }
+    }
+
+    /// Identifiant de la sous-classe `no_frame`.
+    const NO_FRAME_SUBCLASS: usize = 0x5446_4652;
+    /// Messages non documentés des fenêtres à thème : dessin de la barre de
+    /// titre et du cadre (traités ainsi par Chromium pour ses propres cadres).
+    const WM_NCUAHDRAWCAPTION: u32 = 0x00AE;
+    const WM_NCUAHDRAWFRAME: u32 = 0x00AF;
+
+    /// La zone de rendu n'a pas de cadre visible : winit lui garde le style
+    /// d'une fenêtre à barre de titre (pour Aero Snap) mais étend sa zone
+    /// cliente sur tout le cadre. Dès qu'une découpe (`SetWindowRgn`) y est
+    /// posée, DWM ne dessine plus ce cadre et Windows repeint à sa place une
+    /// vieille barre de titre (« TitanFox — contenu », avec ses boutons)
+    /// par-dessus la page, à chaque activation ou désactivation de la
+    /// fenêtre : par exemple quand une extension ouvre une fenêtre. Rien
+    /// n'est donc jamais dessiné hors de la zone cliente.
+    unsafe extern "system" fn no_frame(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _subclass: usize,
+        _data: usize,
+    ) -> LRESULT {
+        // SAFETY: appels de la chaîne de sous-classes pour la fenêtre qui
+        // reçoit le message.
+        unsafe {
+            match msg {
+                // -1 : change l'état actif sans repeindre le cadre.
+                WM_NCACTIVATE => DefSubclassProc(hwnd, msg, wparam, -1),
+                WM_NCPAINT | WM_NCUAHDRAWCAPTION | WM_NCUAHDRAWFRAME => 0,
+                WM_NCDESTROY => {
+                    RemoveWindowSubclass(hwnd, Some(no_frame), NO_FRAME_SUBCLASS);
+                    DefSubclassProc(hwnd, msg, wparam, lparam)
+                },
+                _ => DefSubclassProc(hwnd, msg, wparam, lparam),
             }
         }
     }

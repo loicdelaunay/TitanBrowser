@@ -13,6 +13,8 @@ d'elle-même une fois connecté.
 ### Corrections
 - Connexion avec Google (Twitch, etc.) : plus d'onglet vide qui reste bloqué. La page d'origine n'est plus mise en veille pendant la connexion.
 - Les fenêtres demandées avec une taille (connexions, paiements, partage) s'ouvrent en fenêtre popup au-dessus du navigateur, les autres en nouvel onglet, toujours liées à la page qui les a ouvertes.
+- Bitwarden : *Déverrouiller le compte* depuis le menu de saisie automatique ouvre sa fenêtre de déverrouillage, au lieu d'un onglet noir.
+- La zone de page n'affiche plus jamais de barre de titre « TitanFox — contenu » quand une fenêtre s'ouvre ou prend le focus.
 
 ## 0.4.1 — 2026-12-12
 

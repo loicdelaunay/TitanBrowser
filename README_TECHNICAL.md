@@ -51,6 +51,7 @@ flowchart LR
 - Le shell transmet également des variables d'environnement dédiées : `TITANFOX_PARENT_WINDOW` (HWND décimal), `TITANFOX_PROFILE_DIR`, `TITANFOX_DATABASE`, `TITANFOX_GPU`, `TITANFOX_PRIVATE`, `TITANFOX_EXTENSIONS`, `TITANFOX_ENGINE_FLAGS`.
 
 ### Fenêtre possédée & occlusion (`SetWindowRgn`)
+- Les fenêtres de rendu sont des fenêtres winit sans décoration : elles gardent le style d'une fenêtre à barre de titre (Aero Snap), la zone cliente couvrant tout le cadre. Une découpe `SetWindowRgn` coupe le rendu du cadre par DWM : la sous-classe `no_frame` (`shared/host/src/platform.rs`) empêche alors Windows d'y repeindre une barre de titre classique (`WM_NCACTIVATE` sans repeinte, `WM_NCPAINT` et `WM_NCUAHDRAW*` ignorés).
 Sous Windows, le rendu web tourne dans une fenêtre sans bordure (`WS_POPUP`) possédée par le HWND du shell GPUI et synchronisée sur le rectangle physique de la zone de contenu (`to_physical` avec mise à l'échelle DPI).
 
 Pour que les éléments flottants du shell GPUI (menus contextuels, panneau Bouclier, panneau Mode sombre, info-bulles, suggestions de la barre d'adresse, panneau latéral en mode *par-dessus*) s'affichent **au-dessus** du contenu WebView2/Servo sans être masqués par la fenêtre enfant native :
@@ -70,7 +71,7 @@ Pour que les éléments flottants du shell GPUI (menus contextuels, panneau Bouc
 - `NewWindowRequested` est traité par le moteur (`watch_new_windows`) avec un report (`GetDeferral`) : la WebView de la nouvelle fenêtre est créée dans la boucle d'événements, hors du rappel COM, dans l'environnement de la page d'origine, puis remise à WebView2 par `SetNewWindow`. La page garde ainsi son lien avec la fenêtre (`window.opener`, `postMessage`), indispensable à « Se connecter avec Google » et aux autres connexions OAuth.
 - Comme dans Chrome et Firefox, une fenêtre demandée avec une taille ou une position (`window.open(url, nom, "width=…,height=…")`) s'ouvre en **fenêtre popup** posée sur la page (centrée, ou à la position demandée si elle tient à l'écran), possédée par la fenêtre du moteur ; sinon (`target=_blank`, `window.open(url)`) en nouvel onglet à côté de la page d'origine. `window.close()` ferme la popup et rend la main à la page.
 - Une page qui a ouvert un onglet ou une popup encore ouverts n'est jamais suspendue (`TrySuspend`) : une connexion ouvre souvent une fenêtre vide, puis la page d'origine y charge l'adresse de connexion et attend sa réponse.
-- Si `SetNewWindow` échoue, WebView2 ouvre sa propre fenêtre (`Handled = false`), elle aussi liée à la page.
+- Les fenêtres ouvertes par une extension (adresse `chrome-extension://`, ex. la fenêtre « Déverrouiller » de Bitwarden via `chrome.windows.create`) sont confiées à WebView2 lui-même (`Handled = false`) : seule sa propre fenêtre gère les API de fenêtres des extensions. Il en va de même si `SetNewWindow` échoue.
 
 ### Extensions Chrome Web Store (`shell/src/extensions.rs` + `webview/`)
 - Téléchargement direct depuis les serveurs de mise à jour Google (`clients2.google.com/service/update2/crx`) avec version Chromium déclarée à jour, extraction des en-têtes CRX2/CRX3 vers ZIP puis décompression dans `data/extensions/<id>/`.
