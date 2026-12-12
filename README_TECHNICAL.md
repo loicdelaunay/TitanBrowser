@@ -1,0 +1,221 @@
+# TitanFox — Documentation technique
+
+> Ce document couvre l'architecture interne, les protocoles, le stockage, la compilation et les choix techniques de **TitanFox**.
+> Pour une présentation utilisateur, les captures d'écran, le comparatif et les benchmarks, consultez le [README principal](README.md).
+
+---
+
+## 1. Architecture multi-processus
+
+TitanFox sépare l'interface utilisateur du rendu web en **trois exécutables** installés côte à côte. Le shell GPUI lance un processus moteur par fenêtre et peut basculer à chaud entre **WebView2** (moteur par défaut depuis la v0.4.0) et **Servo** (moteur Rust embarqué).
+
+```mermaid
+flowchart LR
+    Shell["titanfox.exe\nShell GPUI (Material Design 3)\nOnglets, réglages, SQLite, MCP, téléchargements"]
+    WV2["titanfox-webview.exe\nMoteur WebView2 (défaut)\nChromium, extensions Chrome, Privacy Shields, Dark Mode"]
+    Servo["titanfox-engine.exe\nMoteur Servo (Rust)\nRendu embarqué, cache SQLite, DevTools"]
+    DB[("titanfox.db\nSQLite (schéma v5)")]
+    DL["titanfox-downloads\nHTTP segmenté + librqbit"]
+
+    Shell <-->|"TCP 127.0.0.1\nJSON-Lines + jeton"| WV2
+    Shell <-->|"TCP 127.0.0.1\nJSON-Lines + jeton"| Servo
+    Shell --- DB
+    Servo --- DB
+    WV2 --- DB
+    Shell --- DL
+```
+
+### Découpage des crates
+
+| Dossier | Crate / Binaire | Rôle |
+| --- | --- | --- |
+| `shell/` | `titanfox.exe` | Interface GPUI 0.3 (Material Design 3), gestion des fenêtres, onglets, groupes, panneau latéral, page d'accueil Bento Flow, favoris, historique, mises à jour, serveur MCP. |
+| `webview/` | `titanfox-webview.exe` | Hôte **WebView2** (`webview2-com` + `windows`). Gère les onglets WebView2, les panneaux latéraux, les extensions Chrome (`.crx`/`.zip`/décompressées), les scripts de confidentialité et le mode sombre intégré. |
+| `engine/` | `titanfox-engine.exe` | Hôte **Servo** (`servo 0.9`). Workspace Cargo séparé (voir ci-dessous), cache HTTP SQLite, défilement lissé, inspecteur DOM/console/réseau, serveur Firefox Remote DevTools. |
+| `shared/ipc/` | `titanfox-ipc` | Protocole JSON-Lines sur TCP local (`ShellMsg` / `EngineMsg`), structures de configuration (`PrivacyConfig`, `PerformanceConfig`, `DarkModeConfig`) et variables d'environnement partagées. |
+| `shared/host/` | `titanfox-host` | Code commun aux deux moteurs : fenêtre Win32 possédée, gestion des régions d'occlusion (`SetWindowRgn`), bloqueur `adblock-rust`, cache des listes de filtres dans SQLite, raccourcis clavier, classement des liens. |
+| `shared/downloads/` | `titanfox-downloads` | Gestionnaire de téléchargements asynchrone (`tokio` + `reqwest` + `librqbit`) : téléchargements HTTP multi-segments avec reprise (`Range`/`Content-Range`), file d'attente, liens `magnet:` et `.torrent`. |
+| `tools/icongen/` | `icongen` | Générateur d'icônes multi-résolutions (`.ico`, PNG) à partir de `shell/assets/logo.webp`. |
+
+> **Pourquoi `engine/` est-il un workspace Cargo indépendant ?**
+> `gpui 0.3` et `servo 0.9` requièrent des versions incompatibles de la pile ICU4X. Maintenir `engine/Cargo.toml` dans son propre `Cargo.lock` évite tout conflit de résolution tout en partageant `shared/ipc` et `shared/host`.
+
+---
+
+## 2. Protocole IPC & Intégration Windows
+
+### Canal shell ↔ moteur (`shared/ipc`)
+- Le shell ouvre un `TcpListener` éphémère sur `127.0.0.1:0` et génère un jeton cryptographique aléatoire (`TITANFOX_IPC_PORT`, `TITANFOX_IPC_TOKEN`).
+- Le moteur se connecte immédiatement et s'authentifie avec `EngineMsg::Hello { token }`. Toute connexion sans jeton valide est immédiatement fermée.
+- Les échanges suivent un flux NDJSON (un objet JSON sérialisé par ligne) bidirectionnel : création/fermeture/activation d'onglets, navigation, zoom, découpes d'occlusion, événements titre/URL/favicon/couleur de thème, requêtes de permissions, rapports du bloqueur et du mode sombre.
+- Le shell transmet également des variables d'environnement dédiées : `TITANFOX_PARENT_WINDOW` (HWND décimal), `TITANFOX_PROFILE_DIR`, `TITANFOX_DATABASE`, `TITANFOX_GPU`, `TITANFOX_PRIVATE`, `TITANFOX_EXTENSIONS`, `TITANFOX_ENGINE_FLAGS`.
+
+### Fenêtre possédée & occlusion (`SetWindowRgn`)
+Sous Windows, le rendu web tourne dans une fenêtre sans bordure (`WS_POPUP`) possédée par le HWND du shell GPUI et synchronisée sur le rectangle physique de la zone de contenu (`to_physical` avec mise à l'échelle DPI).
+
+Pour que les éléments flottants du shell GPUI (menus contextuels, panneau Bouclier, panneau Mode sombre, info-bulles, suggestions de la barre d'adresse, panneau latéral en mode *par-dessus*) s'affichent **au-dessus** du contenu WebView2/Servo sans être masqués par la fenêtre enfant native :
+- Le shell collecte les rectangles physiques d'occlusion de chaque couche active et envoie `ShellMsg::SetOcclusion(Vec<OcclusionRect>)` au moteur.
+- `shared/host/src/platform.rs` soustrait ces rectangles (arrondis via `CreateRoundRectRgn` pour les popups, rectangulaires nets `CreateRectRgn` pour le panneau latéral Overlay) de la région de la fenêtre moteur via `CombineRgn(RGN_DIFF)` + `SetWindowRgn`.
+
+---
+
+## 3. Moteur WebView2 : fiabilité, extensions & performances
+
+### Démarrage à froid & fiabilité SPA (YouTube, etc.)
+- L'interception `WebResourceRequested` est filtrée sur `COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_DOCUMENT` plutôt que `ALL`, évitant le blocage des Service Workers WebView2 au démarrage à froid (notamment sur YouTube).
+- La première navigation d'un onglet est mise en file d'attente jusqu'à l'achèvement asynchrone de `AddScriptToExecuteOnDocumentCreated`, garantissant que les scripts d'initialisation (confidentialité, mode sombre, extraction de couleur) soient actifs dès le premier document.
+- Un garde-fou léger surveille les squelettes SPA incomplets au premier chargement après restauration et déclenche une récupération unique si nécessaire.
+
+### Extensions Chrome Web Store (`shell/src/extensions.rs` + `webview/`)
+- Téléchargement direct depuis les serveurs de mise à jour Google (`clients2.google.com/service/update2/crx`) avec version Chromium déclarée à jour, extraction des en-têtes CRX2/CRX3 vers ZIP puis décompression dans `data/extensions/<id>/`.
+- Chargement natif dans le profil WebView2 (`ICoreWebView2Profile7::AddBrowserExtension`) lorsque les extensions sont activées, épinglage dans la barre d'outils et ouverture des popups d'extensions (`action.default_popup`).
+
+### Coloration dynamique des onglets
+La couleur de l'onglet actif (utilisée en dégradé vertical fluide vers la barre d'outils avec courbes concaves en `PathBuilder::cubic_bezier_to`) suit une priorité à 3 niveaux :
+1. **Couleur de la PWA** installée ou du manifeste web (`theme_color` du manifeste).
+2. **Couleur dominante du favicon** calculée en Rust par analyse de l'image PNG (filtrage des pixels neutres/monochromes, sélection de la teinte de marque la plus saturée).
+3. **Couleur de page** (`<meta name="theme-color">` ou couleur de l'en-tête détectée).
+
+---
+
+## 4. Boucliers de confidentialité, Mode sombre & Performances
+
+### Confidentialité (`PrivacyConfig` + `adblock-rust` + `webview/src/scripts.rs`)
+- **Filtrage réseau (`adblock-rust`)** : moteur Brave adblock compilé en Rust dans `shared/host`, alimenté par 3 listes par défaut (**EasyList**, **EasyPrivacy**, **Liste FR**) et un catalogue de 12 listes + URLs personnalisées stockées en SQLite et rechargées à chaud.
+- **Prévention du pistage** : niveaux `Off`, `Basic`, `Balanced`, `Strict` mappés sur l'API native WebView2 (`COREWEBVIEW2_TRACKING_PREVENTION_LEVEL`).
+- **Nettoyage des URLs** : suppression des paramètres de suivi (`utm_*`, `fbclid`, `gclid`, `mc_cid`, etc.) avant navigation.
+- **Protection anti-empreinte** (`Standard` / `Strict`) : injection `document_start` protégeant `CanvasRenderingContext2D`, `WebGLRenderingContext`, `AudioBuffer`, `navigator.hardwareConcurrency` et `navigator.deviceMemory`.
+- **Signaux & fuites** : `Sec-GPC: 1` (Global Privacy Control), `DNT: 1`, politique de référent stricte, neutralisation de `navigator.sendBeacon`, blocage optionnel des cookies tiers, scripts tiers et fuites IP locales WebRTC (`--force-webrtc-ip-handling-policy`).
+
+### Mode sombre intégré & Anti-flashs blancs (`DarkModeConfig`)
+Cinq modes mémorisés par nom d'hôte (`SiteDarkRule` dans `settings.json`) :
+- **`Dynamic`** : analyse rapide des variables CSS et luminances pour assombrir les surfaces claires tout en préservant photos, vidéos et SVG.
+- **`Filter` / `FilterPlus`** : filtres GPU (`invert` + `hue-rotate` + double inversion des médias) à coût CPU quasi nul.
+- **`Static`** : feuille CSS sombre statique instantanée sans parcours DOM.
+- **`Dim`** : atténuation douce de la luminosité sans inversion chromatique.
+- **Anti-flashs blancs** : fond sombre appliqué dès le démarrage du document (`document_start`) avant le premier paint, empêchant l'éclair blanc lors de l'ouverture de pages claires.
+- **Plage horaire automatique** : gère les créneaux diurnes comme nocturnes à cheval sur minuit (ex. `20:00 → 07:00`), vérifiée périodiquement dans le shell via `jiff::ZonedDateTime`.
+
+### Performances (`PerformanceConfig`)
+- Mode basse mémoire WebView2 (`COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW`).
+- Suspension native des onglets en arrière-plan (`TrySuspend` / `Resume`) et hibernation complète par le shell (`hibernate_tab`, libérant le processus de rendu tout en conservant l'onglet dans la barre et la session SQLite).
+- Drapeaux Chromium au lancement (`TITANFOX_ENGINE_FLAGS`) : accélération matérielle GPU, rasterisation GPU Zero-Copy, limitation des timers en arrière-plan, préchargement DNS, blocage de l'autoplay, `loading="lazy"` automatique et `prefers-reduced-motion`.
+
+---
+
+## 5. Stockage, Mode portable & Instance unique
+
+### Mode portable (`shell/src/profile.rs`)
+Par défaut, si le répertoire de l'exécutable est accessible en écriture, TitanFox fonctionne en mode **100 % portable** :
+
+```text
+TitanFox/
+├── titanfox.exe            # Shell GPUI
+├── titanfox-webview.exe    # Moteur WebView2 (défaut)
+├── titanfox-engine.exe     # Moteur Servo
+├── titanfox.db             # Base SQLite partagée (schéma v5)
+└── data/
+    ├── settings.json       # Préférences (thème, confidentialité, dark mode, panneau latéral, Bento Flow)
+    ├── instance.json       # Port TCP + jeton de l'instance unique
+    ├── mcp-token           # Jeton d'authentification du serveur MCP
+    ├── downloads/          # État persistant des téléchargements et reprises
+    ├── extensions/         # Extensions Chrome décompressées
+    ├── webview/            # Données utilisateur WebView2 (cookies, IndexedDB, cache)
+    ├── servo/              # Stockage sites Servo
+    └── logs/               # Journaux shell.log / webview.log / engine.log
+```
+
+Si le dossier de l'exécutable est en lecture seule (ex. `C:\Program Files\TitanFox`), les données basculent automatiquement vers `%LOCALAPPDATA%\TitanFox`. La variable d'environnement `TITANFOX_PROFILE_DIR` permet d'isoler complètement un profil de test ou secondaire (y compris son verrou d'instance unique).
+
+### Base SQLite (`titanfox.db`, schéma v5)
+Partagée en mode WAL entre le shell et les moteurs :
+- `history` : URLs, titres, horodatage et compteur de visites.
+- `bookmarks` : favoris hiérarchiques par dossiers avec ordre personnalisé (`position`).
+- `session_tabs` & `session_groups` : onglets restaurés (état actif, hiberné, zoom, `keep_awake`, groupe) et groupes d'onglets (titre, couleur, état replié).
+- `permissions` : autorisations accordées ou refusées par origine (`camera`, `microphone`, `geolocation`, `notifications`, etc.).
+- `installed_apps` : PWA installées (nom, URL de démarrage, icône PNG, couleur de thème, préférence GPU).
+- `filter_lists` & `disk_cache` : listes de filtres en cache et cache HTTP de Servo.
+
+### Instance unique (`shell/src/instance.rs`)
+Chaque dossier de données maintient un écouteur TCP local enregistré dans `data/instance.json`. Relancer `titanfox.exe` avec des URLs, `--app=<id>` ou `--background` transmet la requête au processus principal. Sans argument alors qu'une fenêtre est déjà visible, une nouvelle fenêtre de navigateur est ouverte (comportement façon Firefox).
+
+---
+
+## 6. Serveur MCP local (`shell/src/mcp.rs`)
+
+Désactivé par défaut. S'active via **Réglages › Développeurs** ou à la volée avec `TITANFOX_MCP_PORT=<port>`.
+
+- **Transport** : HTTP JSON-RPC (`POST http://127.0.0.1:47800/mcp`), versions de protocole `2025-06-18`, `2025-03-26`, `2024-11-05`.
+- **Sécurité** : écoute exclusivement sur `127.0.0.1`, rejette les en-têtes `Origin` provenant de sites web et exige `Authorization: Bearer <jeton>` (jeton généré dans `data/mcp-token`).
+- **Outils exposés (16)** :
+  `get_state`, `list_tabs`, `open_tab`, `close_tab`, `activate_tab`, `navigate`, `reload`, `go_back`, `go_forward`, `open_private_window`, `shortcut`, `move_tab`, `set_engine`, `hibernate_tab`, `eval_js`, `screenshot`.
+
+---
+
+## 7. Compiler, tester et publier
+
+### Prérequis (Windows x64)
+- **Rust** (chaîne épinglée dans `rust-toolchain.toml`)
+- **Visual Studio 2022** avec la charge de travail *Développement Desktop en C++*, le **SDK Windows** et **ATL**
+- **WebView2 Runtime** (préinstallé sur Windows 11 et Windows 10 à jour)
+
+### Compilation locale
+
+```powershell
+# Shell GPUI + moteur WebView2 (rapide)
+cargo build --release -p titanfox -p titanfox-webview
+
+# Moteur Servo embarqué (workspace séparé, ~15 min la première fois)
+cargo build --release --manifest-path engine/Cargo.toml
+
+# Lancement
+.\target\release\titanfox.exe
+```
+
+### Ligne de commande
+```powershell
+titanfox.exe [adresses ou fichiers locaux...]
+titanfox.exe --background     # Démarre masqué en arrière-plan
+titanfox.exe --app=<id>       # Ouvre une PWA installée dans sa fenêtre dédiée
+```
+
+### Tests & qualité
+
+```powershell
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo test --manifest-path engine/Cargo.toml
+```
+
+### Publication GitHub Actions (`.github/workflows/release.yml`)
+1. Mettre à jour `version` dans `shell/Cargo.toml`.
+2. Ajouter la section `## X.Y.Z — AAAA-MM-JJ` en tête de `CHANGELOG.md` (un paragraphe de résumé utilisé par le gestionnaire de mises à jour intégré, puis les sections `###`).
+3. Créer et pousser l'étiquette `vX.Y.Z` :
+   ```powershell
+   git tag -a v0.4.0 -m "TitanFox v0.4.0"
+   git push origin v0.4.0
+   ```
+Le workflow `Release` exécute l'intégralité des tests en mode `--release`, compile les trois exécutables, empaquette `TitanFox-windows-x64.zip` et publie la Release GitHub. L'auto-updater intégré (`shell/src/update.rs`) vérifie les versions quotidiennement, contrôle le condensat SHA-256 de l'archive et remplace les binaires en mode portable au redémarrage.
+
+---
+
+## 8. Dépendances clés & feuille de route technique
+
+### Principales crates utilisées
+- **Interface** : `gpui 0.3`, `gpui-platform`, `resvg 0.49` / `0.50`, `image 0.25` (avec `moxcms 0.8.2` SIMD)
+- **Moteurs** : `webview2-com 0.39` / `wry` (WebView2), `servo 0.9` + `mozjs 0.28` + `stylo 0.25` (Servo)
+- **Réseau, TLS & Téléchargements** : `tokio 1.54.2`, `reqwest 0.13`, `rustls 0.23.49`, `aws-lc-rs 1.20`, `librqbit 9.1`
+- **Confidentialité & Données** : `adblock 0.13`, `rusqlite 0.38` (bundled SQLite), `jiff 1.1`, `base64 0.23`, `windows-sys 0.101`
+
+### Feuille de route technique
+- **Linux & macOS** : intégration de la fenêtre de rendu (X11/Wayland, NSView) pour les deux moteurs.
+- **Synchronisation chiffrée de bout en bout** entre appareils (favoris, onglets, historique, réglages).
+- **VPN intégré** (WireGuard / OpenVPN) scopé au processus navigateur.
+- **Android** : interface native dédiée autour de Servo (GPUI ne disposant pas encore de backend Android).
+
+---
+
+## Crédits
+- **Logo** : illustration TitanFox (`shell/assets/logo.webp`, icônes générées par `tools/icongen`).
+- **Icônes d'interface** : Material Symbols (Google, Apache 2.0).
+- **Champ de texte** : adapté de l'exemple `input.rs` de GPUI (Zed Industries, Apache 2.0).

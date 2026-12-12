@@ -365,10 +365,12 @@ const RUNTIME_JS: &str = r#"(() => {
       if (el) el.remove();
       return;
     }
+    const parent = document.head || document.documentElement;
+    if (!parent) return;
     if (!el) {
       el = document.createElement('style');
       el.id = id;
-      (document.head || document.documentElement).appendChild(el);
+      parent.appendChild(el);
     }
     if (el.textContent !== css) el.textContent = css;
   }
@@ -588,10 +590,23 @@ const RUNTIME_JS: &str = r#"(() => {
       return;
     }
     if (darkCfg.anti_white_flash || darkCfg.active_now || p.state === 'force_on') {
-      ensureStyle(
-        '__tf_antiflash',
-        'html { background-color: #121418 !important; color-scheme: dark !important; }'
-      );
+      const inject = () => {
+        ensureStyle(
+          '__tf_antiflash',
+          'html { background-color: #121418 !important; color-scheme: dark !important; }'
+        );
+      };
+      if (document.head || document.documentElement) {
+        inject();
+      } else {
+        const obs = new MutationObserver(() => {
+          if (document.head || document.documentElement) {
+            obs.disconnect();
+            inject();
+          }
+        });
+        obs.observe(document, { childList: true });
+      }
     }
   }
 
@@ -658,7 +673,7 @@ const RUNTIME_JS: &str = r#"(() => {
 
   let dynamicObserver = null;
   let dynamicTimer = 0;
-  const processedNodes = new WeakSet();
+  let processedNodes = new WeakSet();
 
   function clearDynamicMarks() {
     if (dynamicObserver) {
@@ -669,6 +684,7 @@ const RUNTIME_JS: &str = r#"(() => {
       clearTimeout(dynamicTimer);
       dynamicTimer = 0;
     }
+    processedNodes = new WeakSet();
     ensureStyle('__tf_dark_vars', '');
     try {
       const marked = document.querySelectorAll('[data-tf-d],[data-tf-t],[data-tf-b],[data-tf-svg]');
@@ -702,18 +718,19 @@ const RUNTIME_JS: &str = r#"(() => {
             if (!val || val.length > 48) continue;
             const lowProp = prop.toLowerCase();
             const isBgVar = /(bg|back|surface|canvas|paper|card|modal|panel|header|nav|footer|fill|body)/.test(lowProp);
-            const isTextVar = /(text|fg|fore|ink|font|title|heading|label|body-color)/.test(lowProp);
+            const isTextVar = /(text|fg|fore|ink|font|title|heading|label|body-color|^--color-(base|emphasized|subtle|inverted|progressive|content))/.test(lowProp);
             const isBorderVar = /(border|divider|line|outline|stroke)/.test(lowProp);
             if (!isBgVar && !isTextVar && !isBorderVar) continue;
             const c = parseCssColor(val);
             if (!c) continue;
             const lum = rgbLum(c);
             const sat = rgbSat(c);
+            const chroma = (Math.max(c.r, c.g, c.b) - Math.min(c.r, c.g, c.b)) / 255;
             if (isBgVar && lum > 0.72 && sat < 0.25) {
               const target = lum > 0.94 ? '#13161c' : lum > 0.85 ? '#1a1e26' : '#222732';
               overrides.push(`${prop}: ${target} !important;`);
               seen.add(prop);
-            } else if (isTextVar && lum < 0.30 && sat < 0.30) {
+            } else if (isTextVar && (lum < 0.20 || (lum < 0.34 && chroma < 0.22))) {
               overrides.push(`${prop}: #e4e7ee !important;`);
               seen.add(prop);
             } else if (isBorderVar && lum > 0.70 && sat < 0.25) {
@@ -731,31 +748,30 @@ const RUNTIME_JS: &str = r#"(() => {
     }
   }
 
-  function scanDynamicBatch(rootEl) {
-    if (!rootEl || !document.body) return;
-    const queue = [rootEl];
+  function scanDynamicQueue(queue, head, totalBudget) {
+    if (!document.body || head >= queue.length || totalBudget <= 0) return;
     const start = performance.now();
     let visited = 0;
-    while (queue.length > 0 && visited < 450) {
-      if ((visited & 31) === 31 && performance.now() - start > 5.0) {
-        const rest = queue.splice(0, 120);
-        requestAnimationFrame(() => {
-          for (const node of rest) scanDynamicBatch(node);
-        });
+    while (head < queue.length && visited < 450 && totalBudget > 0) {
+      if ((visited & 31) === 31 && performance.now() - start > 6.0) {
         break;
       }
-      const el = queue.pop();
+      const el = queue[head++];
       if (!el || el.nodeType !== 1) continue;
       const tag = el.tagName;
       if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'IMG' || tag === 'VIDEO' || tag === 'PICTURE' || tag === 'CANVAS' || tag === 'IFRAME') {
         continue;
       }
       visited++;
+      totalBudget--;
+      let hidden = false;
       if (!processedNodes.has(el)) {
         processedNodes.add(el);
         try {
           const cs = getComputedStyle(el);
-          if (tag === 'SVG') {
+          if (cs.display === 'none') {
+            hidden = true;
+          } else if (tag === 'SVG') {
             const rect = el.getBoundingClientRect();
             if (rect.width > 0 && rect.width <= 48 && rect.height <= 48) {
               const fc = parseCssColor(cs.fill) || parseCssColor(cs.color);
@@ -764,34 +780,48 @@ const RUNTIME_JS: &str = r#"(() => {
               }
             }
             continue;
-          }
-          const bg = parseCssColor(cs.backgroundColor);
-          if (bg && bg.a > 0.25) {
-            const lum = rgbLum(bg);
-            const sat = rgbSat(bg);
-            if (lum > 0.68 && sat < 0.26) {
-              el.setAttribute('data-tf-d', lum > 0.93 ? '1' : lum > 0.83 ? '2' : '3');
-            } else if (lum > 0.78 && sat < 0.45) {
-              el.setAttribute('data-tf-d', '3');
+          } else {
+            const bg = parseCssColor(cs.backgroundColor);
+            if (bg && bg.a > 0.25) {
+              const lum = rgbLum(bg);
+              const sat = rgbSat(bg);
+              if (lum > 0.68 && sat < 0.26) {
+                el.setAttribute('data-tf-d', lum > 0.93 ? '1' : lum > 0.83 ? '2' : '3');
+              } else if (lum > 0.78 && sat < 0.45) {
+                el.setAttribute('data-tf-d', '3');
+              }
             }
-          }
-          const fg = parseCssColor(cs.color);
-          if (fg && rgbLum(fg) < 0.30 && rgbSat(fg) < 0.28) {
-            el.setAttribute('data-tf-t', '1');
-          }
-          const bc = parseCssColor(cs.borderTopColor);
-          if (bc && bc.a > 0.2 && rgbLum(bc) > 0.72 && rgbSat(bc) < 0.25 && parseFloat(cs.borderTopWidth) > 0) {
-            el.setAttribute('data-tf-b', '1');
+            const fg = parseCssColor(cs.color);
+            if (fg) {
+              const fgLum = rgbLum(fg);
+              const fgChroma = (Math.max(fg.r, fg.g, fg.b) - Math.min(fg.r, fg.g, fg.b)) / 255;
+              if (fgLum < 0.20 || (fgLum < 0.34 && fgChroma < 0.22)) {
+                el.setAttribute('data-tf-t', '1');
+              }
+            }
+            const bc = parseCssColor(cs.borderTopColor);
+            if (bc && bc.a > 0.2 && rgbLum(bc) > 0.72 && rgbSat(bc) < 0.25 && parseFloat(cs.borderTopWidth) > 0) {
+              el.setAttribute('data-tf-b', '1');
+            }
           }
         } catch (_) {}
       }
+      if (hidden) continue;
       const children = el.children;
       if (children) {
-        for (let i = children.length - 1; i >= 0; i--) {
+        for (let i = 0; i < children.length; i++) {
           queue.push(children[i]);
         }
       }
     }
+    if (head < queue.length && totalBudget > 0) {
+      requestAnimationFrame(() => scanDynamicQueue(queue, head, totalBudget));
+    }
+  }
+
+  function scanDynamicBatch(rootEl) {
+    if (!rootEl || !document.body) return;
+    scanDynamicQueue([rootEl], 0, 12000);
   }
 
   function startDynamicEngine() {
@@ -991,8 +1021,8 @@ const RUNTIME_JS: &str = r#"(() => {
   };
 
   // Exécution immédiate avant premier rendu (document-start)
-  applyPrivacyBoot(state.privacy);
-  installEarlyAntiFlash(state.dark);
+  try { applyPrivacyBoot(state.privacy); } catch (_) {}
+  try { installEarlyAntiFlash(state.dark); } catch (_) {}
 
   const onReady = () => {
     applyPerformance(state.performance);

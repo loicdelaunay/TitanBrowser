@@ -77,14 +77,14 @@ impl SearchEngine {
 #[serde(rename_all = "snake_case")]
 pub enum EngineKind {
     /// Servo, embarqué avec TitanFox.
-    #[default]
     Servo,
-    /// WebView du système : WebView2 (Chromium d'Edge) sous Windows.
+    /// WebView du système : WebView2 (Chromium d'Edge) sous Windows (par défaut).
+    #[default]
     System,
 }
 
 impl EngineKind {
-    pub const ALL: [(Self, &'static str); 2] = [(Self::Servo, "Servo"), (Self::System, "WebView du système")];
+    pub const ALL: [(Self, &'static str); 2] = [(Self::System, "WebView du système"), (Self::Servo, "Servo")];
 }
 
 /// Quand afficher la barre de favoris.
@@ -758,8 +758,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("titanfox-test-bom-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("settings.json"), "\u{feff}{\"engine\": \"system\"}").unwrap();
-        assert_eq!(SettingsFile::load(&dir).settings.engine, EngineKind::System);
+        fs::write(dir.join("settings.json"), "\u{feff}{\"engine\": \"servo\"}").unwrap();
+        assert_eq!(SettingsFile::load(&dir).settings.engine, EngineKind::Servo);
         fs::remove_dir_all(dir).unwrap();
     }
 

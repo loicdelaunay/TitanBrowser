@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use gpui::{
     Anchor, Animation, AnimationExt, AnyElement, App, Bounds, ClickEvent, Context, Div, DragMoveEvent,
-    Image, MouseButton, MouseDownEvent, Pixels, SharedString, Stateful, Transformation, Window,
-    WindowControlArea, canvas, div, img, percentage, point, prelude::*, px, rgb,
+    Hsla, Image, MouseButton, MouseDownEvent, PathBuilder, Pixels, SharedString, Stateful,
+    Transformation, Window, WindowControlArea, canvas, div, img, linear_color_stop, linear_gradient,
+    percentage, point, prelude::*, px, rgb,
 };
 use titanfox_ipc::Rect;
 
@@ -92,6 +93,90 @@ use crate::omnibox::InternalPage;
 use crate::settings::{SidePanelPlacement, SidePanelVisibility, TabLayout};
 use crate::theme::{Theme, Typography, ic, shape, sp};
 use crate::ui::{filled_button, icon, icon_button, icon_button_disabled};
+
+/// Peint une « oreille » concave (quart de cercle inversé, style Chrome / M3)
+/// reliant le bas de l'onglet actif à la barre d'outils.
+fn tab_bottom_ear(right_side: bool, fill: Hsla, stroke: Option<Hsla>) -> AnyElement {
+    const RADIUS: f32 = 9.0;
+    const OVERLAP: f32 = 1.5;
+    const KAPPA: f32 = 0.552_284_8;
+    let ear = canvas(
+        |_, _, _| {},
+        move |bounds: Bounds<Pixels>, _, window, _| {
+            let x0 = bounds.origin.x;
+            let y0 = bounds.origin.y;
+            let x1 = x0 + bounds.size.width;
+            let y1 = y0 + bounds.size.height;
+            let overlap = px(OVERLAP);
+            let r_y = bounds.size.height;
+
+            let mut path = PathBuilder::fill();
+            if right_side {
+                let x_arc = x0 + overlap;
+                let r_x = x1 - x_arc;
+                path.move_to(point(x1, y1));
+                path.line_to(point(x0, y1));
+                path.line_to(point(x0, y0));
+                path.line_to(point(x_arc, y0));
+                path.cubic_bezier_to(
+                    point(x1, y1),
+                    point(x_arc, y0 + r_y * KAPPA),
+                    point(x1 - r_x * KAPPA, y1),
+                );
+            } else {
+                let x_arc = x1 - overlap;
+                let r_x = x_arc - x0;
+                path.move_to(point(x0, y1));
+                path.line_to(point(x1, y1));
+                path.line_to(point(x1, y0));
+                path.line_to(point(x_arc, y0));
+                path.cubic_bezier_to(
+                    point(x0, y1),
+                    point(x_arc, y0 + r_y * KAPPA),
+                    point(x0 + r_x * KAPPA, y1),
+                );
+            }
+            path.close();
+            if let Ok(built) = path.build() {
+                window.paint_path(built, fill);
+            }
+            if let Some(stroke_color) = stroke {
+                let mut arc = PathBuilder::stroke(px(1.));
+                if right_side {
+                    let x_arc = x0 + overlap;
+                    let r_x = x1 - x_arc;
+                    arc.move_to(point(x_arc, y0));
+                    arc.cubic_bezier_to(
+                        point(x1, y1),
+                        point(x_arc, y0 + r_y * KAPPA),
+                        point(x1 - r_x * KAPPA, y1),
+                    );
+                } else {
+                    let x_arc = x1 - overlap;
+                    let r_x = x_arc - x0;
+                    arc.move_to(point(x_arc, y0));
+                    arc.cubic_bezier_to(
+                        point(x0, y1),
+                        point(x_arc, y0 + r_y * KAPPA),
+                        point(x0 + r_x * KAPPA, y1),
+                    );
+                }
+                if let Ok(built) = arc.build() {
+                    window.paint_path(built, stroke_color);
+                }
+            }
+        },
+    )
+    .absolute()
+    .bottom_0()
+    .w(px(RADIUS + OVERLAP))
+    .h(px(RADIUS));
+    if right_side {
+        ear.right(px(-RADIUS)).into_any_element()
+    } else {
+        ear.left(px(-RADIUS)).into_any_element()
+    }
+}
 
 /// Convertit un rectangle en pixels logiques (repère de la fenêtre) en
 /// pixels physiques, l'unité du moteur.
@@ -437,8 +522,8 @@ impl Browser {
 
         match place {
             TabPlace::Strip { fill_height } => {
-                let outer = outer.pl(sp(4.)).pr(sp(2.));
-                if fill_height { outer.h_full() } else { outer.h(sp(32.)) }
+                let outer = outer.pl(sp(4.)).pr(sp(2.)).pb(sp(6.));
+                if fill_height { outer.h_full().items_end() } else { outer.h(sp(36.)).items_end() }
             },
             TabPlace::Rail => outer.w_full().h(sp(30.)).px(sp(4.)),
             TabPlace::RailCompact => outer.w(sp(40.)).h(sp(30.)).justify_center(),
@@ -461,6 +546,11 @@ impl Browser {
         let id = tab.id;
         let active = index == self.active;
         let multi_selected = self.is_multi_selected(id);
+        let compact = place == TabPlace::RailCompact;
+        let vertical = matches!(place, TabPlace::Rail | TabPlace::RailCompact);
+        let connected = !vertical && active;
+
+        let toolbar_bg = theme.surface_container;
         let page_color = self.settings().tab_theme_color.then(|| self.resolved_tab_color(tab)).flatten();
         let page_lum = page_color.map(|c| {
             let r = ((c >> 16) & 0xFF) as f32 / 255.0;
@@ -468,11 +558,14 @@ impl Browser {
             let b = (c & 0xFF) as f32 / 255.0;
             0.2126 * r + 0.7152 * g + 0.0722 * b
         });
-        let page_fg: Option<gpui::Hsla> = page_lum.map(|lum| {
-            if lum > 0.56 { rgb(0x14171D).into() } else { gpui::white() }
+        let toolbar_lum = if theme.dark { 0.10 } else { 0.92 };
+        let page_fg: Option<Hsla> = page_lum.map(|lum| {
+            // En mode connecté, le texte repose au milieu du dégradé couleur-onglet → barre d'outils.
+            let eff_lum = if connected { 0.58 * lum + 0.42 * toolbar_lum } else { lum };
+            if eff_lum > 0.54 { rgb(0x14171D).into() } else { gpui::white() }
         });
-        let content: gpui::Hsla = if active {
-            page_fg.unwrap_or(theme.on_secondary_container)
+        let content: Hsla = if active {
+            page_fg.unwrap_or(theme.on_surface)
         } else if multi_selected {
             theme.on_secondary_container
         } else {
@@ -481,53 +574,87 @@ impl Browser {
         // Un onglet en veille est estompé.
         let content = if tab.hibernated && !active { content.opacity(0.6) } else { content };
         let hover = match page_color {
-            Some(c) if !active => gpui::Hsla::from(rgb(c)).opacity(0.36),
+            Some(c) if !active => Hsla::from(rgb(c)).opacity(0.34),
             _ => theme.hover(content),
         };
         let group_name = SharedString::from(format!("tab-{id}"));
-        let compact = place == TabPlace::RailCompact;
-        let vertical = matches!(place, TabPlace::Rail | TabPlace::RailCompact);
         let group_swatch = tab.group.and_then(|gid| self.group(gid)).map(|g| g.color.swatch(theme.dark));
 
         let mut pill = div()
             .relative()
             .w_full()
-            .h(sp(32.))
+            .h(if connected { sp(36.) } else if !vertical { sp(30.) } else { sp(32.) })
             .flex()
             .items_center()
             .gap(sp(8.))
-            .rounded(shape::MEDIUM)
             .text_color(content)
             .child(Self::tab_icon(tab, &theme, active, active.then_some(page_fg).flatten()));
-        pill = if active {
-            let bg: gpui::Hsla = page_color.map_or(theme.secondary_container, |c| rgb(c).into());
-            // Léger contour « selected » sur l'onglet actif pour le distinguer immédiatement
-            // (notamment lorsque plusieurs onglets du même site partagent la même couleur).
+
+        if connected {
+            // Onglet actif horizontal relié à la barre d'outils : coins arrondis en haut,
+            // bord bas plat fusionné avec deux courbes concaves (oreilles) et un dégradé
+            // fluide entre la couleur de l'onglet / barre de recherche et la barre d'outils.
+            let top_color: Hsla = page_color.map_or(theme.surface_container_highest, |c| rgb(c).into());
             let outline = if multi_selected {
                 theme.primary
             } else if let Some(lum) = page_lum {
                 if lum > 0.56 {
-                    gpui::Hsla::from(rgb(0x14171D)).opacity(0.45)
+                    Hsla::from(rgb(0x14171D)).opacity(0.32)
+                } else {
+                    gpui::white().opacity(0.40)
+                }
+            } else {
+                theme.outline_variant.opacity(0.55)
+            };
+            pill = pill
+                .rounded_t(px(10.))
+                .bg(linear_gradient(
+                    180.,
+                    linear_color_stop(top_color, 0.14),
+                    linear_color_stop(toolbar_bg, 0.82),
+                ))
+                .border_t_1()
+                .border_l_1()
+                .border_r_1()
+                .border_color(outline)
+                .child(tab_bottom_ear(false, toolbar_bg, Some(outline.opacity(0.6))))
+                .child(tab_bottom_ear(true, toolbar_bg, Some(outline.opacity(0.6))));
+        } else if active {
+            let bg: Hsla = page_color.map_or(theme.secondary_container, |c| rgb(c).into());
+            let outline = if multi_selected {
+                theme.primary
+            } else if let Some(lum) = page_lum {
+                if lum > 0.56 {
+                    Hsla::from(rgb(0x14171D)).opacity(0.45)
                 } else {
                     gpui::white().opacity(0.65)
                 }
             } else {
                 theme.primary.opacity(0.55)
             };
-            pill.bg(bg).border_1().border_color(outline).shadow_xs()
+            pill = pill.rounded(shape::MEDIUM).bg(bg).border_1().border_color(outline).shadow_xs();
         } else if multi_selected {
-            pill.bg(theme.secondary_container.opacity(0.55))
+            pill = pill
+                .rounded(shape::MEDIUM)
+                .bg(theme.secondary_container.opacity(0.55))
                 .border_1()
-                .border_color(theme.primary.opacity(0.75))
+                .border_color(theme.primary.opacity(0.75));
         } else if let Some(c) = page_color {
-            pill.bg(gpui::Hsla::from(rgb(c)).opacity(0.20))
-                .group_hover(group_name.clone(), move |style| style.bg(hover))
+            pill = pill
+                .rounded(shape::MEDIUM)
+                .bg(Hsla::from(rgb(c)).opacity(0.20))
+                .group_hover(group_name.clone(), move |style| style.bg(hover));
         } else {
-            pill.group_hover(group_name.clone(), move |style| style.bg(hover))
-        };
+            pill = pill
+                .rounded(shape::MEDIUM)
+                .group_hover(group_name.clone(), move |style| style.bg(hover));
+        }
         if let Some(swatch) = group_swatch {
             let accent = if vertical {
                 div().absolute().top(px(5.)).bottom(px(5.)).left(px(0.)).w(px(3.)).rounded_full().bg(swatch)
+            } else if connected {
+                // En mode connecté, la barre du groupe se place en haut pour garder le bas fusionné.
+                div().absolute().left(px(8.)).right(px(8.)).top(px(0.)).h(px(2.5)).rounded_full().bg(swatch)
             } else {
                 div().absolute().left(px(4.)).right(px(4.)).bottom(px(0.)).h(px(2.5)).rounded_full().bg(swatch)
             };
@@ -676,8 +803,13 @@ impl Browser {
             );
         match place {
             TabPlace::Strip { fill_height } => {
-                let outer = outer.flex_1().min_w(sp(40.)).max_w(sp(232.));
-                if fill_height { outer.h_full() } else { outer.h(sp(32.)) }
+                let outer = outer
+                    .flex_1()
+                    .min_w(sp(40.))
+                    .max_w(sp(232.))
+                    .items_end()
+                    .when(!active, |s| s.pb(sp(5.)));
+                if fill_height { outer.h_full() } else { outer.h(sp(36.)) }
             },
             TabPlace::Rail => outer.w_full().h(sp(40.)).flex_none(),
             TabPlace::RailCompact => outer.w(sp(40.)).h(sp(40.)).flex_none(),
@@ -765,15 +897,19 @@ impl Browser {
                     .group_hover("new-tab", move |style| style.bg(hover))
                     .child(icon(Icon::Add, ic(20.), theme.on_surface_variant)),
             );
-        let new_tab = if fill_height { new_tab.h_full() } else { new_tab.h(sp(32.)) };
+        let new_tab = if fill_height {
+            new_tab.h_full().items_end().pb(sp(4.))
+        } else {
+            new_tab.h(sp(36.)).items_end().pb(sp(4.))
+        };
         let receiving_external = self.external_tab_drop.is_some();
         div()
-            .h(sp(44.))
+            .h(sp(42.))
             .w_full()
             .flex_none()
             .flex()
-            .items_center()
-            .when(receiving_external, |s| s.bg(theme.primary.opacity(0.08)))
+            .items_end()
+            .bg(if receiving_external { theme.primary.opacity(0.08) } else { theme.surface_container_low })
             .window_control_area(WindowControlArea::Drag)
             .child(
                 div()
@@ -782,9 +918,9 @@ impl Browser {
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .items_center()
-                    .gap(sp(4.))
-                    .pl(sp(8.))
+                    .items_end()
+                    .gap(sp(6.))
+                    .pl(sp(10.))
                     .on_drag_move(cx.listener(Self::tab_area_drag_move))
                     .on_drop(cx.listener(|this, dragged: &DraggedTab, _, cx| {
                         this.drop_payload(dragged.payload.clone(), cx);
@@ -799,11 +935,21 @@ impl Browser {
 
     /// Onglets d'une application web, quand elle en ouvre plusieurs.
     fn render_tab_strip_compact(&mut self, cx: &mut Context<Self>) -> Div {
+        let theme = Theme::get(cx);
         let last = self.tabs.len().saturating_sub(1);
         let tabs: Vec<_> = (0..self.tabs.len())
             .map(|index| self.render_tab(index, TabPlace::Strip { fill_height: false }, index == last, cx).max_w(sp(200.)))
             .collect();
-        div().h(sp(40.)).w_full().flex_none().flex().items_center().gap(sp(4.)).px(sp(8.)).children(tabs)
+        div()
+            .h(sp(40.))
+            .w_full()
+            .flex_none()
+            .flex()
+            .items_end()
+            .gap(sp(6.))
+            .px(sp(10.))
+            .bg(theme.surface_container_low)
+            .children(tabs)
     }
 
     /// Barre de titre d'une application web : icône, titre, navigation.
@@ -914,7 +1060,15 @@ impl Browser {
         let (can_back, can_forward) = (tab.is_web() && tab.can_go_back, tab.is_web() && tab.can_go_forward);
         let can_reload = tab.is_web();
 
-        let mut bar = div().h(sp(48.)).w_full().flex_none().flex().items_center().gap(sp(2.)).pl(sp(8.));
+        let mut bar = div()
+            .h(sp(48.))
+            .w_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(sp(2.))
+            .pl(sp(8.))
+            .bg(theme.surface_container);
         if is_title_bar {
             bar = bar.window_control_area(WindowControlArea::Drag).child(
                 icon_button(

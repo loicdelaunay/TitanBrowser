@@ -3,41 +3,34 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
-## 0.4.0 — 2026-12-11
+## 0.4.0 — 2026-12-12
 
-TitanFox gagne un **gestionnaire de téléchargements** (segments parallèles,
-reprise et torrents), les **extensions Chrome** depuis le Chrome Web Store avec
-WebView2, la **navigation privée**, la **recherche dans la page**, le **plein
-écran**, l'**impression et la lecture de PDF**, le **zoom par site**, les
-**autorisations des sites** et un **catalogue de listes** pour le bloqueur de
-publicités.
+TitanFox 0.4.0 passe au **moteur WebView2 (Chromium) par défaut** (avec Servo
+toujours commutable en un clic) et introduit le **Mode sombre automatique**
+façon Dark Reader avec protection anti-flashs blancs, les **boucliers de
+confidentialité** avancés, un **panneau latéral multi-vues** (PC & smartphone),
+la nouvelle **page d'accueil Bento Flow**, les **onglets connectés colorés** et
+groupables, les **extensions Chrome**, le **gestionnaire de téléchargements**
+(HTTP segmenté & torrents) et la **navigation privée**.
 
 ### Nouveautés
-- Gestionnaire de téléchargements (`titanfox://downloads`, `Ctrl+J`, bouton et panneau rapide) : téléchargement HTTP segmenté avec reprise, file d'attente, prise en charge des liens `magnet:` et fichiers `.torrent`, dossier et parallélisme réglables dans Réglages › Téléchargements.
-- Extensions WebView2 (`titanfox://extensions`, bouton Extensions dans la barre d'outils) : installation directe depuis le Chrome Web Store (puce « Ajouter à TitanFox » et bouton du Store), fichier `.crx`/`.zip` ou dossier décompressé ; panneau rapide, épinglage dans la barre d'outils et ouverture du popup de l'extension au clic.
-- Bloqueur de publicités : catalogue de 12 listes proposées (EasyList, EasyPrivacy et Liste FR par défaut) et ajout de listes personnelles par URL, appliquées à chaud.
-- Navigation privée (`Ctrl+Maj+N`) : fenêtre séparée, indicateur « Privé », aucun enregistrement dans l'historique ni la session, cookies et données effacés à la fermeture.
-- Recherche dans la page (`Ctrl+F`, `F3`, `Maj+F3`) avec compteur d'occurrences et respect de la casse.
-- Plein écran (`F11` et plein écran vidéo demandé par les pages), avec révélation des barres en haut de l'écran.
-- Zoom des pages (`Ctrl+molette`, `Ctrl++`, `Ctrl+-`, `Ctrl+0`), zoom par défaut et mémorisation par site (Réglages › Navigation).
-- Icône de son sur les onglets avec clic pour couper/rétablir le son ; un onglet qui joue du son n'est pas mis en veille.
-- Autorisations des sites (caméra, micro, localisation, notifications…) : demande sous la barre d'adresse (Bloquer / Autoriser cette fois / Toujours), panneau du cadenas et gestion dans Réglages › Confidentialité.
-- Impression (`Ctrl+P`) et lecteur PDF intégré (WebView2, y compris depuis Servo via une fenêtre dédiée).
-- Réorganisation des favoris en glisser-déposer (barre et dossiers), renommage des favoris (clic droit et page Marque-pages), détachement et fusion d'onglets entre fenêtres par glisser-déposer (y compris pour une fenêtre à un seul onglet) avec indicateur d'insertion en direct.
-- Sélection multiple d'onglets (`Ctrl+clic` et `Maj+clic`) pour déplacer, grouper, actualiser, couper le son ou fermer plusieurs onglets d'un coup.
-- Groupes d'onglets façon Chrome : création, 9 couleurs, renommage et édition en panneau flottant, repliage/dépliage au clic, déplacement du groupe entier (dans la barre ou entre fenêtres) et sauvegarde dans la session.
-- Clic molette et `Ctrl+clic` sur un lien (pages web, barre de favoris, dossiers, marque-pages et historique) pour l'ouvrir dans un nouvel onglet en arrière-plan ; focus automatique sur la barre de recherche à l'ouverture d'un nouvel onglet, avec largeur maximale réglable dans Réglages › Apparence (990 px par défaut).
-- Bouton Accueil et panneau latéral gauche à 3 états (masqué → barre d'icônes → affiché) : enregistrement de sites web ou PWA, mode pousser le contenu ou par-dessus, affichage PC (largeur redimensionnable) ou Mobile (4 tailles + cadre smartphone optionnel), maintien éveillé en arrière-plan et mise en avant des notifications/badges non lus.
-- Nouvelle page d'accueil « Bento Flow » (Material Design 3 modulaire) avec widgets configurables : météo en direct (Open-Meteo + prévisions 4 jours), accès rapides épinglables, horloge & rappel, tâches rapides interactives, carte Bouclier & Téléchargements et panneau « Personnaliser les widgets » ; nouveau logo renard TitanFox.
-- Relancer l'icône de TitanFox alors qu'une fenêtre est déjà visible ouvre une nouvelle fenêtre du navigateur (comme Firefox).
-- Menu d'onglet : option « Ne jamais mettre en veille », conservée dans la session.
-- Navigateur par défaut sous Windows (Réglages › Démarrage) : inscription automatique dans le système (liens `http`/`https` et fichiers `.html`/`.pdf`), ouverture directe de la page TitanFox dans les Paramètres Windows et détection de l'état.
+- **Moteur WebView2 par défaut** : compatibilité web complète dès l'installation, avec bascule à chaud vers Servo dans Réglages › Moteur de rendu.
+- **Mode sombre intégré & Anti-flashs blancs** (`Réglages › Features` + bouton lune à côté du bouclier) : 5 algorithmes haute performance (Dynamique, Filtre GPU, Filtre+, Statique, Atténué), détection automatique des sites déjà sombres, mémorisation du mode préféré par site, protection contre les flashs blancs à l'ouverture, et plage horaire d'activation automatique.
+- **Confidentialité renforcée (façon Brave Shields)** (`Réglages › Confidentialité`) : blocage des publicités & traqueurs (`adblock-rust`, catalogue de 12 listes + listes personnalisées), prévention du pistage à 4 niveaux, nettoyage automatique des paramètres UTM/fbclid/gclid, mise à niveau HTTPS, protection anti-empreinte (Canvas/WebGL/Audio/Navigator), Global Privacy Control (GPC), Do Not Track, référent strict, blocage des balises `sendBeacon`, blocage optionnel des cookies tiers, scripts tiers et fuites IP WebRTC.
+- **Onglet Performances** (`Réglages › Performances`) : mode basse mémoire WebView2, suspension native des onglets en arrière-plan, chargement différé des médias (`loading="lazy"`), blocage de l'autoplay, limitation CPU arrière-plan, accélération matérielle GPU, rasterisation GPU Zero-Copy, préchargement DNS et réduction des animations.
+- **Onglets connectés & colorés** : onglet actif fusionné à la barre d'outils par des courbes concaves et un dégradé fluide ; coloration dynamique selon le site (priorité PWA → couleur dominante du favicon → thème de la page) activable dans `Réglages › Apparence`.
+- **Groupes d'onglets & sélection multiple** : `Ctrl+clic` et `Maj+clic` pour manipuler plusieurs onglets d'un coup ; groupes façon Chrome (9 couleurs, nommage, repliage, glisser-déposer complet dans la barre ou vers une autre fenêtre) ; détachement et fusion d'onglets entre fenêtres.
+- **Panneau latéral à 3 états** (masqué → barre d'icônes → panneau ouvert) : épinglez vos sites ou PWA à gauche en mode *pousser* ou *par-dessus*, en affichage PC redimensionnable ou Mobile (4 tailles + cadre smartphone optionnel), maintien éveillé et mise en avant des notifications/badges.
+- **Page d'accueil « Bento Flow »** : tableau de bord Material Design 3 modulaire avec météo en direct (Open-Meteo + prévisions 4 jours), accès rapides personnalisables, horloge & rappel, tâches rapides, statistiques Bouclier & Téléchargements, et panneau de personnalisation des widgets. Nouveau logo TitanFox.
+- **Extensions Chrome** (`titanfox://extensions`, bouton Extensions) : installation en un clic depuis le Chrome Web Store, `.crx`/`.zip` ou dossier décompressé ; panneau rapide, épinglage dans la barre d'outils et popups natifs.
+- **Gestionnaire de téléchargements** (`titanfox://downloads`, `Ctrl+J`) : téléchargements HTTP multi-segments avec reprise, file d'attente, liens `magnet:` et fichiers `.torrent`.
+- **Navigation privée (`Ctrl+Maj+N`)**, **recherche dans la page (`Ctrl+F`)**, **plein écran (`F11`)**, **zoom par site**, **contrôle du son par onglet**, **autorisations des sites**, **impression (`Ctrl+P`) & lecteur PDF**, **renommage & glisser-déposer des favoris**, **clic molette / `Ctrl+clic` en nouvel onglet**, **largeur de barre d'adresse réglable** et **définition comme navigateur par défaut sous Windows**.
 
-### Améliorations
-- Connexion Google et popups `window.open` (WebView2) : lien `window.opener` conservé pour les flux OAuth / Google Sign-In.
-- Téléchargements `blob:` / `data:` conservés nativement par WebView2 (exports côté page).
-- Extensions Chrome Web Store : version Chromium annoncée mise à jour (`145`, corrigeant Bitwarden et les extensions récentes) et interception du bouton « Ajouter à Chrome » du Store.
-- Redimensionnement et changement de DPI WebView2 fiabilisés ; découpe arrondie des panneaux flottants sans bordure DWM traversante.
+### Améliorations & Correctifs
+- Démarrage à froid YouTube / SPA fiabilisé (prévention du blocage Service Worker WebView2 et reprise automatique en cas de squelette incomplet).
+- Superposition DWM / WebView2 corrigée : info-bulles, menus flottants et panneau latéral en mode par-dessus restent toujours visibles au premier plan avec découpes nettes.
+- Connexion Google / OAuth (`window.opener`), exports `blob:` / `data:`, redimensionnement DPI WebView2 et ouverture d'une nouvelle fenêtre en relançant l'icône de la barre des tâches.
+- Mise à jour des dépendances Rust de sécurité et de performance (`jiff 1.1`, `base64 0.23`, `windows-sys 0.101`, `rustls 0.23.49`, `aws-lc-rs 1.20`, `tokio 1.54.2`, `mio 1.2.6`, `moxcms 0.8.2`).
 
 ## 0.3.0 — 2026-12-11
 

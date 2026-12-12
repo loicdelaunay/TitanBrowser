@@ -1,143 +1,148 @@
-# TitanFox
+<p align="center">
+  <img src="shell/assets/titanfox-256.png" width="140" alt="Logo TitanFox">
+</p>
 
-<p align="center"><img src="shell/assets/titanfox-256.png" width="160" alt="Logo de TitanFox"></p>
+<h1 align="center">TitanFox</h1>
 
-Navigateur web léger : interface Material Design 3 dessinée avec [GPUI](https://gpui.rs),
-pages rendues au choix par [Servo](https://servo.org) ou par le WebView du système
-(WebView2, le moteur Chromium d'Edge, sous Windows). Écrit en Rust.
+<p align="center">
+  <strong>Le navigateur web rapide, élégant et respectueux de votre vie privée — pensé pour le confort au quotidien.</strong>
+</p>
 
-État : prototype fonctionnel sous Windows. L'architecture vise aussi Linux,
-macOS et Android, qui ne sont pas encore compilés ni testés.
+<p align="center">
+  <a href="https://github.com/loicdelaunay/TitanBrowser/releases/latest">
+    <img src="https://img.shields.io/badge/T%C3%A9l%C3%A9charger-v0.4.0%20(Windows%20x64)-FF7A1A?style=for-the-badge&logo=windows" alt="Télécharger TitanFox v0.4.0">
+  </a>
+  <a href="README_TECHNICAL.md">
+    <img src="https://img.shields.io/badge/Documentation-Technique-2563EB?style=for-the-badge&logo=rust" alt="Documentation technique">
+  </a>
+  <img src="https://img.shields.io/badge/Mode-100%25%20Portable-10B981?style=for-the-badge" alt="100% Portable">
+</p>
 
-## Ce qui fonctionne
+---
 
-- Deux moteurs de rendu au choix, bascule immédiate (Réglages › Moteur de rendu).
-- Onglets (en haut ou dans un rail latéral repliable) réorganisables par glisser-déposer
-  avec trait d'insertion, indicateur de son (clic pour couper/rétablir), option
-  « Ne jamais mettre en veille », barre d'adresse avec autocomplétion (historique,
-  favoris, onglets, suggestions du moteur de recherche).
-- Barre de favoris configurable avec glisser-déposer, icônes des sites, menus contextuels.
-- Recherche dans la page (`Ctrl+F`), plein écran (`F11` et vidéo), zoom par site
-  (`Ctrl+molette`, zoom par défaut), impression (`Ctrl+P`) et lecteur PDF.
-- Navigation privée (`Ctrl+Maj+N`) : fenêtre séparée, cookies et historique isolés.
-- Gestionnaire de téléchargements (`titanfox://downloads`, `Ctrl+J`) : HTTP segmenté
-  avec reprise, liens `magnet:` et fichiers `.torrent`.
-- Extensions Chrome/Edge pour le WebView du système (`titanfox://extensions`) :
-  installation depuis le Chrome Web Store, `.crx`/`.zip` ou dossier décompressé.
-- Inspecteur de page (éléments, console, réseau, stockage, sources, performances) ;
-  avec le WebView du système, les outils de développement d'Edge.
-- Densité de l'interface (ultra compact à large), défilement fluide.
-- Thèmes Material 3 : clair, sombre ou système ; couleur dynamique (accentuation
-  du système) ou choisie ; cinq styles de palette ; trois niveaux de contraste.
-- Bloqueur de publicités (adblock-rust) pour les deux moteurs : catalogue de 12 listes
-  (EasyList, EasyPrivacy et Liste FR par défaut), listes personnelles par URL, panneau
-  de détail et désactivation par site.
-- Autorisations des sites (caméra, micro, position, notifications…) avec mémorisation
-  et panneau du cadenas.
-- Marque-pages (classés par dossier) et historique, avec recherche.
-- Import des marque-pages de Chrome, Edge, Brave, Vivaldi, Opera et Firefox.
-- Session restaurée au démarrage ; onglets inactifs mis en veille pour libérer la mémoire.
-- Mode portable : tout dans le dossier de l'exécutable (voir plus bas).
-- Lancement en arrière-plan avec Windows : la fenêtre s'ouvre instantanément.
-- Applications web (PWA) : installation avec aperçu de l'icône, fenêtre dédiée,
-  raccourci dans le menu Démarrer et GPU choisi par application.
-- Mises à jour depuis les versions GitHub, avec journal des modifications
-  (résumé puis détail).
-- Choix du GPU (préférence Windows par exécutable, appliquée au redémarrage).
-- Réglages par catégories, avec recherche et sections « Avancé » repliables.
-- Serveur MCP local pour piloter le navigateur (voir plus bas).
+**TitanFox** réunit dans une interface **Material Design 3** ultra-fluide (écrite en Rust) tout ce qui manque aux navigateurs classiques — **sans compte obligatoire, sans publicité, sans crypto-gadgets et sans ralentir votre PC**.
 
-## Architecture
+- **Prêt en une seconde** : dézippez et lancez, rien à installer (100 % portable, emportable sur clé USB).
+- **100 % compatible avec tous vos sites et vos extensions Chrome** grâce au moteur **WebView2 (Chromium)** activé par défaut — et vous pouvez même basculer sur le moteur Rust **Servo** en un clic.
+- **Zéro éblouissement la nuit** grâce au **Mode sombre automatique** intégré (façon Dark Reader) et à la protection **anti-flashs blancs**.
+- **Vie privée protégée par défaut** : bloqueur de publicités et traqueurs natif (**126 244 règles actives**), nettoyage des liens espions et protection anti-empreinte.
 
-Trois exécutables, installés côte à côte :
+> **Vous êtes développeur ou curieux de l'architecture ?** Consultez la [**Documentation technique (`README_TECHNICAL.md`)**](README_TECHNICAL.md) (architecture multi-processus GPUI / WebView2 / Servo, IPC, SQLite, serveur MCP et compilation).
 
-| Dossier | Exécutable | Rôle |
-| --- | --- | --- |
-| `shell/` | `titanfox` | Fenêtres, onglets, réglages, stockage (GPUI) |
-| `engine/` | `titanfox-engine` | Moteur Servo |
-| `webview/` | `titanfox-webview` | Moteur WebView du système (WebView2 via wry) |
-| `shared/ipc/` | — | Messages échangés entre le shell et les moteurs |
-| `shared/host/` | — | Code commun aux moteurs : fenêtre de rendu, bloqueur, raccourcis, classement de liens |
-| `shared/downloads/` | — | Gestionnaire de téléchargements : HTTP segmenté avec reprise et torrents |
+---
 
-Les deux moteurs parlent le même protocole : le shell lance celui que
-l'utilisateur a choisi, et le remplace à chaud quand il change de moteur.
+## Aperçu des fonctionnalités
 
-Servo et GPUI exigent des versions incompatibles d'ICU4X : ils ne peuvent pas
-partager un `Cargo.lock`, donc `engine/` est un workspace Cargo séparé. Le shell
-lance un moteur par fenêtre et lui parle par une connexion TCP locale
-authentifiée par un jeton (un message JSON par ligne). Sous Windows, le moteur
-affiche les pages dans une fenêtre sans bordure possédée par celle du shell et
-posée sur la zone de page.
+### 1. Une page d'accueil utile et modulable (« Bento Flow »)
+Dès l'ouverture d'un nouvel onglet, retrouvez l'essentiel sur un tableau de bord clair et entièrement configurable : **météo locale en direct avec prévisions sur 4 jours**, **accès rapides épinglables**, **horloge & rappel**, **tâches rapides** et **statistiques de protection**.
 
-## Données et mode portable
+<p align="center">
+  <img src="docs/screenshots/01-home-bento-flow.png" alt="Page d'accueil Bento Flow de TitanFox" width="95%">
+</p>
 
-TitanFox est autonome : le dossier peut être déplacé ou copié sur une clé USB.
+---
 
-```text
-TitanFox/
-  titanfox.exe, titanfox-engine.exe
-  titanfox.db   base SQLite : marque-pages, historique, session et onglets en veille,
-                applications installées, cache HTTP de Servo, listes du bloqueur
-  data/         réglages, stockage des sites, journaux, icônes des applications
-```
+### 2. Onglets colorés & Panneau latéral (PC ou Smartphone)
+- **Onglets connectés intelligents** : l'onglet actif se fond dans la barre d'outils par un dégradé assorti à la couleur du site (PWA, favicon ou thème de page).
+- **Groupes d'onglets & sélection multiple** : regroupez vos onglets par couleurs comme dans Chrome, sélectionnez plusieurs onglets avec `Ctrl` ou `Maj` et glissez-déposez vos onglets d'une fenêtre à l'autre.
+- **Panneau latéral à 3 états** *(masqué → barre d'icônes → panneau ouvert)* : gardez vos messageries, notes ou docs à portée de clic à gauche — en **affichage PC** ou en **mode Mobile avec cadre smartphone** (4 tailles d'écran), en poussant la page ou par-dessus, avec maintien actif et mise en avant des notifications.
 
-Si le dossier de l'exécutable n'est pas modifiable (installation dans
-`Program Files`), les données vont dans `%LOCALAPPDATA%\TitanFox`. La variable
-`TITANFOX_PROFILE_DIR` impose un autre dossier (essais, profils séparés).
+<p align="center">
+  <img src="docs/screenshots/02-colored-tabs-sidepanel.png" alt="Onglet coloré connecté et panneau latéral en mode smartphone" width="95%">
+</p>
 
-## Compiler
+---
 
-Prérequis sous Windows : Rust (la version est épinglée par `rust-toolchain.toml`)
-et Visual Studio avec les outils C++, le SDK Windows et ATL.
+### 3. Mode sombre automatique (façon Dark Reader) & Anti-flashs blancs
+Fini les sites tout blancs qui éblouissent le soir : TitanFox détecte automatiquement les pages claires et les convertit à la volée en thème sombre confortable — tout en préservant les photos, les vidéos et les couleurs importantes.
 
-```powershell
-cargo build -p titanfox -p titanfox-webview      # shell et moteur WebView
-cargo build --manifest-path engine/Cargo.toml    # moteur (≈ 15 min la première fois)
-target\debug\titanfox.exe
-```
+- **5 algorithmes rapides** : *Dynamique* (intelligent), *Filtre GPU*, *Filtre+*, *Statique* et *Atténué*.
+- **Protection anti-flashs blancs** : supprime l'éclair blanc au chargement des pages.
+- **Mémorisation par site & plage horaire automatique** : activez le mode sombre uniquement le soir (ex. `20:00 → 07:00`) et ajustez chaque site en un clic depuis l'icône lune à côté du bouclier.
 
-Tests : `cargo test --workspace`, puis `cargo test` dans `engine/`.
+<p align="center">
+  <img src="docs/screenshots/03-dark-mode-reader.png" alt="Mode sombre intégré sur Wikipédia en mode Clair" width="95%">
+</p>
 
-Ligne de commande : `titanfox [adresses…]`, `--background` (démarrer masqué),
-`--app=<id>` (ouvrir une application installée). Si TitanFox tourne déjà, la
-demande lui est transmise.
+---
 
-## Publier une version
+### 4. Interface sur mesure, Vie privée blindée & Téléchargements turbo
+Tout est centralisé dans des **Réglages** clairs avec barre de recherche : thèmes Material Design 3 (clair, sombre, couleur d'accentuation Windows, 5 styles de palette, densité d'affichage, onglets horizontaux ou verticaux, largeur de la barre d'adresse).
 
-1. Mettre à jour `version` dans `shell/Cargo.toml`.
-2. Ajouter en tête de `CHANGELOG.md` une section `## 0.3.0 — date` : un
-   paragraphe de résumé, puis le détail par sections `###` et listes.
-3. Pousser l'étiquette `v0.3.0` : le workflow `release.yml` compile, crée la
-   version GitHub avec ces notes et l'archive `TitanFox-windows-x64.zip`.
+<p align="center">
+  <img src="docs/screenshots/04-settings-appearance.png" alt="Réglages Material Design 3 de TitanFox" width="95%">
+</p>
 
-TitanFox vérifie les versions une fois par jour. En mode portable, il
-télécharge l'archive, vérifie son empreinte SHA-256 et remplace ses
-exécutables ; un redémarrage suffit. `TITANFOX_UPDATE_FEED` désigne un fichier
-JSON (format de l'API GitHub) à lire à la place de GitHub, pour les essais.
+Et bien plus encore, **directement intégré sans extension à ajouter** :
+- **Bouclier de confidentialité (façon Brave Shields)** : bloqueur de publicités & traqueurs natif (**EasyList**, **EasyPrivacy**, **Liste FR** + 9 autres listes au choix), suppression des paramètres espions (`utm_*`, `fbclid`, `gclid`), HTTPS automatique, anti-empreinte (Canvas/WebGL/Audio), Global Privacy Control, blocage `sendBeacon` et protection fuites IP WebRTC.
+- **Extensions du Chrome Web Store** : installez Bitwarden, uBlock ou vos extensions favorites en un clic, épinglez-les dans la barre d'outils et ouvrez leurs popups directement.
+- **Gestionnaire de téléchargements avancé (`Ctrl+J`)** : accélération **multi-segments** avec pause/reprise et prise en charge native des **liens `magnet:` et fichiers `.torrent`**.
+- **Économiseur de mémoire intégré** : mise en veille automatique des onglets inactifs (et option *« Ne jamais mettre en veille »* par onglet), mode basse mémoire et suspension native.
+- **Confort complet** : navigation privée (`Ctrl+Maj+N`), applications web (PWA) avec raccourci Démarrer, lecteur PDF & impression (`Ctrl+P`), zoom mémorisé par site, contrôle du son par onglet, import des favoris depuis Chrome/Edge/Brave/Firefox/Opera/Vivaldi, et définition comme navigateur par défaut Windows.
 
-## Pilotage par MCP
+---
 
-Désactivé par défaut ; s'active dans Réglages › Développeurs (pris en compte
-au démarrage suivant) ou, pour un essai, avec la variable `TITANFOX_MCP_PORT`.
-Le serveur écoute sur `http://127.0.0.1:47800/mcp` (transport HTTP, JSON-RPC),
-refuse les requêtes venues d'une page web et exige l'en-tête
-`Authorization: Bearer <jeton>`, le jeton étant dans `data/mcp-token`.
+## Comparatif : TitanFox vs Chrome vs Firefox vs Brave
 
-Outils : `get_state`, `list_tabs`, `open_tab`, `close_tab`, `activate_tab`,
-`navigate`, `reload`, `go_back`, `go_forward`, `hibernate_tab`, `eval_js`
-(exécute du JavaScript dans la page et renvoie sa valeur), `screenshot` (image PNG).
+| Fonctionnalité | **TitanFox 0.4** | **Google Chrome** | **Mozilla Firefox** | **Brave** |
+| --- | :---: | :---: | :---: | :---: |
+| **Bloqueur de pubs & traqueurs natif** | ✅ Natif (`adblock-rust`, 12 listes) | ❌ Aucun | ⚠️ Traqueurs seuls (pas de pubs) | ✅ Natif (Brave Shields) |
+| **Mode sombre auto (façon Dark Reader) + Anti-flash** | ✅ Natif (5 modes + horaire + par site) | ❌ Extension requise | ❌ Extension requise | ❌ Basique / expérimental |
+| **Panneau latéral multi-sites + mode Smartphone** | ✅ Natif (PC, 4 tailles mobile, cadre) | ❌ Limité (favoris/lecture) | ⚠️ Basique (sans mode mobile) | ⚠️ Basique (sans mode mobile) |
+| **Onglets colorés selon la page** | ✅ Natif (PWA → Favicon → Site) | ❌ Non | ❌ Extension requise | ❌ Non |
+| **Groupes d'onglets & sélection multiple** | ✅ Natif (9 couleurs + inter-fenêtres) | ✅ Natif | ⚠️ En déploiement | ✅ Natif |
+| **Page d'accueil widgets (Météo, Tâches, Accès)** | ✅ Natif (Bento Flow) | ❌ Minimale | ⚠️ Basique | ⚠️ Sponsorisée / Actualités |
+| **Téléchargements multi-segments + Torrents** | ✅ Natif (`magnet:` & `.torrent`) | ❌ Simple HTTP | ❌ Simple HTTP | ⚠️ WebTorrent uniquement |
+| **Extensions Chrome Web Store** | ✅ Natif (via WebView2) | ✅ Natif | ❌ Store Firefox uniquement | ✅ Natif |
+| **Double moteur de rendu (Chromium + Servo)** | ✅ Bascule en 1 clic | ❌ Chromium seul | ❌ Gecko seul | ❌ Chromium seul |
+| **Mode 100 % portable (clé USB)** | ✅ Par défaut | ❌ Installation système | ❌ Version tierce requise | ❌ Installation système |
+| **Sans compte, sans pub, sans crypto/bloat** | ✅ 100 % épuré | ❌ Compte Google / suivi | ⚠️ Pocket / sponsors | ❌ Crypto Wallet / Rewards / IA |
+| **Mise en veille des onglets (Hibernation)** | ✅ Natif + par onglet | ✅ Memory Saver | ✅ Automatique | ✅ Memory Saver |
 
-## Feuille de route
+---
 
-- VPN WireGuard/OpenVPN limité au navigateur.
-- Synchronisation entre appareils (onglets, marque-pages, historique).
-- Android : GPUI n'a pas de backend Android ; il faudra une interface dédiée
-  autour de Servo avant de pouvoir y compiler TitanFox (et d'ajouter le job CI).
-- Linux et macOS : intégration de la zone de rendu dans la fenêtre.
+## Benchmarks
 
-## Crédits
+### Protocole & Machine de test
+Les mesures locales ci-dessous ont été réalisées le **12 décembre 2026** sur la même machine avec des **profils vierges et isolés** (zéro extension, zéro cache préalable, somme complète de l'arbre de processus incluant tous les sous-processus moteurs) :
+- **Machine** : Intel Core i7-14700K · 64 Go RAM · Windows 11 Pro (x64)
+- **Pages des tests** :
+  - *1 onglet* : `example.com` (mesuré après stabilisation)
+  - *5 onglets* : `example.com`, `en.wikipedia.org/wiki/Rust_(programming_language)`, `github.com/loicdelaunay/TitanBrowser`, `rust-lang.org`, `news.ycombinator.com`
+- **Transparence** : **TitanFox (WebView2)**, **TitanFox (Servo)** et **Google Chrome 159.0.8154.58** ont été mesurés **directement sur cette machine**. Firefox et Brave n'étant pas installés sur ce poste de test, leurs colonnes indiquent des **ordres de grandeur de référence** issus de leurs architectures Windows x64 (identifiés par `*`).
 
-Logo : illustration fournie par l'auteur du projet (source : `shell/assets/logo.webp`,
-icônes produites par `tools/icongen`). Icônes de l'interface : Material Symbols (Google, Apache 2.0). Le champ de texte dérive de
-l'exemple `input.rs` de GPUI (Zed Industries, Apache 2.0).
+### Résultats mesurés
+
+| Métrique | **TitanFox 0.4 (WebView2)** *(mesuré)* | **TitanFox 0.4 (Servo)** *(mesuré)* | **Google Chrome 159** *(mesuré)* | **Firefox*** *(référence)* | **Brave*** *(référence)* |
+| --- | :---: | :---: | :---: | :---: | :---: |
+| **Taille sur disque** | **49,5 Mo** *(170,8 Mo pack double moteur)* | **158,1 Mo** *(moteur Rust inclus)* | 531,5 Mo | ~260 Mo* | ~490 Mo* |
+| **Démarrage à froid** *(médiane, 3 essais)* | **74 ms** *(81 / 74 / 73)* | **74 ms** *(79 / 74 / 73)* | 169 ms *(196 / 169 / 168)* | ~220–350 ms* | ~180–260 ms* |
+| **RAM — 1 onglet** *(Working Set / Privée)* | **449,5 Mo** / **243,5 Mo** *(8 proc.)* | **297,8 Mo** / **223,0 Mo** *(2 proc.)* | 717,9 Mo / 362,1 Mo *(13 proc.)* | ~380–520 Mo* | ~550–700 Mo* |
+| **RAM — 5 onglets actifs** *(Working Set / Privée)* | **915,2 Mo** / **515,9 Mo** *(12 proc.)* | **631,7 Mo** / **531,5 Mo** *(2 proc.)* | 1 048,7 Mo / 521,1 Mo *(17 proc.)* | ~750–980 Mo* | ~950–1 150 Mo* |
+| **RAM — 5 onglets (4 en veille)** *(Working Set / Privée)* | **531,8 Mo** / **304,2 Mo** *(-42 %)* | **485,1 Mo** / **366,9 Mo** *(-23 %)* | — *(non déclenché)* | — | — |
+| **Règles anti-pubs/traqueurs actives d'office** | **126 244** | **126 244** | 0 | Liste Disconnect | ~120 000+ |
+
+> **En résumé sur les mesures directes face à Chrome 159 :**
+> - **2,3× plus rapide** à ouvrir sa fenêtre à froid (`74 ms` contre `169 ms`) grâce à son interface native GPUI compilée en Rust.
+> - **37 % à 58 % de RAM en moins** sur un onglet (`449 Mo` WebView2 / `298 Mo` Servo contre `718 Mo` pour Chrome).
+> - **-42 % de mémoire libérée instantanément** lorsque les onglets d'arrière-plan passent en veille (`915 Mo → 532 Mo`).
+> - **10,7× plus léger sur disque** en configuration WebView2 (`49,5 Mo` contre `531,5 Mo` pour Chrome).
+
+---
+
+## Télécharger et installer (Windows 10 / 11)
+
+1. Téléchargez **`TitanFox-windows-x64.zip`** depuis la [**dernière Release GitHub**](https://github.com/loicdelaunay/TitanBrowser/releases/latest).
+2. Extrayez l'archive dans le dossier de votre choix (par exemple `C:\Apps\TitanFox` ou une clé USB).
+3. Lancez **`titanfox.exe`** — c'est prêt !
+
+- **Importer vos favoris** : allez dans *Réglages › Marque-pages* pour récupérer vos favoris Chrome, Edge, Brave, Firefox, Opera ou Vivaldi en un clic.
+- **Définir comme navigateur par défaut** : un bouton dédié est disponible dans *Réglages › Démarrage*.
+- **Mises à jour automatiques** : TitanFox vérifie les nouvelles versions sur GitHub et propose la mise à jour directement dans l'application.
+
+---
+
+## Aller plus loin
+
+- [**Documentation technique (`README_TECHNICAL.md`)**](README_TECHNICAL.md) — architecture multi-processus, protocole IPC, occlusion Windows, SQLite, serveur MCP, compilation Rust et contribution.
+- [**Journal des modifications (`CHANGELOG.md`)**](CHANGELOG.md) — historique complet des versions.
