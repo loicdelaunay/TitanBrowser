@@ -17,7 +17,7 @@ clic sur *Redémarrer* l'installe. Les onglets gagnent aussi en élégance.
 - Une version est publiée automatiquement à chaque modification de la branche principale.
 
 ### Améliorations
-- Onglet actif : dégradé plus léger, qui s'efface en douceur vers la barre d'outils ; onglets de fond teintés plus discrètement.
+- Onglets colorés sans dégradé : l'onglet actif, la barre d'outils et la barre de favoris prennent ensemble une teinte unie et légère de la couleur du site ; onglets de fond teintés plus discrètement.
 - Le titre et l'icône d'un onglet restent exactement en place, qu'il soit actif ou non.
 - Barre de favoris : le même espace au-dessus et en dessous des favoris.
 

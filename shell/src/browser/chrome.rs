@@ -8,8 +8,7 @@ use std::time::Duration;
 use gpui::{
     Anchor, Animation, AnimationExt, AnyElement, App, Bounds, ClickEvent, Context, Div, DragMoveEvent,
     Hsla, Image, MouseButton, MouseDownEvent, PathBuilder, Pixels, SharedString, Stateful,
-    Transformation, Window, WindowControlArea, canvas, div, img, linear_color_stop, linear_gradient,
-    percentage, point, prelude::*, px, rgb,
+    Transformation, Window, WindowControlArea, canvas, div, img, percentage, point, prelude::*, px, rgb,
 };
 use titanfox_ipc::Rect;
 
@@ -184,22 +183,18 @@ const STRIP_TAB_GAP: f32 = 2.;
 /// … et les autres onglets (30 de haut) celui-ci sous leur pastille : les
 /// titres sont ainsi exactement à la même hauteur, actif ou non.
 const STRIP_PILL_GAP: f32 = (36. - 30.) / 2. + STRIP_TAB_GAP / 2.;
-/// Hauteur relative du texte dans l'onglet relié (0 en haut, 1 en bas).
-const TAB_TEXT_HEIGHT: f32 = (36. - STRIP_TAB_GAP) / 2. / 36.;
+/// Part de la couleur du site mêlée au cadre (onglet actif, barre d'outils,
+/// favoris), en thème sombre puis clair : une teinte unie et légère.
+const FRAME_TINT_DARK: f32 = 0.16;
+const FRAME_TINT_LIGHT: f32 = 0.12;
+/// Teinte, unie elle aussi, des onglets de fond colorés.
+const TAB_TINT_INACTIVE: f32 = 0.15;
 
-/// Dégradé de l'onglet relié : opacité de la couleur de la page en haut de
-/// la rampe longue (toute la hauteur) et de la rampe courte (le haut).
-const TAB_TINT_LONG: f32 = 0.35;
-const TAB_TINT_SHORT: f32 = 0.6;
-const TAB_TINT_SHORT_SPAN: f32 = 0.6;
-
-/// Opacité de la teinte à la hauteur `t` de l'onglet relié (0 en haut, 1 en
-/// bas) : les deux rampes superposées donnent un dégradé marqué en haut qui
-/// ralentit et s'efface en douceur vers la barre d'outils.
-fn tab_tint_alpha(t: f32) -> f32 {
-    let long = TAB_TINT_LONG * (1. - t).clamp(0., 1.);
-    let short = TAB_TINT_SHORT * (1. - t / TAB_TINT_SHORT_SPAN).clamp(0., 1.);
-    1. - (1. - long) * (1. - short)
+/// Fond du cadre teinté par la couleur `color` du site : assez léger pour
+/// garder le contraste du thème (texte et icônes restent ceux du thème).
+fn tinted_frame(base: Hsla, color: u32, dark: bool) -> Hsla {
+    let alpha = if dark { FRAME_TINT_DARK } else { FRAME_TINT_LIGHT };
+    base.blend(Hsla::from(rgb(color)).opacity(alpha))
 }
 
 /// Luminance approximative (0 noir, 1 blanc).
@@ -250,7 +245,7 @@ impl Browser {
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme.surface_container)
+            .bg(self.frame_color(cx))
             .text_color(theme.on_surface)
             .body_medium();
         // Dessinés après le reste : panneaux flottants et dialogues.
@@ -356,6 +351,22 @@ impl Browser {
             ),
         };
         root.children(layers)
+    }
+
+    /// Fond du cadre (onglet actif, barre d'outils, favoris) : la couleur du
+    /// thème, légèrement teintée par celle du site actif quand l'option
+    /// « Colorer les onglets selon la page » est active.
+    pub(super) fn frame_color(&self, cx: &App) -> Hsla {
+        let theme = Theme::get(cx);
+        let color = self
+            .settings()
+            .tab_theme_color
+            .then(|| self.tabs.get(self.active).and_then(|tab| self.resolved_tab_color(tab)))
+            .flatten();
+        match color {
+            Some(color) => tinted_frame(theme.surface_container, color, theme.dark),
+            None => theme.surface_container,
+        }
     }
 
     // --- Onglets ---------------------------------------------------------
@@ -587,23 +598,14 @@ impl Browser {
         let vertical = matches!(place, TabPlace::Rail | TabPlace::RailCompact);
         let connected = !vertical && active;
 
-        let toolbar_bg = theme.surface_container;
         let page_color = self.settings().tab_theme_color.then(|| self.resolved_tab_color(tab)).flatten();
         let page_lum = page_color.map(|c| luminance(rgb(c).into()));
-        let toolbar_lum = luminance(toolbar_bg);
         let page_fg: Option<Hsla> = page_lum.map(|lum| {
-            // Onglet relié : le texte repose sur le dégradé déjà bien estompé
-            // (environ un tiers de la couleur de la page sur la barre d'outils).
-            let eff_lum = if connected {
-                let tint = tab_tint_alpha(TAB_TEXT_HEIGHT);
-                tint * lum + (1. - tint) * toolbar_lum
-            } else {
-                lum
-            };
-            if connected && (eff_lum > 0.5) == (toolbar_lum > 0.5) {
-                // Même contraste que la barre : la couleur de texte du thème suffit.
+            if connected {
+                // Onglet relié : posé sur le cadre à peine teinté, il garde le
+                // texte du thème.
                 theme.on_surface
-            } else if eff_lum > 0.5 {
+            } else if lum > 0.5 {
                 rgb(0x14171D).into()
             } else {
                 gpui::white()
@@ -641,39 +643,18 @@ impl Browser {
 
         if connected {
             // Onglet actif horizontal relié à la barre d'outils : coins arrondis en haut,
-            // bord bas plat fusionné avec deux courbes concaves (oreilles). La couleur de
-            // la page teinte le haut et s'estompe en douceur : presque rien en bas.
-            let tint: Hsla = page_color.map_or(theme.surface_container_highest, |c| rgb(c).into());
-            let outline = if multi_selected { theme.primary } else { theme.outline_variant.opacity(0.6) };
+            // bord bas plat fusionné avec deux courbes concaves (oreilles). Il prend la
+            // couleur du cadre, teinte unie partagée avec la barre d'outils et les favoris.
+            let frame = self.frame_color(cx);
+            let outline = if multi_selected { theme.primary } else { theme.outline_variant.opacity(0.45) };
             let radius = px(10.);
             pill = pill
                 .pb(sp(STRIP_TAB_GAP))
                 .rounded_t(radius)
-                .bg(toolbar_bg)
-                // Deux rampes superposées : une longue, une courte plus forte en haut.
-                // Ensemble, elles donnent un dégradé qui ralentit vers le bas.
-                .child(
-                    tab_layer()
-                        .rounded_t(radius)
-                        .bg(linear_gradient(
-                            180.,
-                            linear_color_stop(tint.opacity(TAB_TINT_LONG), 0.),
-                            linear_color_stop(tint.opacity(0.), 1.),
-                        )),
-                )
-                .child(
-                    tab_layer()
-                        .h(gpui::relative(TAB_TINT_SHORT_SPAN))
-                        .rounded_t(radius)
-                        .bg(linear_gradient(
-                            180.,
-                            linear_color_stop(tint.opacity(TAB_TINT_SHORT), 0.),
-                            linear_color_stop(tint.opacity(0.), 1.),
-                        )),
-                )
+                .bg(frame)
                 .child(tab_layer().rounded_t(radius).border_t_1().border_l_1().border_r_1().border_color(outline))
-                .child(tab_bottom_ear(false, toolbar_bg, Some(outline)))
-                .child(tab_bottom_ear(true, toolbar_bg, Some(outline)));
+                .child(tab_bottom_ear(false, frame, Some(outline)))
+                .child(tab_bottom_ear(true, frame, Some(outline)));
         } else if active {
             let bg: Hsla = page_color.map_or(theme.secondary_container, |c| rgb(c).into());
             let outline = if multi_selected {
@@ -698,11 +679,10 @@ impl Browser {
                 .bg(theme.secondary_container.opacity(0.55))
                 .child(tab_layer().rounded(shape::MEDIUM).border_1().border_color(theme.primary.opacity(0.75)));
         } else if let Some(c) = page_color {
-            // Onglet de fond teinté : la même teinte, légère et estompée vers le bas.
-            let tint = Hsla::from(rgb(c));
+            // Onglet de fond teinté : la couleur du site, unie et légère.
             pill = pill
                 .rounded(shape::MEDIUM)
-                .bg(linear_gradient(180., linear_color_stop(tint.opacity(0.24), 0.), linear_color_stop(tint.opacity(0.10), 1.)))
+                .bg(Hsla::from(rgb(c)).opacity(TAB_TINT_INACTIVE))
                 .group_hover(group_name.clone(), move |style| style.bg(hover));
         } else {
             pill = pill
@@ -1131,7 +1111,7 @@ impl Browser {
             .items_center()
             .gap(sp(2.))
             .pl(sp(8.))
-            .bg(theme.surface_container);
+            .bg(self.frame_color(cx));
         if is_title_bar {
             bar = bar.window_control_area(WindowControlArea::Drag).child(
                 icon_button(
@@ -1738,17 +1718,22 @@ mod tests {
     }
 
     #[test]
-    fn tab_gradient_fades_out_softly() {
-        assert!(tab_tint_alpha(0.) > 0.7, "teinte nette en haut");
-        assert_eq!(tab_tint_alpha(1.), 0., "rien en bas : l'onglet se fond dans la barre");
-        let samples: Vec<f32> = (0..=10).map(|i| tab_tint_alpha(i as f32 / 10.)).collect();
-        assert!(samples.windows(2).all(|w| w[1] < w[0]), "décroissant : {samples:?}");
-        // Plus léger vers la fin : la pente ralentit.
-        let head = samples[0] - samples[3];
-        let tail = samples[7] - samples[10];
-        assert!(tail < head * 0.5, "pente en haut {head}, en bas {tail}");
-        // Le texte repose sur une teinte déjà discrète.
-        assert!(tab_tint_alpha(TAB_TEXT_HEIGHT) < 0.4);
+    fn tinted_frame_keeps_theme_contrast() {
+        // Couleurs de site extrêmes : blanc, noir, jaune vif, rouge YouTube, violet.
+        let colors = [0xFFFFFF, 0x000000, 0xFFEB3B, 0xFF0000, 0x7C4DFF];
+        for (dark, base) in [(true, gpui::hsla(0., 0., 0.12, 1.)), (false, gpui::hsla(0., 0., 0.94, 1.))] {
+            for color in colors {
+                let frame = tinted_frame(base, color, dark);
+                let (lum, base_lum) = (luminance(frame), luminance(base));
+                assert!((lum - base_lum).abs() < 0.15, "{color:06X} : {base_lum} → {lum}");
+                // Le texte du thème (clair en sombre, foncé en clair) reste lisible.
+                if dark {
+                    assert!(lum < 0.3, "{color:06X} trop clair : {lum}");
+                } else {
+                    assert!(lum > 0.75, "{color:06X} trop foncé : {lum}");
+                }
+            }
+        }
     }
 
     #[test]

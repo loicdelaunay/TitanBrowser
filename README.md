@@ -43,7 +43,7 @@ Dès l'ouverture d'un nouvel onglet, retrouvez l'essentiel sur un tableau de bor
 ---
 
 ### 2. Onglets colorés & Panneau latéral (PC ou Smartphone)
-- **Onglets connectés intelligents** : l'onglet actif se fond dans la barre d'outils par un dégradé assorti à la couleur du site (PWA, favicon ou thème de page).
+- **Onglets connectés intelligents** : l'onglet actif se fond dans la barre d'outils, et tous deux prennent avec la barre de favoris une teinte légère de la couleur du site (PWA, favicon ou thème de page).
 - **Groupes d'onglets & sélection multiple** : regroupez vos onglets par couleurs comme dans Chrome, sélectionnez plusieurs onglets avec `Ctrl` ou `Maj` et glissez-déposez vos onglets d'une fenêtre à l'autre.
 - **Panneau latéral à 3 états** *(masqué → barre d'icônes → panneau ouvert)* : gardez vos messageries, notes ou docs à portée de clic à gauche — en **affichage PC** ou en **mode Mobile avec cadre smartphone** (4 tailles d'écran), en poussant la page ou par-dessus, avec maintien actif et mise en avant des notifications.
 

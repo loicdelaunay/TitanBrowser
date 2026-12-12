@@ -71,7 +71,7 @@ Pour que les éléments flottants du shell GPUI (menus contextuels, panneau Bouc
 - Chargement natif dans le profil WebView2 (`ICoreWebView2Profile7::AddBrowserExtension`) lorsque les extensions sont activées, épinglage dans la barre d'outils et ouverture des popups d'extensions (`action.default_popup`).
 
 ### Coloration dynamique des onglets
-La couleur de l'onglet actif (utilisée en dégradé vertical fluide vers la barre d'outils avec courbes concaves en `PathBuilder::cubic_bezier_to`) suit une priorité à 3 niveaux :
+La couleur du site actif teinte légèrement, d'une couleur unie, le cadre de la fenêtre : onglet actif (relié à la barre d'outils par des courbes concaves en `PathBuilder::cubic_bezier_to`), barre d'outils et barre de favoris (`Browser::frame_color`, 16 % en thème sombre, 12 % en clair, pour garder le contraste du thème). Les onglets de fond colorés gardent une teinte unie à 15 %. Cette couleur suit une priorité à 3 niveaux :
 1. **Couleur de la PWA** installée ou du manifeste web (`theme_color` du manifeste).
 2. **Couleur dominante du favicon** calculée en Rust par analyse de l'image PNG (filtrage des pixels neutres/monochromes, sélection de la teinte de marque la plus saturée).
 3. **Couleur de page** (`<meta name="theme-color">` ou couleur de l'en-tête détectée).

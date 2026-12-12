@@ -315,9 +315,9 @@ impl Browser {
                     .wide(bar_width),
                 Row::new(
                     "Colorer les onglets selon la page",
-                    "Priorité : couleur de la PWA, puis couleur dominante du favicon, puis couleur du site — avec contour sur l'onglet sélectionné.",
+                    "L'onglet actif, la barre d'outils et les favoris prennent une teinte légère du site. Priorité : couleur de la PWA, puis couleur dominante du favicon, puis couleur du site.",
                 )
-                .keywords("onglet couleur page theme-color teinte tab accent")
+                .keywords("onglet couleur page theme-color teinte tab accent barre outils cadre")
                 .control(switch("tab-theme-color", settings.tab_theme_color, theme).on_click(cx.listener(
                     |this, _: &ClickEvent, _, cx| {
                         this.update_settings(cx, |s| s.tab_theme_color = !s.tab_theme_color);
