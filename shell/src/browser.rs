@@ -2,7 +2,7 @@
 //! installée. Onglets, navigation, liaison avec le moteur.
 
 mod bookmarks_bar;
-mod chrome;
+pub(crate) mod chrome;
 mod dialogs;
 mod extensions_page;
 mod downloads;
@@ -474,6 +474,8 @@ pub struct Browser {
     /// Liste de suggestions sous la barre d'adresse.
     suggest: omnibox_ui::SuggestState,
     suggest_rect: Rc<Cell<Option<Rect>>>,
+    /// Infobulle active (découpée dans les WebViews sous-jacentes).
+    tooltip_rect: Rc<Cell<Option<Rect>>>,
     /// Zones de page découpées pour laisser voir les panneaux du shell.
     sent_occlusion: Vec<Rect>,
     /// Icônes de sites déjà chargées, par nom d'hôte.
@@ -638,6 +640,11 @@ impl Browser {
             weak.update(cx, |this, cx| this.should_close(window, cx)).unwrap_or(true)
         });
 
+        let tooltip_rect: Rc<Cell<Option<Rect>>> = Rc::default();
+        let gpui_win_id = window.window_handle().window_id();
+        crate::ui::register_tooltip_slot(window, tooltip_rect.clone(), cx.weak_entity(), cx);
+        cx.on_release(move |_, cx| crate::ui::unregister_tooltip_slot(gpui_win_id, cx)).detach();
+
         let mut this = Self {
             mode,
             focus_handle: cx.focus_handle(),
@@ -692,6 +699,7 @@ impl Browser {
             last_overlay_close: None,
             suggest: omnibox_ui::SuggestState::default(),
             suggest_rect: Rc::default(),
+            tooltip_rect,
             sent_occlusion: Vec::new(),
             favicons: HashMap::new(),
             bar: bookmarks_bar::BarState::default(),
@@ -1425,6 +1433,9 @@ impl Browser {
                 self.close_overlay(cx);
                 self.close_suggestions(cx);
                 self.close_extension_popup(cx);
+                if self.tooltip_rect.replace(None).is_some() {
+                    self.sync_occlusion();
+                }
             },
             EngineMsg::Favicon { id, png } => self.on_favicon(id, png),
             EngineMsg::PageMenu { id, x, y, items, link_url, image_url, .. } => {

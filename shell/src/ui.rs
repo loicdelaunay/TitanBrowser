@@ -1,14 +1,45 @@
 //! Composants Material 3 réutilisés par les écrans.
 
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, Div, ElementId, Hsla, Image, ImageFormat, Pixels, SharedString, Stateful, Svg, Window,
-    AnyView, div, prelude::*, px, svg,
+    AnyView, App, Bounds, Div, ElementId, Global, Hsla, Image, ImageFormat, Pixels, SharedString,
+    Stateful, Svg, WeakEntity, Window, WindowId, canvas, div, prelude::*, px, svg,
 };
+use titanfox_ipc::Rect;
 
 use crate::assets::Icon;
+use crate::browser::Browser;
+use crate::browser::chrome::to_physical;
 use crate::theme::{Theme, Typography, ic, shape, sp};
+
+type TooltipBinding = (Rc<Cell<Option<Rect>>>, WeakEntity<Browser>);
+
+#[derive(Default)]
+struct TooltipSlots(HashMap<WindowId, TooltipBinding>);
+
+impl Global for TooltipSlots {}
+
+/// Enregistre la zone d'infobulle d'une fenêtre pour découper les WebViews sous-jacentes.
+pub fn register_tooltip_slot(
+    window: &Window,
+    slot: Rc<Cell<Option<Rect>>>,
+    browser: WeakEntity<Browser>,
+    cx: &mut App,
+) {
+    let id = window.window_handle().window_id();
+    cx.default_global::<TooltipSlots>().0.insert(id, (slot, browser));
+}
+
+/// Retire la zone d'infobulle lorsque la fenêtre est fermée.
+pub fn unregister_tooltip_slot(window_id: WindowId, cx: &mut App) {
+    if cx.has_global::<TooltipSlots>() {
+        cx.global_mut::<TooltipSlots>().0.remove(&window_id);
+    }
+}
 
 pub fn icon(icon: Icon, size: Pixels, color: Hsla) -> Svg {
     svg().path(icon.path()).size(size).flex_none().text_color(color)
@@ -219,18 +250,48 @@ pub fn divider(theme: &Theme) -> Div {
 }
 
 /// Infobulle : texte court affiché au survol (`.tooltip(tooltip("…"))`).
+/// Mesure sa position à l'écran pour que les fenêtres WebView2 / Servo soient
+/// découpées dessous au lieu de recouvrir l'infobulle.
 pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text: SharedString = text.into();
-    move |_, cx| cx.new(|_| Tooltip(text.clone())).into()
+    move |window, cx| {
+        let win_id = window.window_handle().window_id();
+        let binding = cx.try_global::<TooltipSlots>().and_then(|slots| slots.0.get(&win_id).cloned());
+        cx.new(|cx| {
+            let last_rect: Rc<Cell<Option<Rect>>> = Rc::default();
+            if let Some((slot, browser)) = binding.clone() {
+                let last_for_release = last_rect.clone();
+                cx.on_release(move |_: &mut Tooltip, cx| {
+                    if let Some(last) = last_for_release.get()
+                        && slot.get() == Some(last)
+                    {
+                        slot.set(None);
+                        let _ = browser.update(cx, |browser, _| browser.sync_occlusion());
+                    }
+                })
+                .detach();
+            }
+            Tooltip { text: text.clone(), binding, last_rect }
+        })
+        .into()
+    }
 }
 
-struct Tooltip(SharedString);
+struct Tooltip {
+    text: SharedString,
+    binding: Option<TooltipBinding>,
+    last_rect: Rc<Cell<Option<Rect>>>,
+}
 
 impl Render for Tooltip {
-    fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx);
+        let scale = window.scale_factor();
+        let binding = self.binding.clone();
+        let last_rect = self.last_rect.clone();
         // Infobulle Material 3 « simple » : fond inversé, texte court.
         div()
+            .relative()
             .max_w(px(360.))
             .px(sp(8.))
             .py(sp(4.))
@@ -238,7 +299,23 @@ impl Render for Tooltip {
             .bg(theme.inverse_surface)
             .text_color(theme.inverse_on_surface)
             .body_small()
-            .child(self.0.clone())
+            .child(self.text.clone())
+            .children(binding.map(|(slot, browser)| {
+                canvas(
+                    move |bounds: Bounds<Pixels>, _, cx| {
+                        let rect = Some(to_physical(bounds, scale));
+                        last_rect.set(rect);
+                        if slot.replace(rect) != rect {
+                            let _ = browser.update(cx, |this, _| this.sync_occlusion());
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+            }))
     }
 }
 

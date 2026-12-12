@@ -240,11 +240,16 @@ impl Browser {
     }
 
     /// Transmet au moteur les zones à découper dans la page.
-    pub(super) fn sync_occlusion(&mut self) {
-        let rects: Vec<Rect> = [self.overlay_rect.get(), self.suggest_rect.get(), self.permission_rect.get()]
-            .into_iter()
-            .flatten()
-            .collect();
+    pub(crate) fn sync_occlusion(&mut self) {
+        let rects: Vec<Rect> = [
+            self.overlay_rect.get(),
+            self.suggest_rect.get(),
+            self.permission_rect.get(),
+            self.tooltip_rect.get(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         if rects != self.sent_occlusion {
             self.sent_occlusion = rects.clone();
             self.send(ShellMsg::SetOcclusion { rects });

@@ -11,6 +11,24 @@
 use titanfox_ipc::Rect;
 use winit::window::{Window, WindowAttributes};
 
+/// Zone à découper dans une fenêtre possédée, avec arrondi logique optionnel
+/// (`Some(0.)` : rectangle net, `None` : arrondi automatique menu / infobulle).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hole {
+    pub rect: Rect,
+    pub radius: Option<f32>,
+}
+
+impl Hole {
+    pub fn auto(rect: Rect) -> Self {
+        Self { rect, radius: None }
+    }
+
+    pub fn square(rect: Rect) -> Self {
+        Self { rect, radius: Some(0.) }
+    }
+}
+
 /// Zones `holes` qui rencontrent la zone de rendu `area`, dans son repère :
 /// `(gauche, haut, droite, bas)`. Les coordonnées ne sont pas rabotées aux
 /// bords : `CreateRoundRectRgn` garde ainsi ses coins arrondis hors de la zone
@@ -56,10 +74,10 @@ mod imp {
         shell: HWND,
         /// Emplacement demandé, relatif à la zone cliente du shell.
         rect: Rect,
-        /// Zones du shell à laisser voir (menus ouverts au-dessus de la page).
-        holes: Vec<Rect>,
-        /// Découpe actuellement appliquée et taille de la fenêtre associée.
-        applied_holes: Vec<(i32, i32, i32, i32)>,
+        /// Zones du shell à laisser voir (menus, infobulles, panneau latéral).
+        holes: Vec<Hole>,
+        /// Découpe actuellement appliquée `(l, t, r, b, diamètre)` et taille associée.
+        applied_holes: Vec<(i32, i32, i32, i32, i32)>,
         applied_size: (u32, u32),
         /// Facteur d'échelle DPI (pour arrondir les découpes comme le shell).
         scale: f64,
@@ -169,8 +187,7 @@ mod imp {
             window: HWND,
             shell: HWND,
             rect: Rect,
-            holes: Vec<(i32, i32, i32, i32)>,
-            scale: f64,
+            holes: Vec<(i32, i32, i32, i32, i32)>,
             changed: bool,
         }
         let work: Vec<Work> = PLACEMENTS
@@ -180,24 +197,51 @@ mod imp {
                 list.iter_mut()
                     .filter(|p| only.is_none_or(|target| p.window == target))
                     .map(|p| {
-                        let holes = local_holes(p.rect, &p.holes);
+                        let (w, h) = (p.rect.width as i32, p.rect.height as i32);
+                        let menu_diameter = (24.0 * p.scale).round() as i32;
+                        let tip_diameter = (8.0 * p.scale).round() as i32;
+                        let tip_max_height = (44.0 * p.scale).round() as i32;
+                        let holes: Vec<(i32, i32, i32, i32, i32)> = p
+                            .holes
+                            .iter()
+                            .filter_map(|hole| {
+                                let left = hole.rect.x - p.rect.x;
+                                let top = hole.rect.y - p.rect.y;
+                                let right = left + hole.rect.width as i32;
+                                let bottom = top + hole.rect.height as i32;
+                                let intersects =
+                                    left < w && right > 0 && top < h && bottom > 0 && left < right && top < bottom;
+                                if !intersects {
+                                    return None;
+                                }
+                                let d = match hole.radius {
+                                    Some(r) => (f64::from(r) * 2.0 * p.scale).round() as i32,
+                                    None => {
+                                        if bottom - top <= tip_max_height {
+                                            tip_diameter
+                                        } else {
+                                            menu_diameter
+                                        }
+                                    },
+                                };
+                                Some((left, top, right, bottom, d.max(0)))
+                            })
+                            .collect();
                         let size = (p.rect.width, p.rect.height);
                         let changed = holes != p.applied_holes || (!holes.is_empty() && size != p.applied_size);
                         p.applied_holes = holes.clone();
                         p.applied_size = size;
-                        Work { window: p.window, shell: p.shell, rect: p.rect, holes, scale: p.scale, changed }
+                        Work { window: p.window, shell: p.shell, rect: p.rect, holes, changed }
                     })
                     .collect()
             })
             .unwrap_or_default();
 
-        for Work { window, shell, rect, holes, scale, changed } in work {
+        for Work { window, shell, rect, holes, changed } in work {
             if rect.width == 0 || rect.height == 0 {
                 continue;
             }
             if changed {
-                // Arrondi identique aux panneaux flottants du shell (`shape::MEDIUM` = 12 px).
-                let diameter = (24.0 * scale).round() as i32;
                 // SAFETY: les régions créées ici sont soit confiées au système
                 // par `SetWindowRgn` (qui les libère), soit supprimées.
                 unsafe {
@@ -205,8 +249,12 @@ mod imp {
                         SetWindowRgn(window, 0, 1);
                     } else {
                         let region = CreateRectRgn(0, 0, rect.width as i32, rect.height as i32);
-                        for (left, top, right, bottom) in holes {
-                            let hole = CreateRoundRectRgn(left, top, right + 1, bottom + 1, diameter, diameter);
+                        for (left, top, right, bottom, d) in holes {
+                            let hole = if d == 0 {
+                                CreateRectRgn(left, top, right + 1, bottom + 1)
+                            } else {
+                                CreateRoundRectRgn(left, top, right + 1, bottom + 1, d, d)
+                            };
                             CombineRgn(region, region, hole, RGN_DIFF);
                             DeleteObject(hole);
                         }
@@ -239,15 +287,16 @@ mod imp {
     }
 
     pub fn set_holes(holes: Vec<Rect>) {
+        let converted: Vec<Hole> = holes.into_iter().map(Hole::auto).collect();
         if let Ok(mut list) = PLACEMENTS.lock() {
             for placement in list.iter_mut() {
-                placement.holes = holes.clone();
+                placement.holes = converted.clone();
             }
         }
         apply(None);
     }
 
-    pub fn set_holes_for(window: &Window, holes: Vec<Rect>) {
+    pub fn set_holes_for(window: &Window, holes: Vec<Hole>) {
         let Some(target) = hwnd(window) else { return };
         if let Ok(mut list) = PLACEMENTS.lock()
             && let Some(placement) = list.iter_mut().find(|p| p.window == target)
@@ -336,7 +385,7 @@ mod imp {
 
     pub fn set_holes(_holes: Vec<Rect>) {}
 
-    pub fn set_holes_for(_window: &Window, _holes: Vec<Rect>) {}
+    pub fn set_holes_for(_window: &Window, _holes: Vec<Hole>) {}
 
     pub fn raise_top(_window: &Window) {}
 }
@@ -378,7 +427,7 @@ pub fn set_holes(holes: Vec<Rect>) {
 }
 
 /// Laisse voir ces zones du shell à travers une fenêtre possédée particulière.
-pub fn set_holes_for(window: &Window, holes: Vec<Rect>) {
+pub fn set_holes_for(window: &Window, holes: Vec<Hole>) {
     imp::set_holes_for(window, holes)
 }
 

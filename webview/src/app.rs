@@ -810,14 +810,15 @@ impl Engine {
 
     /// Synchronise les découpes d'occlusion sur la zone principale et le panneau latéral.
     fn sync_holes(&self) {
-        let mut main_holes = self.shell_holes.clone();
-        if self.panel_visible
-            && let Some(rect) = self.panel_overlay_rect
-        {
-            main_holes.push(rect);
+        let shell_holes: Vec<platform::Hole> = self.shell_holes.iter().copied().map(platform::Hole::auto).collect();
+        let mut main_holes = shell_holes.clone();
+        // Garde la découpe même si la WebView du panneau est masquée (ex. vues Config/Ajout en mode par-dessus),
+        // avec coins droits pour épouser exactement le bord droit du tiroir sans débordement de la page.
+        if let Some(rect) = self.panel_overlay_rect {
+            main_holes.push(platform::Hole::square(rect));
         }
         platform::set_holes_for(&self.window, main_holes);
-        platform::set_holes_for(&self.panel_window, self.shell_holes.clone());
+        platform::set_holes_for(&self.panel_window, shell_holes);
     }
 
     fn ensure_context(&mut self) -> Result<(), String> {
@@ -1106,6 +1107,7 @@ impl Engine {
             let _ = controller.add_GotFocus(
                 &FocusChangedEventHandler::create(Box::new(move |_, _| {
                     shared.send(&EngineMsg::ContentFocused);
+                    shared.send(&EngineMsg::ContentPointerDown);
                     Ok(())
                 })),
                 &mut token,
@@ -1216,7 +1218,7 @@ impl Engine {
             // En mode par-dessus, la fenêtre du panneau passe devant la page principale.
             platform::raise_top(&self.panel_window);
         }
-        if visibility_changed || overlay_changed {
+        if size_changed || visibility_changed || overlay_changed {
             self.sync_holes();
         }
     }

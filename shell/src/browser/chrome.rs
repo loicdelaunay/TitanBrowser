@@ -95,7 +95,7 @@ use crate::ui::{filled_button, icon, icon_button, icon_button_disabled};
 
 /// Convertit un rectangle en pixels logiques (repère de la fenêtre) en
 /// pixels physiques, l'unité du moteur.
-pub(super) fn to_physical(bounds: Bounds<Pixels>, scale: f32) -> Rect {
+pub(crate) fn to_physical(bounds: Bounds<Pixels>, scale: f32) -> Rect {
     let left = (f32::from(bounds.origin.x) * scale).round();
     let top = (f32::from(bounds.origin.y) * scale).round();
     let right = (f32::from(bounds.origin.x + bounds.size.width) * scale).round();

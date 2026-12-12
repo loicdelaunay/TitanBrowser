@@ -177,8 +177,7 @@ impl Browser {
         });
         if visibility == SidePanelVisibility::Open {
             if let Some(id) = active_id {
-                self.side_panel.view = SidePanelView::Web;
-                self.activate_side_panel_entry(id, cx);
+                self.open_side_panel_entry(id, cx);
             } else {
                 self.open_add_side_panel(window, cx);
             }
@@ -292,22 +291,11 @@ impl Browser {
         });
     }
 
-    /// Ouvre et active un panneau latéral précis.
-    pub(super) fn activate_side_panel_entry(&mut self, id: u64, cx: &mut Context<Self>) {
+    /// Ouvre et active le panneau latéral `id` sans le replier s'il est déjà ouvert.
+    fn open_side_panel_entry(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(entry) = self.settings().side_panels.iter().find(|p| p.id == id).cloned() else {
             return;
         };
-        let was_open_same = self.side_panel_visibility() == SidePanelVisibility::Open
-            && self.settings().side_panel_active == Some(id)
-            && self.side_panel.view == SidePanelView::Web;
-        if was_open_same {
-            // Re-cliquer sur l'icône du panneau déjà affiché replie vers « Icônes seules ».
-            self.update_settings(cx, |s| s.side_panel_visibility = SidePanelVisibility::IconsOnly);
-            self.side_panel.overlay_rect.set(None);
-            self.sync_side_panel_bounds();
-            cx.notify();
-            return;
-        }
         self.update_settings(cx, |s| {
             s.side_panel_visibility = SidePanelVisibility::Open;
             s.side_panel_active = Some(id);
@@ -321,6 +309,22 @@ impl Browser {
         self.send(ShellMsg::ActivateSidePanel { id });
         self.sync_side_panel_bounds();
         cx.notify();
+    }
+
+    /// Clic sur une icône du rail : ouvre le panneau, ou replie vers « Icônes seules »
+    /// si ce même panneau était déjà affiché en vue Web.
+    pub(super) fn activate_side_panel_entry(&mut self, id: u64, cx: &mut Context<Self>) {
+        let was_open_same = self.side_panel_visibility() == SidePanelVisibility::Open
+            && self.settings().side_panel_active == Some(id)
+            && self.side_panel.view == SidePanelView::Web;
+        if was_open_same {
+            self.update_settings(cx, |s| s.side_panel_visibility = SidePanelVisibility::IconsOnly);
+            self.side_panel.overlay_rect.set(None);
+            self.sync_side_panel_bounds();
+            cx.notify();
+            return;
+        }
+        self.open_side_panel_entry(id, cx);
     }
 
     /// Met en veille les panneaux latéraux inactifs dont `keep_awake == false`.
@@ -614,7 +618,7 @@ impl Browser {
         let open_url = entry.url.clone();
         vec![
             MenuItem::new("Ouvrir le panneau", move |this, _, cx| {
-                this.activate_side_panel_entry(id, cx);
+                this.open_side_panel_entry(id, cx);
             })
             .icon(Icon::DockToLeft)
             .into(),
