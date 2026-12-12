@@ -89,7 +89,7 @@ impl Render for TabDragPreview {
 }
 use crate::assets::Icon;
 use crate::omnibox::InternalPage;
-use crate::settings::TabLayout;
+use crate::settings::{SidePanelPlacement, SidePanelVisibility, TabLayout};
 use crate::theme::{Theme, Typography, ic, shape, sp};
 use crate::ui::{filled_button, icon, icon_button, icon_button_disabled};
 
@@ -188,19 +188,50 @@ impl Browser {
                 .children(layers);
         }
         let bar = self.bar_visible().then(|| self.render_bookmarks_bar(window, cx));
+        let side_vis = self.side_panel_visibility();
+        let side_placement = self.settings().side_panel_placement;
+        let show_side_rail = side_vis != SidePanelVisibility::Hidden;
+        let show_side_push = side_vis == SidePanelVisibility::Open && side_placement == SidePanelPlacement::Push;
+        let show_side_overlay = side_vis == SidePanelVisibility::Open && side_placement == SidePanelPlacement::Overlay;
+
+        let side_rail = show_side_rail.then(|| self.render_side_panel_rail(cx));
+        let side_push = show_side_push.then(|| self.render_side_panel_drawer(window, cx));
+        let side_overlay = show_side_overlay.then(|| {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(super::side_panel::SIDE_RAIL_WIDTH))
+                .child(self.render_side_panel_drawer(window, cx))
+        });
+
         let root = match self.settings().tab_layout {
             TabLayout::Horizontal => root
                 .child(self.render_tab_strip(window, cx))
                 .child(self.render_toolbar(false, window, cx))
                 .children(bar)
-                .child(self.render_content(false, window, cx)),
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .children(side_rail)
+                        .children(side_push)
+                        .child(self.render_content(show_side_rail || show_side_push, window, cx))
+                        .children(side_overlay),
+                ),
             TabLayout::Vertical => root.child(self.render_toolbar(true, window, cx)).children(bar).child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .flex()
+                    .children(side_rail)
+                    .children(side_push)
                     .child(self.render_rail(cx))
-                    .child(self.render_content(true, window, cx)),
+                    .child(self.render_content(true, window, cx))
+                    .children(side_overlay),
             ),
         };
         root.children(layers)
@@ -867,6 +898,94 @@ impl Browser {
             );
         }
 
+        let side_vis = self.side_panel_visibility();
+        let (side_unread, side_alert) = self.side_panel_notification_summary();
+        let side_tip = match side_vis {
+            SidePanelVisibility::Hidden => "Panneau latéral : masqué (clic : barre d'icônes)",
+            SidePanelVisibility::IconsOnly => "Panneau latéral : icônes seules (clic : ouvrir le panneau)",
+            SidePanelVisibility::Open => "Panneau latéral : ouvert (clic : masquer)",
+        };
+        let side_btn = {
+            let fg = if side_vis == SidePanelVisibility::Open {
+                theme.on_secondary_container
+            } else if side_vis == SidePanelVisibility::IconsOnly {
+                theme.primary
+            } else {
+                theme.on_surface_variant
+            };
+            let hover = theme.hover(fg);
+            let badge = side_alert.then(|| {
+                let text = if side_unread > 99 {
+                    "99+".into()
+                } else if side_unread > 0 {
+                    side_unread.to_string()
+                } else {
+                    String::new()
+                };
+                div()
+                    .absolute()
+                    .top(px(2.))
+                    .right(px(2.))
+                    .min_w(if text.is_empty() { px(8.) } else { px(15.) })
+                    .h(if text.is_empty() { px(8.) } else { px(15.) })
+                    .px(if text.is_empty() { px(0.) } else { px(3.) })
+                    .rounded_full()
+                    .bg(theme.error)
+                    .text_color(gpui::white())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(9.))
+                    .child(text)
+            });
+            let icons_dot = (side_vis == SidePanelVisibility::IconsOnly && !side_alert).then(|| {
+                div()
+                    .absolute()
+                    .bottom(px(3.))
+                    .w(px(10.))
+                    .h(px(2.5))
+                    .rounded_full()
+                    .bg(theme.primary)
+            });
+            let mut btn = div()
+                .id("side-panel-toggle")
+                .relative()
+                .occlude()
+                .size(sp(36.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .cursor_pointer()
+                .tooltip(crate::ui::tooltip(side_tip))
+                .on_click(cx.listener(|this, _, window, cx| this.cycle_side_panel(window, cx)))
+                .child(icon(Icon::DockToLeft, ic(20.), fg))
+                .children(badge)
+                .children(icons_dot);
+            btn = match side_vis {
+                SidePanelVisibility::Open => btn.bg(theme.secondary_container),
+                SidePanelVisibility::IconsOnly => btn.bg(theme.secondary_container.opacity(0.45)).hover(move |s| s.bg(hover)),
+                SidePanelVisibility::Hidden => btn.hover(move |s| s.bg(hover)),
+            };
+            btn
+        };
+
+        let home_btn = icon_button("home", Icon::Home, &theme)
+            .occlude()
+            .tooltip(crate::ui::tooltip("Accueil"))
+            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                if event.modifiers().control || event.modifiers().platform {
+                    this.new_tab(window, cx);
+                } else {
+                    this.show_page(InternalPage::NewTab, window, cx);
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, _, window, cx| this.new_tab(window, cx)),
+            );
+
         bar = bar
             .child(Self::nav_button(&theme, "back", Icon::ArrowBack, can_back, cx.listener(|this, _, _, cx| this.go_back(cx))))
             .child(Self::nav_button(
@@ -877,6 +996,8 @@ impl Browser {
                 cx.listener(|this, _, _, cx| this.go_forward(cx)),
             ))
             .child(Self::nav_button(&theme, "reload", Icon::Refresh, can_reload, cx.listener(|this, _, _, cx| this.reload(cx))))
+            .child(home_btn)
+            .child(side_btn)
             .child(self.render_address_bar(window, cx))
             .children(self.is_private().then(|| {
                 div()
@@ -970,7 +1091,7 @@ impl Browser {
             .occlude()
             .relative()
             .w_full()
-            .max_w(sp(760.))
+            .when_some(self.settings().address_bar_width.max_px(), |s, width| s.max_w(sp(width)))
             .min_w_0()
             .h(sp(36.))
             .pl(sp(12.))
@@ -1230,7 +1351,33 @@ impl Browser {
             (tab.content.clone(), tab.crashed.clone())
         };
         let radius = if self.fullscreen.is_some() { px(0.) } else { shape::SMALL };
-        let panel = div().size_full().rounded(radius).bg(theme.surface).overflow_hidden();
+        let scale = window.scale_factor();
+        let measured = self.content_rect.clone();
+        let browser = cx.entity();
+        // Mesure permanente de `content_rect` (y compris pendant `EngineState::Starting`
+        // ou sur une page interne) afin que le moteur reçoive les vraies dimensions
+        // AVANT la création du premier onglet au démarrage à froid.
+        let panel = div()
+            .relative()
+            .size_full()
+            .rounded(radius)
+            .bg(theme.surface)
+            .overflow_hidden()
+            .child(
+                canvas(
+                    move |bounds, _window, cx| {
+                        let rect = to_physical(bounds, scale);
+                        if measured.replace(rect) != rect {
+                            browser.update(cx, |this, _| this.sync_content());
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            );
 
         let inner = match (&content, &self.engine_state.clone()) {
             (TabContent::Page(page), _) => panel.child(self.render_page(*page, window, cx)),
@@ -1256,25 +1403,7 @@ impl Browser {
             (TabContent::Web, EngineState::Starting) => panel.flex().items_center().justify_center().child(
                 div().body_medium().text_color(theme.on_surface_variant).child("Démarrage du moteur…"),
             ),
-            (TabContent::Web, EngineState::Ready) => {
-                // Le moteur affiche la page dans sa propre fenêtre, posée
-                // exactement sur cet emplacement : on le mesure à chaque dessin.
-                let scale = window.scale_factor();
-                let measured = self.content_rect.clone();
-                let browser = cx.entity();
-                panel.child(
-                    canvas(
-                        move |bounds, _window, cx| {
-                            let rect = to_physical(bounds, scale);
-                            if measured.replace(rect) != rect {
-                                browser.update(cx, |this, _| this.sync_content());
-                            }
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .size_full(),
-                )
-            },
+            (TabContent::Web, EngineState::Ready) => panel,
         };
 
         // Zone de page et inspecteur, l'un sous l'autre.

@@ -139,6 +139,8 @@ pub(super) enum OverlayKind {
     Extensions,
     /// Menu contextuel d'une extension épinglée dans la barre d'outils.
     ExtensionItem(String),
+    /// Menu contextuel d'une icône du panneau latéral.
+    SidePanelItem(u64),
     /// Éditeur flottant d'un groupe d'onglets (nom, couleur, actions).
     GroupEditor(super::groups::GroupId),
 }
@@ -331,6 +333,7 @@ impl Browser {
             },
             OverlayKind::Site => self.site_menu(),
             OverlayKind::ExtensionItem(id) => self.extension_item_menu(id.clone()),
+            OverlayKind::SidePanelItem(id) => self.side_panel_item_menu(*id),
             OverlayKind::Adblock
             | OverlayKind::Select(_)
             | OverlayKind::Downloads

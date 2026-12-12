@@ -569,7 +569,14 @@ impl Engine {
             ShellMsg::OpenDevTools { .. }
             | ShellMsg::Print { .. }
             | ShellMsg::OpenExtensionPopup { .. }
-            | ShellMsg::CloseExtensionPopup => {},
+            | ShellMsg::CloseExtensionPopup
+            | ShellMsg::OpenSidePanel { .. }
+            | ShellMsg::ConfigureSidePanel { .. }
+            | ShellMsg::SetSidePanelBounds { .. }
+            | ShellMsg::ActivateSidePanel { .. }
+            | ShellMsg::SidePanelBack { .. }
+            | ShellMsg::SidePanelReload { .. }
+            | ShellMsg::CloseSidePanel { .. } => {},
             ShellMsg::PermissionResult { request, allow } => {
                 if let Some(pending) = self.permissions.borrow_mut().remove(&request) {
                     if allow { pending.allow() } else { pending.deny() }

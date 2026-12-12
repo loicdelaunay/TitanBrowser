@@ -117,6 +117,34 @@ pub enum ShellMsg {
     OpenExtensionPopup { url: String, right_x: i32 },
     /// Ferme le popup d'extension ouvert.
     CloseExtensionPopup,
+    /// Ouvre ou met à jour un panneau latéral (WebView2).
+    OpenSidePanel {
+        id: u64,
+        url: String,
+        mobile: bool,
+        background: bool,
+    },
+    /// Change le mode PC/mobile d'un panneau latéral déjà ouvert (et recharge la page).
+    ConfigureSidePanel {
+        id: u64,
+        mobile: bool,
+    },
+    /// Place et affiche/masque la fenêtre du panneau latéral ; `overlay_rect`
+    /// découpe éventuellement la zone principale en mode « par-dessus ».
+    SetSidePanelBounds {
+        rect: Rect,
+        visible: bool,
+        #[serde(default)]
+        overlay_rect: Option<Rect>,
+    },
+    /// Affiche un panneau latéral déjà créé.
+    ActivateSidePanel { id: u64 },
+    /// Navigation arrière dans un panneau latéral.
+    SidePanelBack { id: u64 },
+    /// Recharge un panneau latéral.
+    SidePanelReload { id: u64 },
+    /// Ferme (met en veille ou supprime) la WebView d'un panneau latéral.
+    CloseSidePanel { id: u64 },
     Shutdown,
 }
 
@@ -326,6 +354,29 @@ pub enum EngineMsg {
     /// Une extension du dossier `<profil>/extensions/<folder>` a été chargée
     /// par WebView2 sous l'identifiant d'exécution `runtime_id`.
     ExtensionLoaded { folder: String, runtime_id: String },
+    /// État mis à jour d'un panneau latéral (URL, titre, chargement, historique).
+    SidePanelState {
+        id: u64,
+        #[serde(default)]
+        url: Option<String>,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        loading: Option<bool>,
+        #[serde(default)]
+        can_go_back: Option<bool>,
+    },
+    /// Notification ou badge (`setAppBadge` / `Notification`) détecté dans un panneau latéral.
+    SidePanelNotify {
+        id: u64,
+        #[serde(default)]
+        count: Option<u32>,
+    },
+    /// Favicon PNG base64 d'un panneau latéral.
+    SidePanelFavicon {
+        id: u64,
+        png: Option<String>,
+    },
 }
 
 /// Écrit un message sur une ligne et vide le tampon.

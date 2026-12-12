@@ -18,6 +18,7 @@ mod pages;
 mod permissions;
 mod session;
 mod settings_page;
+mod side_panel;
 mod tools;
 mod updates_page;
 
@@ -524,6 +525,11 @@ pub struct Browser {
     extension_input: Entity<TextInput>,
     /// Une extension vient d'être installée : le moteur doit redémarrer.
     pending_extensions_restart: bool,
+    /// Onglets initiaux en attente de la première mesure non nulle de `content_rect`
+    /// (évite un premier chargement WebView2 dans une taille provisoire au démarrage à froid).
+    pending_engine_tabs: bool,
+    /// Panneau latéral gauche (sites et PWA épinglés).
+    side_panel: side_panel::SidePanelState,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -578,11 +584,14 @@ impl Browser {
         let download_input = cx.new(|cx| TextInput::new("Adresse d'un fichier ou lien magnet", window, cx));
         let extension_input =
             cx.new(|cx| TextInput::new("Adresse d'une extension du Chrome Web Store (chromewebstore.google.com/detail/…)", window, cx));
+        let side_panel = side_panel::SidePanelState::new(window, cx);
 
         let subscriptions = vec![
             cx.subscribe_in(&address, window, Self::on_address_event),
             cx.subscribe_in(&new_tab_search, window, Self::on_new_tab_search_event),
             cx.subscribe_in(&page_search, window, Self::on_page_search_event),
+            cx.subscribe_in(&side_panel.title_input, window, Self::on_side_panel_input_submit),
+            cx.subscribe_in(&side_panel.url_input, window, Self::on_side_panel_input_submit),
             cx.subscribe_in(&settings_search, window, |_, _, event, _, cx| {
                 if let TextInputEvent::Changed(_) = event {
                     cx.notify();
@@ -701,8 +710,15 @@ impl Browser {
             extensions: extensions_page::ExtensionsState::default(),
             extension_input,
             pending_extensions_restart: false,
+            pending_engine_tabs: false,
+            side_panel,
             _subscriptions: subscriptions,
         };
+        if let Some(store) = &this.store
+            && let Ok(apps) = store.apps()
+        {
+            this.page_data.apps = apps;
+        }
         this.refresh_bar(cx);
         this.apply_theme(window, cx);
         if let Some(transfer) = initial_transfer {
@@ -867,6 +883,11 @@ impl Browser {
         self.mode == Mode::Main
     }
 
+    /// Fenêtre actuellement affichée (false si masquée en mode arrière-plan).
+    pub fn is_visible(&self) -> bool {
+        self.visible
+    }
+
     /// Identifiant de l'application web montrée par cette fenêtre.
     pub fn app_id(&self) -> Option<i64> {
         match &self.mode {
@@ -975,6 +996,12 @@ impl Browser {
         self.permission_rect.set(None);
         self.extensions.runtime_ids.clear();
         self.extensions.open_popup = None;
+        self.pending_engine_tabs = false;
+        self.side_panel.sent_bounds = None;
+        for rt in self.side_panel.runtime.values_mut() {
+            rt.in_engine = false;
+            rt.loading = false;
+        }
         for tab in &mut self.tabs {
             tab.in_engine = false;
             tab.crashed = None;
@@ -1165,6 +1192,19 @@ impl Browser {
             && self.tabs.get(self.active).is_some_and(|tab| tab.is_web() && tab.crashed.is_none())
     }
 
+    /// Crée tous les onglets web initiaux et les panneaux latéraux persistants
+    /// dans le moteur une fois les dimensions réelles transmises.
+    fn flush_initial_engine_tabs(&mut self) {
+        self.pending_engine_tabs = false;
+        for index in 0..self.tabs.len() {
+            self.ensure_in_engine(index);
+        }
+        if let Some(tab) = self.tabs.get(self.active).filter(|tab| tab.is_web()) {
+            self.send(ShellMsg::ActivateTab { id: tab.id });
+        }
+        self.start_side_panels_in_engine();
+    }
+
     /// Transmet au moteur l'emplacement de la zone de page, s'il a changé.
     fn sync_content(&mut self) {
         let desired = (self.content_rect.get(), self.shows_web_content());
@@ -1172,6 +1212,10 @@ impl Browser {
             self.sent_bounds = Some(desired);
             self.send(ShellMsg::SetBounds { rect: desired.0, visible: desired.1 });
         }
+        if self.pending_engine_tabs && self.engine_ready() && desired.0.width > 0 && desired.0.height > 0 {
+            self.flush_initial_engine_tabs();
+        }
+        self.sync_side_panel_bounds();
     }
 
     fn on_engine_event(&mut self, event: EngineEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1235,13 +1279,16 @@ impl Browser {
                 self.send_adblock_settings();
                 self.sent_occlusion.clear();
                 self.sync_occlusion();
-                for index in 0..self.tabs.len() {
-                    self.ensure_in_engine(index);
-                }
-                if let Some(tab) = self.tabs.get(self.active).filter(|tab| tab.is_web()) {
-                    self.send(ShellMsg::ActivateTab { id: tab.id });
-                }
+                // Envoie d'abord les dimensions réelles (`SetBounds`) avant tout `CreateTab`,
+                // afin que la page restaurée au démarrage à froid ne se charge jamais dans
+                // la fenêtre provisoire de 800×600.
                 self.sync_content();
+                let rect = self.content_rect.get();
+                if rect.width > 0 && rect.height > 0 {
+                    self.flush_initial_engine_tabs();
+                } else {
+                    self.pending_engine_tabs = true;
+                }
             },
             EngineMsg::UrlChanged { id, url } => {
                 let Some(index) = self.index_of(id) else { return };
@@ -1456,6 +1503,15 @@ impl Browser {
             EngineMsg::ExtensionLoaded { folder, runtime_id } => {
                 self.extensions.runtime_ids.insert(folder, runtime_id);
             },
+            EngineMsg::SidePanelState { id, url, title, loading, can_go_back } => {
+                self.on_side_panel_state(id, url, title, loading, can_go_back);
+            },
+            EngineMsg::SidePanelNotify { id, count } => {
+                self.on_side_panel_notify(id, count);
+            },
+            EngineMsg::SidePanelFavicon { id, png } => {
+                self.on_side_panel_favicon(id, png);
+            },
             EngineMsg::Download { url, referrer, cookies, user_agent, filename, .. } => {
                 // Bouton « Ajouter à Chrome » du Chrome Web Store : WebView2 redirige
                 // le CRX vers `permanently-removed.invalid` ; on l'installe nous-mêmes.
@@ -1549,6 +1605,7 @@ impl Browser {
             Some(Fullscreen::Browser) => self.exit_fullscreen(window),
         }
         self.close_overlay(cx);
+        self.sync_side_panel_bounds();
         cx.notify();
     }
 
@@ -1571,6 +1628,7 @@ impl Browser {
         } else if self.fullscreen == Some(Fullscreen::Page) {
             self.exit_fullscreen(window);
         }
+        self.sync_side_panel_bounds();
         cx.notify();
     }
 
@@ -2867,13 +2925,22 @@ impl Render for Browser {
                     inspector.picking = false;
                 }
             }))
-            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| this.drag_inspector(event, cx)))
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                this.drag_inspector(event, cx);
+                this.drag_side_panel_resize(event, cx);
+            }))
             .on_mouse_up(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     if this.inspector_drag {
                         this.inspector_drag = false;
                         this.settings.save();
+                        cx.notify();
+                    }
+                    if this.side_panel.resizing {
+                        this.side_panel.resizing = false;
+                        this.settings.save();
+                        this.sync_side_panel_bounds();
                         cx.notify();
                     }
                 }),

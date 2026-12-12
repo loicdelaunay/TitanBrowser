@@ -196,6 +196,144 @@ pub fn valid_filter_list_url(input: &str) -> Option<String> {
     matches!(url.scheme(), "https" | "http").then(|| url.to_string())
 }
 
+/// Largeur maximale de la barre d'adresse / de recherche dans la barre d'outils.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AddressBarWidth {
+    /// Étroite (760 px).
+    Compact,
+    /// Normale (990 px, +30 % — valeur par défaut).
+    #[default]
+    Normal,
+    /// Large (1280 px).
+    Wide,
+    /// Toute la largeur disponible.
+    Full,
+}
+
+impl AddressBarWidth {
+    pub const ALL: [(Self, &'static str); 4] = [
+        (Self::Compact, "Étroite"),
+        (Self::Normal, "Normale"),
+        (Self::Wide, "Large"),
+        (Self::Full, "Pleine"),
+    ];
+
+    /// Largeur maximale logique en pixels, ou `None` pour toute la largeur.
+    pub fn max_px(self) -> Option<f32> {
+        match self {
+            Self::Compact => Some(760.),
+            Self::Normal => Some(990.),
+            Self::Wide => Some(1280.),
+            Self::Full => None,
+        }
+    }
+}
+
+/// État d'affichage du panneau latéral (cycle en 3 états sur le bouton de la barre).
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidePanelVisibility {
+    /// Complètement masqué.
+    #[default]
+    Hidden,
+    /// Barre d'icônes seule à gauche pour ouvrir rapidement une page.
+    IconsOnly,
+    /// Barre d'icônes + panneau ouvert.
+    Open,
+}
+
+impl SidePanelVisibility {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Hidden => Self::IconsOnly,
+            Self::IconsOnly => Self::Open,
+            Self::Open => Self::Hidden,
+        }
+    }
+}
+
+/// Mode d'ouverture du panneau latéral : pousse la page ou s'affiche par-dessus.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidePanelPlacement {
+    /// Pousse le contenu de la page vers la droite.
+    #[default]
+    Push,
+    /// Flotte par-dessus la page.
+    Overlay,
+}
+
+/// Taille d'écran choisie en mode mobile pour un panneau latéral.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MobileSize {
+    /// Compact (360 × 740).
+    Compact,
+    /// Standard (390 × 844).
+    #[default]
+    Standard,
+    /// Grand (430 × 932).
+    Large,
+    /// Tablette portrait (768 × 1024).
+    Tablet,
+}
+
+impl MobileSize {
+    pub const ALL: [(Self, &'static str); 4] = [
+        (Self::Compact, "Compact (360 px)"),
+        (Self::Standard, "Standard (390 px)"),
+        (Self::Large, "Grand (430 px)"),
+        (Self::Tablet, "Tablette (768 px)"),
+    ];
+
+    pub fn dimensions(self) -> (f32, f32) {
+        match self {
+            Self::Compact => (360., 740.),
+            Self::Standard => (390., 844.),
+            Self::Large => (430., 932.),
+            Self::Tablet => (768., 1024.),
+        }
+    }
+}
+
+fn default_panel_desktop_width() -> f32 {
+    460.
+}
+
+/// Page web ou PWA enregistrée dans le panneau latéral.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct SidePanelEntry {
+    pub id: u64,
+    pub title: String,
+    pub url: String,
+    /// Identifiant de la PWA installée si ce panneau lui est lié.
+    #[serde(default)]
+    pub app_id: Option<i64>,
+    /// Affichage mobile (User-Agent + émulation mobile) ; sinon affichage PC.
+    #[serde(default)]
+    pub mobile: bool,
+    /// Taille du téléphone en mode mobile.
+    #[serde(default)]
+    pub mobile_size: MobileSize,
+    /// Affiche un cadre de smartphone autour de la page en mode mobile.
+    #[serde(default)]
+    pub phone_frame: bool,
+    /// Empêche la mise en veille de ce panneau (reste actif en arrière-plan).
+    #[serde(default)]
+    pub keep_awake: bool,
+    /// Met en avant les notifications / badges non lus de ce panneau.
+    #[serde(default = "default_true")]
+    pub highlight_notifications: bool,
+    /// Largeur du panneau en mode PC (pixels logiques).
+    #[serde(default = "default_panel_desktop_width")]
+    pub desktop_width: f32,
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 pub struct Settings {
@@ -264,6 +402,16 @@ pub struct Settings {
     pub download_segments: u8,
     /// Téléchargements menés en même temps ; les autres attendent.
     pub download_concurrent: u8,
+    /// Largeur maximale de la barre d'adresse dans la barre d'outils.
+    pub address_bar_width: AddressBarWidth,
+    /// Visibilité du panneau latéral (masqué, icônes seules, ouvert).
+    pub side_panel_visibility: SidePanelVisibility,
+    /// Mode d'ouverture du panneau latéral (pousse la page ou par-dessus).
+    pub side_panel_placement: SidePanelPlacement,
+    /// Identifiant du dernier panneau latéral actif.
+    pub side_panel_active: Option<u64>,
+    /// Pages et PWA enregistrées dans le panneau latéral.
+    pub side_panels: Vec<SidePanelEntry>,
 }
 
 impl Default for Settings {
@@ -308,6 +456,11 @@ impl Default for Settings {
             download_dir: None,
             download_segments: 8,
             download_concurrent: 3,
+            address_bar_width: AddressBarWidth::default(),
+            side_panel_visibility: SidePanelVisibility::default(),
+            side_panel_placement: SidePanelPlacement::default(),
+            side_panel_active: None,
+            side_panels: Vec::new(),
         }
     }
 }

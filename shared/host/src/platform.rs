@@ -42,9 +42,9 @@ mod imp {
     };
     use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EVENT_OBJECT_LOCATIONCHANGE, GetWindowThreadProcessId, OBJID_WINDOW, SW_HIDE,
-        SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos,
-        ShowWindow, WINEVENT_OUTOFCONTEXT,
+        EVENT_OBJECT_LOCATIONCHANGE, GetWindowThreadProcessId, HWND_TOP, OBJID_WINDOW, SW_HIDE,
+        SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SetForegroundWindow, SetWindowPos, ShowWindow, WINEVENT_OUTOFCONTEXT,
     };
     use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -66,7 +66,9 @@ mod imp {
     }
 
     // Lu par le rappel du crochet système, qui ne reçoit aucun contexte.
-    static PLACEMENT: Mutex<Option<Placement>> = Mutex::new(None);
+    // Peut contenir plusieurs fenêtres possédées (zone principale + panneau latéral).
+    static PLACEMENTS: Mutex<Vec<Placement>> = Mutex::new(Vec::new());
+    static HOOK_INSTALLED: Mutex<bool> = Mutex::new(false);
 
     pub fn configure(attributes: WindowAttributes, shell: isize) -> WindowAttributes {
         if shell == 0 {
@@ -91,15 +93,19 @@ mod imp {
         if shell == 0 {
             return;
         }
-        *PLACEMENT.lock().unwrap() = Some(Placement {
-            window,
-            shell,
-            rect: Rect::default(),
-            holes: Vec::new(),
-            applied_holes: Vec::new(),
-            applied_size: (0, 0),
-            scale: window_scale,
-        });
+        {
+            let mut list = PLACEMENTS.lock().unwrap();
+            list.retain(|p| p.window != window);
+            list.push(Placement {
+                window,
+                shell,
+                rect: Rect::default(),
+                holes: Vec::new(),
+                applied_holes: Vec::new(),
+                applied_size: (0, 0),
+                scale: window_scale,
+            });
+        }
 
         // Supprime la bordure grise de 1 px dessinée par DWM sous Windows 11
         // autour des fenêtres arrondies (sinon elle traverse les menus du shell).
@@ -115,23 +121,27 @@ mod imp {
 
         // Suit les déplacements de la fenêtre du shell sans attendre un
         // message de sa part : pendant qu'on la fait glisser, la zone de
-        // rendu reste collée.
-        // SAFETY: `shell` est une fenêtre vivante (voir `Engine::new`) ; le
-        // rappel est une fonction statique, appelée sur ce thread par la
-        // boucle de messages.
-        unsafe {
-            let mut process = 0;
-            let thread = GetWindowThreadProcessId(shell, &mut process);
-            if thread != 0 {
-                SetWinEventHook(
-                    EVENT_OBJECT_LOCATIONCHANGE,
-                    EVENT_OBJECT_LOCATIONCHANGE,
-                    0,
-                    Some(on_shell_moved),
-                    process,
-                    thread,
-                    WINEVENT_OUTOFCONTEXT,
-                );
+        // rendu reste collée. Un seul crochet suffit pour toutes les fenêtres.
+        let mut installed = HOOK_INSTALLED.lock().unwrap();
+        if !*installed {
+            *installed = true;
+            // SAFETY: `shell` est une fenêtre vivante (voir `Engine::new`) ; le
+            // rappel est une fonction statique, appelée sur ce thread par la
+            // boucle de messages.
+            unsafe {
+                let mut process = 0;
+                let thread = GetWindowThreadProcessId(shell, &mut process);
+                if thread != 0 {
+                    SetWinEventHook(
+                        EVENT_OBJECT_LOCATIONCHANGE,
+                        EVENT_OBJECT_LOCATIONCHANGE,
+                        0,
+                        Some(on_shell_moved),
+                        process,
+                        thread,
+                        WINEVENT_OUTOFCONTEXT,
+                    );
+                }
             }
         }
     }
@@ -148,87 +158,122 @@ mod imp {
         if object != OBJID_WINDOW {
             return;
         }
-        let is_shell = PLACEMENT.lock().is_ok_and(|p| p.as_ref().is_some_and(|p| p.shell == hwnd));
+        let is_shell = PLACEMENTS.lock().is_ok_and(|list| list.iter().any(|p| p.shell == hwnd));
         if is_shell {
-            apply();
+            apply(None);
         }
     }
 
-    fn apply() {
-        let Some((window, shell, rect, holes, scale, changed)) = PLACEMENT.lock().ok().and_then(|mut p| {
-            p.as_mut().map(|p| {
-                let holes = local_holes(p.rect, &p.holes);
-                let size = (p.rect.width, p.rect.height);
-                let changed = holes != p.applied_holes || (!holes.is_empty() && size != p.applied_size);
-                p.applied_holes = holes.clone();
-                p.applied_size = size;
-                (p.window, p.shell, p.rect, holes, p.scale, changed)
-            })
-        }) else {
-            return;
-        };
-        if rect.width == 0 || rect.height == 0 {
-            return;
+    fn apply(only: Option<HWND>) {
+        struct Work {
+            window: HWND,
+            shell: HWND,
+            rect: Rect,
+            holes: Vec<(i32, i32, i32, i32)>,
+            scale: f64,
+            changed: bool,
         }
-        if changed {
-            // Arrondi identique aux panneaux flottants du shell (`shape::MEDIUM` = 12 px).
-            let diameter = (24.0 * scale).round() as i32;
-            // SAFETY: les régions créées ici sont soit confiées au système
-            // par `SetWindowRgn` (qui les libère), soit supprimées.
-            unsafe {
-                if holes.is_empty() {
-                    SetWindowRgn(window, 0, 1);
-                } else {
-                    let region = CreateRectRgn(0, 0, rect.width as i32, rect.height as i32);
-                    for (left, top, right, bottom) in holes {
-                        let hole = CreateRoundRectRgn(left, top, right + 1, bottom + 1, diameter, diameter);
-                        CombineRgn(region, region, hole, RGN_DIFF);
-                        DeleteObject(hole);
-                    }
-                    if SetWindowRgn(window, region, 1) == 0 {
-                        DeleteObject(region);
+        let work: Vec<Work> = PLACEMENTS
+            .lock()
+            .ok()
+            .map(|mut list| {
+                list.iter_mut()
+                    .filter(|p| only.is_none_or(|target| p.window == target))
+                    .map(|p| {
+                        let holes = local_holes(p.rect, &p.holes);
+                        let size = (p.rect.width, p.rect.height);
+                        let changed = holes != p.applied_holes || (!holes.is_empty() && size != p.applied_size);
+                        p.applied_holes = holes.clone();
+                        p.applied_size = size;
+                        Work { window: p.window, shell: p.shell, rect: p.rect, holes, scale: p.scale, changed }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        for Work { window, shell, rect, holes, scale, changed } in work {
+            if rect.width == 0 || rect.height == 0 {
+                continue;
+            }
+            if changed {
+                // Arrondi identique aux panneaux flottants du shell (`shape::MEDIUM` = 12 px).
+                let diameter = (24.0 * scale).round() as i32;
+                // SAFETY: les régions créées ici sont soit confiées au système
+                // par `SetWindowRgn` (qui les libère), soit supprimées.
+                unsafe {
+                    if holes.is_empty() {
+                        SetWindowRgn(window, 0, 1);
+                    } else {
+                        let region = CreateRectRgn(0, 0, rect.width as i32, rect.height as i32);
+                        for (left, top, right, bottom) in holes {
+                            let hole = CreateRoundRectRgn(left, top, right + 1, bottom + 1, diameter, diameter);
+                            CombineRgn(region, region, hole, RGN_DIFF);
+                            DeleteObject(hole);
+                        }
+                        if SetWindowRgn(window, region, 1) == 0 {
+                            DeleteObject(region);
+                        }
                     }
                 }
             }
-        }
-        // Le verrou est relâché : `SetWindowPos` rappelle la procédure de la
-        // fenêtre de façon synchrone.
-        // SAFETY: les deux identifiants désignent des fenêtres ; s'ils sont
-        // périmés, les appels échouent sans autre effet.
-        unsafe {
-            let mut origin = POINT { x: 0, y: 0 };
-            if ClientToScreen(shell, &mut origin) == 0 {
-                return;
+            // Le verrou est relâché : `SetWindowPos` rappelle la procédure de la
+            // fenêtre de façon synchrone.
+            // SAFETY: les deux identifiants désignent des fenêtres ; s'ils sont
+            // périmés, les appels échouent sans autre effet.
+            unsafe {
+                let mut origin = POINT { x: 0, y: 0 };
+                if ClientToScreen(shell, &mut origin) == 0 {
+                    continue;
+                }
+                SetWindowPos(
+                    window,
+                    0,
+                    origin.x + rect.x,
+                    origin.y + rect.y,
+                    rect.width as i32,
+                    rect.height as i32,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
             }
-            SetWindowPos(
-                window,
-                0,
-                origin.x + rect.x,
-                origin.y + rect.y,
-                rect.width as i32,
-                rect.height as i32,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
         }
     }
 
     pub fn set_holes(holes: Vec<Rect>) {
-        if let Ok(mut placement) = PLACEMENT.lock()
-            && let Some(placement) = placement.as_mut()
+        if let Ok(mut list) = PLACEMENTS.lock() {
+            for placement in list.iter_mut() {
+                placement.holes = holes.clone();
+            }
+        }
+        apply(None);
+    }
+
+    pub fn set_holes_for(window: &Window, holes: Vec<Rect>) {
+        let Some(target) = hwnd(window) else { return };
+        if let Ok(mut list) = PLACEMENTS.lock()
+            && let Some(placement) = list.iter_mut().find(|p| p.window == target)
         {
             placement.holes = holes;
         }
-        apply();
+        apply(Some(target));
     }
 
     pub fn place(window: &Window, rect: Rect) {
-        if let Ok(mut placement) = PLACEMENT.lock()
-            && let Some(placement) = placement.as_mut()
+        let Some(target) = hwnd(window) else { return };
+        if let Ok(mut list) = PLACEMENTS.lock()
+            && let Some(placement) = list.iter_mut().find(|p| p.window == target)
         {
             placement.rect = rect;
             placement.scale = window.scale_factor();
         }
-        apply();
+        apply(Some(target));
+    }
+
+    pub fn raise_top(window: &Window) {
+        let Some(target) = hwnd(window) else { return };
+        // SAFETY: `target` est la fenêtre possédée valide de `window`.
+        unsafe {
+            SetWindowPos(target, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
     }
 
     pub fn show(window: &Window, visible: bool) {
@@ -250,7 +295,7 @@ mod imp {
     }
 
     pub fn focus_shell() {
-        let shell = PLACEMENT.lock().ok().and_then(|p| p.as_ref().map(|p| p.shell));
+        let shell = PLACEMENTS.lock().ok().and_then(|list| list.first().map(|p| p.shell));
         if let Some(shell) = shell {
             // SAFETY: identifiant de fenêtre ; périmé, l'appel échoue.
             unsafe {
@@ -290,6 +335,10 @@ mod imp {
     pub fn focus_shell() {}
 
     pub fn set_holes(_holes: Vec<Rect>) {}
+
+    pub fn set_holes_for(_window: &Window, _holes: Vec<Rect>) {}
+
+    pub fn raise_top(_window: &Window) {}
 }
 
 /// Prépare la fenêtre de rendu pour s'insérer dans celle du shell, désignée
@@ -326,6 +375,16 @@ pub fn focus_shell() {
 /// Laisse voir ces zones de la fenêtre du shell à travers la zone de rendu.
 pub fn set_holes(holes: Vec<Rect>) {
     imp::set_holes(holes)
+}
+
+/// Laisse voir ces zones du shell à travers une fenêtre possédée particulière.
+pub fn set_holes_for(window: &Window, holes: Vec<Rect>) {
+    imp::set_holes_for(window, holes)
+}
+
+/// Place la fenêtre possédée au premier plan des fenêtres du même propriétaire (sans focus).
+pub fn raise_top(window: &Window) {
+    imp::raise_top(window)
 }
 
 #[cfg(test)]

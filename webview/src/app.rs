@@ -20,17 +20,18 @@ use titanfox_ipc::{ENGINE_TAB_ID_BASE, EngineMsg, LoadState, Rect, ShellMsg, Sho
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, BrowserExtensionRemoveCompletedHandler,
-    CapturePreviewCompletedHandler, ClearBrowsingDataCompletedHandler,
-    ContainsFullScreenElementChangedEventHandler, DownloadStartingEventHandler,
-    ExecuteScriptCompletedHandler, FaviconChangedEventHandler, FocusChangedEventHandler,
-    GetCookiesCompletedHandler, GetFaviconCompletedHandler, HistoryChangedEventHandler,
-    IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEventHandler,
-    LaunchingExternalUriSchemeEventHandler, PermissionRequestedEventHandler,
-    ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
-    SourceChangedEventHandler, WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler,
+    CallDevToolsProtocolMethodCompletedHandler, CapturePreviewCompletedHandler,
+    ClearBrowsingDataCompletedHandler, ContainsFullScreenElementChangedEventHandler,
+    DownloadStartingEventHandler, ExecuteScriptCompletedHandler, FaviconChangedEventHandler,
+    FocusChangedEventHandler, GetCookiesCompletedHandler, GetFaviconCompletedHandler,
+    HistoryChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
+    IsMutedChangedEventHandler, LaunchingExternalUriSchemeEventHandler,
+    PermissionRequestedEventHandler, ProfileAddBrowserExtensionCompletedHandler,
+    ProfileGetBrowserExtensionsCompletedHandler, SourceChangedEventHandler,
+    WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler,
     ZoomFactorChangedEventHandler, take_pwstr,
 };
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::System::Com::{IStream, STREAM_SEEK_SET};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows::Win32::UI::Shell::SHCreateMemStream;
@@ -150,9 +151,9 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
-    fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, _: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
         if let Some(engine) = self.engine.as_mut() {
-            engine.handle_window_event(event);
+            engine.handle_window_event(window_id, event);
         }
     }
 
@@ -160,6 +161,7 @@ impl ApplicationHandler<UserEvent> for App {
         // Les WebView sont fermées avant la fenêtre qui les contient.
         if let Some(engine) = self.engine.as_mut() {
             engine.extension_popup = None;
+            engine.side_panels.clear();
             engine.tabs.clear();
         }
     }
@@ -579,19 +581,86 @@ fn data_folder(gpu: &str, smooth_scrolling: bool) -> String {
     name
 }
 
+/// Script additionnel dans les panneaux latéraux : détecte `new Notification(...)`
+/// et `navigator.setAppBadge(...)` pour mettre en avant les notifications.
+const SIDE_PANEL_NOTIFY_SCRIPT: &str = r#"(() => {
+  if (window.__titanfoxSideNotify) return;
+  window.__titanfoxSideNotify = true;
+  const post = (msg) => {
+    try {
+      if (window.ipc && typeof window.ipc.postMessage === 'function') {
+        window.ipc.postMessage(msg);
+      }
+    } catch (_) {}
+  };
+  try {
+    if (typeof window.Notification === 'function') {
+      const OrigNotification = window.Notification;
+      const Wrapped = function(title, options) {
+        post('__tf_panel_notify:');
+        return new OrigNotification(title, options);
+      };
+      Wrapped.prototype = OrigNotification.prototype;
+      Object.defineProperty(Wrapped, 'permission', {
+        get: () => OrigNotification.permission,
+        configurable: true,
+      });
+      if (typeof OrigNotification.requestPermission === 'function') {
+        Wrapped.requestPermission = OrigNotification.requestPermission.bind(OrigNotification);
+      }
+      window.Notification = Wrapped;
+    }
+  } catch (_) {}
+  try {
+    if (navigator && typeof navigator.setAppBadge === 'function') {
+      const origSet = navigator.setAppBadge.bind(navigator);
+      navigator.setAppBadge = function(contents) {
+        const n = typeof contents === 'number' && Number.isFinite(contents) ? Math.max(0, Math.floor(contents)) : 1;
+        post('__tf_panel_badge:' + n);
+        return origSet(contents);
+      };
+    }
+    if (navigator && typeof navigator.clearAppBadge === 'function') {
+      const origClear = navigator.clearAppBadge.bind(navigator);
+      navigator.clearAppBadge = function() {
+        post('__tf_panel_badge:0');
+        return origClear();
+      };
+    }
+  } catch (_) {}
+})();"#;
+
+const MOBILE_USER_AGENT: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Mobile Safari/537.36";
+
 struct Tab {
     webview: WebView,
     core: ICoreWebView2,
 }
 
+struct SidePanelTab {
+    webview: WebView,
+    core: ICoreWebView2,
+    mobile: bool,
+}
+
 struct Engine {
     config: Config,
     window: Rc<Window>,
+    /// Seconde fenêtre possédée dédiée aux panneaux latéraux (sites / PWA à gauche).
+    panel_window: Rc<Window>,
     shared: Rc<Shared>,
     proxy: EventLoopProxy<UserEvent>,
     /// Créé au premier onglet, quand les options sont connues.
     context: Option<WebContext>,
     tabs: HashMap<TabId, Tab>,
+    /// Panneaux latéraux ouverts (partagent le même `WebContext` : cookies, sessions, bloqueur).
+    side_panels: HashMap<u64, SidePanelTab>,
+    panel_active: Option<u64>,
+    panel_visible: bool,
+    panel_size: Option<(u32, u32)>,
+    panel_overlay_rect: Option<Rect>,
+    shell_holes: Vec<Rect>,
+    default_user_agent: Option<String>,
     /// Popup flottant d'une extension Chrome (ex. Bitwarden), posé au-dessus de la page.
     extension_popup: Option<WebView>,
     /// Extensions déjà synchronisées avec le profil WebView2.
@@ -621,6 +690,19 @@ impl Engine {
         platform::attach(&window, config.parent_window);
         let window = Rc::new(window);
 
+        let panel_attrs = Window::default_attributes()
+            .with_title("TitanFox — panneau latéral")
+            .with_decorations(false)
+            .with_visible(false)
+            .with_active(false)
+            .with_inner_size(PhysicalSize::new(400u32, 600u32));
+        let panel_attrs = platform::configure(panel_attrs, config.parent_window);
+        let panel_window = event_loop
+            .create_window(panel_attrs)
+            .map_err(|e| format!("création de la fenêtre du panneau latéral : {e}"))?;
+        platform::attach(&panel_window, config.parent_window);
+        let panel_window = Rc::new(panel_window);
+
         let shared = Rc::new(Shared {
             outbox,
             blocker: RefCell::default(),
@@ -642,10 +724,18 @@ impl Engine {
         Ok(Self {
             config,
             window,
+            panel_window,
             shared,
             proxy,
             context: None,
             tabs: HashMap::new(),
+            side_panels: HashMap::new(),
+            panel_active: None,
+            panel_visible: false,
+            panel_size: None,
+            panel_overlay_rect: None,
+            shell_holes: Vec::new(),
+            default_user_agent: None,
             extension_popup: None,
             extensions_synced: false,
             active: None,
@@ -666,22 +756,71 @@ impl Engine {
         }
     }
 
-    /// Applique les dimensions exactes à toutes les WebViews (redimensionnement,
-    /// changement d'écran / DPI ou réaffichage après une page interne).
-    fn sync_all_bounds(&self) {
-        let bounds = self.full_bounds();
-        for tab in self.tabs.values() {
-            let _ = tab.webview.set_bounds(bounds);
-            // SAFETY: contrôleur COM vivant pour toute la durée de `tab`.
-            let _ = unsafe { tab.webview.controller().NotifyParentWindowPositionChanged() };
+    fn panel_bounds(&self) -> wry::Rect {
+        let (width, height) = self.panel_size.unwrap_or_else(|| {
+            let size = self.panel_window.inner_size();
+            (size.width, size.height)
+        });
+        wry::Rect {
+            position: PhysicalPosition::new(0, 0).into(),
+            size: PhysicalSize::new(width.max(1), height.max(1)).into(),
         }
     }
 
-    fn create_tab(&mut self, id: TabId, url: &str, background: bool) -> Result<(), String> {
-        if self.tabs.contains_key(&id) {
-            return Ok(());
+    fn apply_controller_bounds(webview: &WebView, width: u32, height: u32) {
+        let bounds = wry::Rect {
+            position: PhysicalPosition::new(0, 0).into(),
+            size: PhysicalSize::new(width.max(1), height.max(1)).into(),
+        };
+        let _ = webview.set_bounds(bounds);
+        // SAFETY: contrôleur COM vivant pour toute la durée de `webview`.
+        unsafe {
+            let controller = webview.controller();
+            let _ = controller.SetBounds(RECT {
+                left: 0,
+                top: 0,
+                right: width.max(1) as i32,
+                bottom: height.max(1) as i32,
+            });
+            let _ = controller.NotifyParentWindowPositionChanged();
         }
-        let args = browser_args(&self.config.gpu, self.smooth_scrolling);
+    }
+
+    /// Applique les dimensions exactes à toutes les WebViews (redimensionnement,
+    /// changement d'écran / DPI ou réaffichage après une page interne).
+    fn sync_all_bounds(&self) {
+        let (width, height) = self.shared.content_size.get().unwrap_or_else(|| {
+            let size = self.window.inner_size();
+            (size.width, size.height)
+        });
+        for tab in self.tabs.values() {
+            Self::apply_controller_bounds(&tab.webview, width, height);
+        }
+    }
+
+    fn sync_panel_bounds(&self) {
+        let (width, height) = self.panel_size.unwrap_or_else(|| {
+            let size = self.panel_window.inner_size();
+            (size.width, size.height)
+        });
+        for panel in self.side_panels.values() {
+            Self::apply_controller_bounds(&panel.webview, width, height);
+        }
+    }
+
+    /// Synchronise les découpes d'occlusion sur la zone principale et le panneau latéral.
+    fn sync_holes(&self) {
+        let mut main_holes = self.shell_holes.clone();
+        if self.panel_visible
+            && let Some(rect) = self.panel_overlay_rect
+        {
+            main_holes.push(rect);
+        }
+        platform::set_holes_for(&self.window, main_holes);
+        platform::set_holes_for(&self.panel_window, self.shell_holes.clone());
+    }
+
+    fn ensure_context(&mut self) -> Result<(), String> {
         if self.context.is_none() {
             let mut name = data_folder(&self.config.gpu, self.smooth_scrolling);
             if self.config.private {
@@ -690,14 +829,30 @@ impl Engine {
             let folder = self.config.profile_dir.join(name);
             self.context = Some(WebContext::new(Some(folder)));
         }
+        Ok(())
+    }
+
+    fn create_tab(&mut self, id: TabId, url: &str, background: bool) -> Result<(), String> {
+        if self.tabs.contains_key(&id) {
+            return Ok(());
+        }
+        let args = browser_args(&self.config.gpu, self.smooth_scrolling);
+        self.ensure_context()?;
         let bounds = self.full_bounds();
+        let (width, height) = self.shared.content_size.get().unwrap_or_else(|| {
+            let size = self.window.inner_size();
+            (size.width, size.height)
+        });
         let extensions_enabled = self.config.extensions && !self.config.private;
         let visible = !background && self.visible;
         let shared = self.shared.clone();
 
         let Some(context) = self.context.as_mut() else { return Err("contexte WebView2 absent".into()) };
+        // On ne passe PAS `.with_url(url)` au constructeur : la navigation part
+        // seulement après `attach_events` (bloqueur actif dès la 1ère requête) et
+        // après l'application des dimensions réelles, évitant les mises en page
+        // cassées au redémarrage à froid (ex. YouTube).
         let mut builder = tab_builder(WebViewBuilder::new_with_web_context(context), &shared, id)
-            .with_url(url)
             .with_bounds(bounds)
             .with_visible(visible)
             .with_focused(false)
@@ -718,11 +873,352 @@ impl Engine {
         if let Err(error) = Self::attach_events(&self.shared, id, &core, &controller) {
             eprintln!("titanfox-webview : événements de l'onglet {id} : {error}");
         }
-        self.tabs.insert(id, Tab { webview, core });
+        Self::apply_controller_bounds(&webview, width, height);
+        self.tabs.insert(id, Tab { webview, core: core.clone() });
         if !background {
             self.activate(id);
         }
+        if !url.is_empty() {
+            self.shared.navigation_started(id, url.to_owned());
+            // SAFETY: `core` est vivant et `HSTRING` vit le temps de l'appel.
+            let _ = unsafe { core.Navigate(&HSTRING::from(url)) };
+        }
         Ok(())
+    }
+
+    /// Applique le mode d'affichage PC ou Mobile (User-Agent + métriques CDP + tactile)
+    /// sur un panneau latéral.
+    fn apply_side_panel_mode(&mut self, core: &ICoreWebView2, mobile: bool) {
+        // SAFETY: appels COM sur une WebView vivante.
+        unsafe {
+            if let Ok(settings) = core.Settings().and_then(|s| s.cast::<ICoreWebView2Settings2>()) {
+                if self.default_user_agent.is_none() {
+                    let mut ua = PWSTR::null();
+                    if settings.UserAgent(&mut ua).is_ok() {
+                        let text = take_pwstr(ua);
+                        if !text.is_empty() {
+                            self.default_user_agent = Some(text);
+                        }
+                    }
+                }
+                if mobile {
+                    let _ = settings.SetUserAgent(&HSTRING::from(MOBILE_USER_AGENT));
+                } else if let Some(default_ua) = &self.default_user_agent {
+                    let _ = settings.SetUserAgent(&HSTRING::from(default_ua.as_str()));
+                }
+            }
+            let noop = || CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+            if mobile {
+                // `width: 0, height: 0` suit automatiquement la taille de la fenêtre du panneau
+                // tout en activant le mode mobile complet (viewport, media queries, touch).
+                let _ = core.CallDevToolsProtocolMethod(
+                    &HSTRING::from("Emulation.setDeviceMetricsOverride"),
+                    &HSTRING::from(r#"{"width":0,"height":0,"deviceScaleFactor":0,"mobile":true}"#),
+                    &noop(),
+                );
+                let _ = core.CallDevToolsProtocolMethod(
+                    &HSTRING::from("Emulation.setTouchEmulationEnabled"),
+                    &HSTRING::from(r#"{"enabled":true,"maxTouchPoints":5}"#),
+                    &noop(),
+                );
+            } else {
+                let _ = core.CallDevToolsProtocolMethod(
+                    &HSTRING::from("Emulation.clearDeviceMetricsOverride"),
+                    &HSTRING::from("{}"),
+                    &noop(),
+                );
+                let _ = core.CallDevToolsProtocolMethod(
+                    &HSTRING::from("Emulation.setTouchEmulationEnabled"),
+                    &HSTRING::from(r#"{"enabled":false}"#),
+                    &noop(),
+                );
+            }
+        }
+    }
+
+    fn open_side_panel(&mut self, id: u64, url: &str, mobile: bool, background: bool) -> Result<(), String> {
+        if let Some(existing) = self.side_panels.get(&id) {
+            let mode_changed = existing.mobile != mobile;
+            let core = existing.core.clone();
+            if mode_changed {
+                if let Some(p) = self.side_panels.get_mut(&id) {
+                    p.mobile = mobile;
+                }
+                self.apply_side_panel_mode(&core, mobile);
+                let _ = unsafe { core.Reload() };
+            }
+            if !background {
+                self.activate_side_panel(id);
+            }
+            return Ok(());
+        }
+        let args = browser_args(&self.config.gpu, self.smooth_scrolling);
+        self.ensure_context()?;
+        let bounds = self.panel_bounds();
+        let (width, height) = self.panel_size.unwrap_or_else(|| {
+            let size = self.panel_window.inner_size();
+            (size.width, size.height)
+        });
+        let extensions_enabled = self.config.extensions && !self.config.private;
+        let visible = !background && self.panel_visible;
+        let theme = if self.dark { wry::Theme::Dark } else { wry::Theme::Light };
+
+        let shared_title = self.shared.clone();
+        let shared_load = self.shared.clone();
+        let shared_ipc = self.shared.clone();
+        let ipc_proxy = self.proxy.clone();
+        let new_win_proxy = self.proxy.clone();
+        let opener_fallback = self.active.unwrap_or(0);
+
+        let Some(context) = self.context.as_mut() else { return Err("contexte WebView2 absent".into()) };
+        let mut builder = WebViewBuilder::new_with_web_context(context)
+            .with_devtools(true)
+            .with_incognito(self.config.private)
+            .with_hotkeys_zoom(true)
+            .with_initialization_script(LINK_NEW_TAB_SCRIPT)
+            .with_initialization_script(SIDE_PANEL_NOTIFY_SCRIPT)
+            .with_ipc_handler(move |request| {
+                let body = request.body();
+                if let Some(link) = body.strip_prefix("__tf_open_tab:") {
+                    let _ = ipc_proxy.send_event(UserEvent::OpenTab {
+                        opener: opener_fallback,
+                        url: link.to_owned(),
+                        background: true,
+                    });
+                } else if let Some(link) = body.strip_prefix("__tf_open_tab_fg:") {
+                    let _ = ipc_proxy.send_event(UserEvent::OpenTab {
+                        opener: opener_fallback,
+                        url: link.to_owned(),
+                        background: false,
+                    });
+                } else if body.starts_with("__tf_panel_notify:") {
+                    shared_ipc.send(&EngineMsg::SidePanelNotify { id, count: None });
+                } else if let Some(num) = body.strip_prefix("__tf_panel_badge:")
+                    && let Ok(count) = num.parse::<u32>()
+                {
+                    shared_ipc.send(&EngineMsg::SidePanelNotify { id, count: Some(count) });
+                }
+            })
+            .with_document_title_changed_handler(move |title| {
+                shared_title.send(&EngineMsg::SidePanelState {
+                    id,
+                    url: None,
+                    title: Some(title),
+                    loading: None,
+                    can_go_back: None,
+                });
+            })
+            .with_on_page_load_handler(move |event, _| {
+                let loading = matches!(event, PageLoadEvent::Started);
+                shared_load.send(&EngineMsg::SidePanelState {
+                    id,
+                    url: None,
+                    title: None,
+                    loading: Some(loading),
+                    can_go_back: None,
+                });
+            })
+            .with_new_window_req_handler(move |target_url, _| {
+                if !target_url.is_empty() {
+                    let _ = new_win_proxy.send_event(UserEvent::OpenTab {
+                        opener: opener_fallback,
+                        url: target_url,
+                        background: false,
+                    });
+                }
+                NewWindowResponse::Deny
+            })
+            .with_theme(theme)
+            .with_browser_accelerator_keys(true)
+            .with_default_context_menus(true)
+            .with_bounds(bounds)
+            .with_visible(visible)
+            .with_focused(false)
+            .with_additional_browser_args(args);
+        if extensions_enabled {
+            builder = builder.with_browser_extensions_enabled(true);
+        }
+        let webview = builder
+            .build_as_child(&*self.panel_window)
+            .map_err(|e| format!("création du panneau latéral : {e}"))?;
+        let core = webview.webview();
+        let controller = webview.controller();
+        self.shared.environment.borrow_mut().get_or_insert_with(|| webview.environment());
+        if !self.extensions_synced {
+            self.extensions_synced = true;
+            if extensions_enabled {
+                self.sync_extensions(&core);
+            }
+        }
+        self.attach_side_panel_events(id, &core, &controller);
+        self.apply_side_panel_mode(&core, mobile);
+        Self::apply_controller_bounds(&webview, width, height);
+        self.side_panels.insert(id, SidePanelTab { webview, core: core.clone(), mobile });
+        if !background {
+            self.activate_side_panel(id);
+        }
+        if !url.is_empty() {
+            // SAFETY: `core` vivant.
+            let _ = unsafe { core.Navigate(&HSTRING::from(url)) };
+        }
+        Ok(())
+    }
+
+    fn attach_side_panel_events(&self, id: u64, core: &ICoreWebView2, controller: &ICoreWebView2Controller) {
+        let mut token = 0i64;
+        // SAFETY: rappels COM enregistrés sur un contrôleur vivant.
+        unsafe {
+            let shared = self.shared.clone();
+            let _ = core.add_SourceChanged(
+                &SourceChangedEventHandler::create(Box::new(move |sender, _| {
+                    if let Some(core) = sender {
+                        shared.send(&EngineMsg::SidePanelState {
+                            id,
+                            url: Some(source(&core)),
+                            title: Some(document_title(&core)),
+                            loading: None,
+                            can_go_back: None,
+                        });
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            );
+            let shared = self.shared.clone();
+            let _ = core.add_HistoryChanged(
+                &HistoryChangedEventHandler::create(Box::new(move |sender, _| {
+                    if let Some(core) = sender {
+                        let mut back = BOOL::default();
+                        let _ = core.CanGoBack(&mut back);
+                        shared.send(&EngineMsg::SidePanelState {
+                            id,
+                            url: None,
+                            title: None,
+                            loading: None,
+                            can_go_back: Some(back.as_bool()),
+                        });
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            );
+            let shared = self.shared.clone();
+            let _ = controller.add_GotFocus(
+                &FocusChangedEventHandler::create(Box::new(move |_, _| {
+                    shared.send(&EngineMsg::ContentFocused);
+                    Ok(())
+                })),
+                &mut token,
+            );
+            if let Ok(core15) = core.cast::<ICoreWebView2_15>() {
+                let shared = self.shared.clone();
+                let _ = core15.add_FaviconChanged(
+                    &FaviconChangedEventHandler::create(Box::new(move |sender, _| {
+                        let Some(core15) = sender.and_then(|c| c.cast::<ICoreWebView2_15>().ok()) else {
+                            return Ok(());
+                        };
+                        let shared = shared.clone();
+                        let _ = core15.GetFavicon(
+                            COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
+                            &GetFaviconCompletedHandler::create(Box::new(move |result, stream| {
+                                let png = result
+                                    .ok()
+                                    .and(stream)
+                                    .and_then(|s| read_stream(&s).ok())
+                                    .and_then(|bytes| favicon_png(&bytes));
+                                shared.send(&EngineMsg::SidePanelFavicon { id, png });
+                                Ok(())
+                            })),
+                        );
+                        Ok(())
+                    })),
+                    &mut token,
+                );
+            }
+            // Autoriser les notifications dans les panneaux latéraux (le script les remonte au shell).
+            let _ = core.add_PermissionRequested(
+                &PermissionRequestedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                    let _ = args.PermissionKind(&mut kind);
+                    if kind == COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS {
+                        let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            );
+            // Bloqueur de publicités également actif dans les panneaux latéraux.
+            let filter = HSTRING::from("*");
+            let _ = match core.cast::<ICoreWebView2_22>() {
+                Ok(core22) => core22.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                    &filter,
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+                ),
+                Err(_) => core.AddWebResourceRequestedFilter(&filter, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL),
+            };
+            let shared = self.shared.clone();
+            let synthetic_id = (1u64 << 62) | id;
+            let _ = core.add_WebResourceRequested(
+                &WebResourceRequestedEventHandler::create(Box::new(move |sender, args| {
+                    if let (Some(core), Some(args)) = (sender, args) {
+                        shared.on_request(synthetic_id, &core, &args);
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            );
+        }
+    }
+
+    fn activate_side_panel(&mut self, id: u64) {
+        if !self.side_panels.contains_key(&id) {
+            return;
+        }
+        if let Some(previous) = self.panel_active.replace(id).filter(|p| *p != id)
+            && let Some(panel) = self.side_panels.get(&previous)
+        {
+            let _ = panel.webview.set_visible(false);
+        }
+        let (width, height) = self.panel_size.unwrap_or_else(|| {
+            let size = self.panel_window.inner_size();
+            (size.width, size.height)
+        });
+        if let Some(panel) = self.side_panels.get(&id) {
+            Self::apply_controller_bounds(&panel.webview, width, height);
+            let _ = panel.webview.set_visible(self.panel_visible);
+        }
+    }
+
+    fn set_side_panel_bounds(&mut self, rect: Rect, visible: bool, overlay_rect: Option<Rect>) {
+        let visible = visible && rect.width > 0 && rect.height > 0;
+        let size_changed = rect.width > 0
+            && rect.height > 0
+            && self.panel_size.replace((rect.width, rect.height)) != Some((rect.width, rect.height));
+        let overlay_changed = self.panel_overlay_rect != overlay_rect;
+        self.panel_overlay_rect = overlay_rect;
+        if rect.width > 0 && rect.height > 0 {
+            platform::place(&self.panel_window, rect);
+        }
+        let visibility_changed = self.panel_visible != visible;
+        if visibility_changed {
+            self.panel_visible = visible;
+            platform::show(&self.panel_window, visible);
+            if let Some(panel) = self.panel_active.and_then(|id| self.side_panels.get(&id)) {
+                let _ = panel.webview.set_visible(visible);
+            }
+        }
+        if visible && (size_changed || visibility_changed) {
+            self.sync_panel_bounds();
+        }
+        if visible {
+            // En mode par-dessus, la fenêtre du panneau passe devant la page principale.
+            platform::raise_top(&self.panel_window);
+        }
+        if visibility_changed || overlay_changed {
+            self.sync_holes();
+        }
     }
 
     /// Synchronise `<profil>/extensions/` avec le profil WebView2 : ajoute chaque
@@ -1303,6 +1799,9 @@ impl Engine {
         if visible && (size_changed || visibility_changed) {
             self.sync_all_bounds();
         }
+        if visible && self.panel_visible {
+            platform::raise_top(&self.panel_window);
+        }
     }
 
     fn handle_shell(&mut self, msg: ShellMsg) {
@@ -1349,6 +1848,9 @@ impl Engine {
                 for tab in self.tabs.values() {
                     let _ = tab.webview.set_theme(theme);
                 }
+                for panel in self.side_panels.values() {
+                    let _ = panel.webview.set_theme(theme);
+                }
             },
             ShellMsg::SetAdblock { enabled, lists } => {
                 let generation = self.shared.blocker.borrow_mut().configure(enabled);
@@ -1376,7 +1878,10 @@ impl Engine {
             // Pris en compte à la création de l'environnement (premier onglet).
             ShellMsg::SetSmoothScrolling { enabled } => self.smooth_scrolling = enabled,
             ShellMsg::SetNetworkCapture { id } => self.shared.network_capture.set(id),
-            ShellMsg::SetOcclusion { rects } => platform::set_holes(rects),
+            ShellMsg::SetOcclusion { rects } => {
+                self.shell_holes = rects;
+                self.sync_holes();
+            },
             ShellMsg::FocusContent => {
                 platform::focus(&self.window);
                 if let Some(tab) = self.active.and_then(|id| self.tabs.get(&id)) {
@@ -1481,6 +1986,41 @@ impl Engine {
             | ShellMsg::FilesResult { .. } => {},
             ShellMsg::OpenExtensionPopup { url, right_x } => self.open_extension_popup(&url, right_x),
             ShellMsg::CloseExtensionPopup => self.extension_popup = None,
+            ShellMsg::OpenSidePanel { id, url, mobile, background } => {
+                if let Err(error) = self.open_side_panel(id, &url, mobile, background) {
+                    eprintln!("titanfox-webview : panneau latéral {id} : {error}");
+                }
+            },
+            ShellMsg::ConfigureSidePanel { id, mobile } => {
+                if let Some(panel) = self.side_panels.get_mut(&id)
+                    && panel.mobile != mobile
+                {
+                    panel.mobile = mobile;
+                    let core = panel.core.clone();
+                    self.apply_side_panel_mode(&core, mobile);
+                    let _ = unsafe { core.Reload() };
+                }
+            },
+            ShellMsg::SetSidePanelBounds { rect, visible, overlay_rect } => {
+                self.set_side_panel_bounds(rect, visible, overlay_rect);
+            },
+            ShellMsg::ActivateSidePanel { id } => self.activate_side_panel(id),
+            ShellMsg::SidePanelBack { id } => {
+                if let Some(panel) = self.side_panels.get(&id) {
+                    let _ = unsafe { panel.core.GoBack() };
+                }
+            },
+            ShellMsg::SidePanelReload { id } => {
+                if let Some(panel) = self.side_panels.get(&id) {
+                    let _ = unsafe { panel.core.Reload() };
+                }
+            },
+            ShellMsg::CloseSidePanel { id } => {
+                self.side_panels.remove(&id);
+                if self.panel_active == Some(id) {
+                    self.panel_active = None;
+                }
+            },
             ShellMsg::Shutdown => {},
         }
     }
@@ -1556,7 +2096,24 @@ impl Engine {
         }
     }
 
-    fn handle_window_event(&mut self, event: WindowEvent) {
+    fn handle_window_event(&mut self, window_id: WindowId, event: WindowEvent) {
+        if window_id == self.panel_window.id() {
+            match event {
+                WindowEvent::Resized(size) if size.width > 0 && size.height > 0 => {
+                    self.panel_size = Some((size.width, size.height));
+                    self.sync_panel_bounds();
+                },
+                WindowEvent::ScaleFactorChanged { .. } => {
+                    let size = self.panel_window.inner_size();
+                    if size.width > 0 && size.height > 0 {
+                        self.panel_size = Some((size.width, size.height));
+                    }
+                    self.sync_panel_bounds();
+                },
+                _ => {},
+            }
+            return;
+        }
         match event {
             WindowEvent::Resized(size) if size.width > 0 && size.height > 0 => {
                 self.shared.content_size.set(Some((size.width, size.height)));

@@ -72,7 +72,7 @@ impl Browser {
                 cx.background_executor().timer(TICK).await;
                 let alive = this.update(cx, |this, cx| {
                     this.save_session(false);
-                    if this.hibernate_idle_tabs() {
+                    if this.hibernate_idle_tabs() | this.hibernate_idle_side_panels() {
                         cx.notify();
                     }
                 });

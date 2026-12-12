@@ -26,7 +26,9 @@ publicités.
 - Réorganisation des favoris en glisser-déposer (barre et dossiers), renommage des favoris (clic droit et page Marque-pages), détachement et fusion d'onglets entre fenêtres par glisser-déposer (y compris pour une fenêtre à un seul onglet) avec indicateur d'insertion en direct.
 - Sélection multiple d'onglets (`Ctrl+clic` et `Maj+clic`) pour déplacer, grouper, actualiser, couper le son ou fermer plusieurs onglets d'un coup.
 - Groupes d'onglets façon Chrome : création, 9 couleurs, renommage et édition en panneau flottant, repliage/dépliage au clic, déplacement du groupe entier (dans la barre ou entre fenêtres) et sauvegarde dans la session.
-- Clic molette et `Ctrl+clic` sur un lien (pages web, barre de favoris, dossiers, marque-pages et historique) pour l'ouvrir dans un nouvel onglet en arrière-plan ; focus automatique sur la barre de recherche à l'ouverture d'un nouvel onglet, avec largeur maximale centrée.
+- Clic molette et `Ctrl+clic` sur un lien (pages web, barre de favoris, dossiers, marque-pages et historique) pour l'ouvrir dans un nouvel onglet en arrière-plan ; focus automatique sur la barre de recherche à l'ouverture d'un nouvel onglet, avec largeur maximale réglable dans Réglages › Apparence (990 px par défaut).
+- Bouton Accueil et panneau latéral gauche à 3 états (masqué → barre d'icônes → affiché) : enregistrement de sites web ou PWA, mode pousser le contenu ou par-dessus, affichage PC (largeur redimensionnable) ou Mobile (4 tailles + cadre smartphone optionnel), maintien éveillé en arrière-plan et mise en avant des notifications/badges non lus.
+- Relancer l'icône de TitanFox alors qu'une fenêtre est déjà visible ouvre une nouvelle fenêtre du navigateur (comme Firefox).
 - Menu d'onglet : option « Ne jamais mettre en veille », conservée dans la session.
 - Navigateur par défaut sous Windows (Réglages › Démarrage) : inscription automatique dans le système (liens `http`/`https` et fichiers `.html`/`.pdf`), ouverture directe de la page TitanFox dans les Paramètres Windows et détection de l'état.
 

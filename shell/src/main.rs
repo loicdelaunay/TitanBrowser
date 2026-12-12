@@ -196,6 +196,14 @@ fn handle_request(request: Request, cx: &mut App) {
     }
     match main_window(cx) {
         Some(window) => {
+            let already_visible = window.read(cx).is_ok_and(Browser::is_visible);
+            // Si une fenêtre est déjà visible et qu'on relance l'icône sans URL
+            // (clic sur un raccourci / nouvelle instance barre des tâches), ouvrir une
+            // nouvelle fenêtre du navigateur comme Firefox.
+            if already_visible && request.urls.is_empty() && !request.background {
+                open_detached_window(Vec::new(), None, 1.0, cx);
+                return;
+            }
             let _ = window.update(cx, |browser, window, cx| browser.reveal(request.urls, window, cx));
         },
         None => open_main_window(request.urls, !request.background, cx),

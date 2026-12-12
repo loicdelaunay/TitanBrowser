@@ -7,7 +7,10 @@ use super::{Browser, EngineState, UpdateStatus};
 use crate::assets::Icon;
 use crate::omnibox::InternalPage;
 use crate::platform::{self, GpuPreference};
-use crate::settings::{BarVisibility, EngineKind, FILTER_CATALOG, SearchEngine, TabLayout, valid_filter_list_url};
+use crate::settings::{
+    AddressBarWidth, BarVisibility, EngineKind, FILTER_CATALOG, SearchEngine, TabLayout,
+    valid_filter_list_url,
+};
 use crate::theme::{
     ColorSource, Contrast, Density, SEED_PRESETS, Theme, ThemeMode, ThemeStyle, Typography, shape,
 };
@@ -273,6 +276,15 @@ impl Browser {
                 this.apply_theme(window, cx);
             }),
         );
+        let bar_width = segmented(
+            "address-bar-width",
+            &AddressBarWidth::ALL,
+            settings.address_bar_width,
+            theme,
+            Self::setter(cx, |this, width, _, cx| {
+                this.update_settings(cx, |settings| settings.address_bar_width = width);
+            }),
+        );
         Block {
             id: "appearance",
             title: "Thème",
@@ -281,6 +293,9 @@ impl Browser {
                 Row::new("Densité", "Espacements et tailles de l'interface.")
                     .keywords("compact large taille espacement ultra")
                     .wide(density),
+                Row::new("Largeur de la barre d'adresse", "Largeur maximale de la barre de recherche centrée en haut.")
+                    .keywords("barre adresse recherche largeur max width omnibox")
+                    .wide(bar_width),
                 Row::new("Couleur", "« Système » reprend la couleur d'accentuation du système.")
                     .keywords("accent dynamique material you")
                     .wide(swatches),
