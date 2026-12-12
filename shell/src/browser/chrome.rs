@@ -1482,7 +1482,7 @@ impl Browser {
                 (Icon::Update, format!("Version {version}"), format!("TitanFox {version} est disponible"))
             },
             UpdateStatus::Downloading { received, total } => {
-                let percent = if *total > 0 { (*received * 100 / *total).min(100) } else { 0 };
+                let percent = (*received * 100).checked_div(*total).unwrap_or(0).min(100);
                 (Icon::Download, format!("{percent} %"), format!("Téléchargement de TitanFox {version}"))
             },
             UpdateStatus::Ready => (Icon::Update, "Redémarrer".to_owned(), format!("TitanFox {version} est prête : redémarrez pour l'installer")),
