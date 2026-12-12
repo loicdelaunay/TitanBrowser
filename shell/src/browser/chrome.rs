@@ -239,11 +239,11 @@ impl Browser {
 
     // --- Onglets ---------------------------------------------------------
 
-    fn tab_icon(tab: &Tab, theme: &Theme, active: bool) -> AnyElement {
-        let color = if active { theme.on_secondary_container } else { theme.on_surface_variant };
+    fn tab_icon(tab: &Tab, theme: &Theme, active: bool, tint_color: Option<gpui::Hsla>) -> AnyElement {
+        let color = tint_color.unwrap_or(if active { theme.on_secondary_container } else { theme.on_surface_variant });
         let size = ic(16.);
         if tab.loading {
-            return icon(Icon::Progress, size, theme.primary)
+            return icon(Icon::Progress, size, tint_color.unwrap_or(theme.primary))
                 .with_animation(
                     ("tab-spinner", tab.id),
                     Animation::new(Duration::from_millis(900)).repeat(),
@@ -461,14 +461,27 @@ impl Browser {
         let id = tab.id;
         let active = index == self.active;
         let multi_selected = self.is_multi_selected(id);
-        let content = if active || multi_selected {
+        let page_color = self.settings().tab_theme_color.then_some(tab.theme_color).flatten();
+        let page_fg = page_color.map(|c| {
+            let r = ((c >> 16) & 0xFF) as f32 / 255.0;
+            let g = ((c >> 8) & 0xFF) as f32 / 255.0;
+            let b = (c & 0xFF) as f32 / 255.0;
+            let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            if lum > 0.56 { rgb(0x14171D).into() } else { gpui::white() }
+        });
+        let content: gpui::Hsla = if active {
+            page_fg.unwrap_or(theme.on_secondary_container)
+        } else if multi_selected {
             theme.on_secondary_container
         } else {
             theme.on_surface_variant
         };
         // Un onglet en veille est estompé.
         let content = if tab.hibernated && !active { content.opacity(0.6) } else { content };
-        let hover = theme.hover(content);
+        let hover = match page_color {
+            Some(c) if !active => gpui::Hsla::from(rgb(c)).opacity(0.36),
+            _ => theme.hover(content),
+        };
         let group_name = SharedString::from(format!("tab-{id}"));
         let compact = place == TabPlace::RailCompact;
         let vertical = matches!(place, TabPlace::Rail | TabPlace::RailCompact);
@@ -483,14 +496,17 @@ impl Browser {
             .gap(sp(8.))
             .rounded(shape::MEDIUM)
             .text_color(content)
-            .child(Self::tab_icon(tab, &theme, active));
+            .child(Self::tab_icon(tab, &theme, active, active.then_some(page_fg).flatten()));
         pill = if active {
-            pill.bg(theme.secondary_container)
-                .when(multi_selected, |s| s.border_1().border_color(theme.primary))
+            let bg: gpui::Hsla = page_color.map_or(theme.secondary_container, |c| rgb(c).into());
+            pill.bg(bg).when(multi_selected, |s| s.border_1().border_color(theme.primary))
         } else if multi_selected {
             pill.bg(theme.secondary_container.opacity(0.55))
                 .border_1()
                 .border_color(theme.primary.opacity(0.75))
+        } else if let Some(c) = page_color {
+            pill.bg(gpui::Hsla::from(rgb(c)).opacity(0.22))
+                .group_hover(group_name.clone(), move |style| style.bg(hover))
         } else {
             pill.group_hover(group_name.clone(), move |style| style.bg(hover))
         };
@@ -1024,6 +1040,7 @@ impl Browser {
             .children(self.render_download_button(cx))
             .children(self.render_pinned_extensions(cx))
             .children(self.render_extensions_button(cx))
+            .child(self.render_dark_mode_button(cx))
             .child(self.render_shield(cx))
             .child(
                 icon_button("bookmarks", Icon::Bookmarks, &theme)

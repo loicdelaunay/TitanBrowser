@@ -16,20 +16,24 @@ use titanfox_host::blocker::{self, Blocker, Engine as Filters};
 use titanfox_host::config::Config;
 use titanfox_host::ipc::{self, Outbox};
 use titanfox_host::{platform, shortcuts};
-use titanfox_ipc::{ENGINE_TAB_ID_BASE, EngineMsg, LoadState, Rect, ShellMsg, Shortcut, TabId};
+use titanfox_ipc::{
+    DarkModeConfig, ENGINE_TAB_ID_BASE, EngineMsg, LoadState, PerformanceConfig, PrivacyConfig,
+    Rect, ShellMsg, Shortcut, TabId, TrackingLevel,
+};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, BrowserExtensionRemoveCompletedHandler,
-    CallDevToolsProtocolMethodCompletedHandler, CapturePreviewCompletedHandler,
-    ClearBrowsingDataCompletedHandler, ContainsFullScreenElementChangedEventHandler,
-    DownloadStartingEventHandler, ExecuteScriptCompletedHandler, FaviconChangedEventHandler,
-    FocusChangedEventHandler, GetCookiesCompletedHandler, GetFaviconCompletedHandler,
-    HistoryChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
-    IsMutedChangedEventHandler, LaunchingExternalUriSchemeEventHandler,
+    AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+    BrowserExtensionRemoveCompletedHandler, CallDevToolsProtocolMethodCompletedHandler,
+    CapturePreviewCompletedHandler, ClearBrowsingDataCompletedHandler,
+    ContainsFullScreenElementChangedEventHandler, DownloadStartingEventHandler,
+    ExecuteScriptCompletedHandler, FaviconChangedEventHandler, FocusChangedEventHandler,
+    GetCookiesCompletedHandler, GetFaviconCompletedHandler, HistoryChangedEventHandler,
+    IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEventHandler,
+    LaunchingExternalUriSchemeEventHandler, NavigationCompletedEventHandler,
     PermissionRequestedEventHandler, ProfileAddBrowserExtensionCompletedHandler,
     ProfileGetBrowserExtensionsCompletedHandler, SourceChangedEventHandler,
-    WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler,
-    ZoomFactorChangedEventHandler, take_pwstr,
+    TrySuspendCompletedHandler, WebResourceRequestedEventHandler,
+    WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::System::Com::{IStream, STREAM_SEEK_SET};
@@ -50,6 +54,7 @@ use wry::{
 };
 
 use crate::lists::ListCache;
+use crate::scripts;
 
 /// Événements postés dans la boucle winit.
 pub enum UserEvent {
@@ -60,6 +65,8 @@ pub enum UserEvent {
     OpenTab { opener: TabId, url: String, background: bool },
     /// La page a demandé sa fermeture (`window.close`).
     CloseTab { id: TabId },
+    /// Redirection interne (nettoyage de paramètres de suivi, mise à niveau HTTPS ou repli HTTP).
+    RedirectTab { id: TabId, url: String, original_http: Option<String> },
     /// Résultat d'un script (le rappel de wry doit pouvoir changer de thread).
     Eval { request: u64, result: String },
     /// Lien magnet cliqué dans la page.
@@ -193,6 +200,13 @@ struct Shared {
     proxy: EventLoopProxy<UserEvent>,
     dark: Cell<bool>,
     private: bool,
+    privacy: RefCell<PrivacyConfig>,
+    performance: RefCell<PerformanceConfig>,
+    dark_mode: RefCell<DarkModeConfig>,
+    /// URL `http://` d'origine d'un onglet mis à niveau en HTTPS (pour repli automatique en cas d'échec).
+    https_upgraded: RefCell<HashMap<TabId, String>>,
+    /// Hôtes ayant échoué en HTTPS durant cette session (évite une boucle de redirection).
+    https_fallback_hosts: RefCell<HashSet<String>>,
 }
 
 impl Shared {
@@ -225,10 +239,51 @@ impl Shared {
         let main_frame = context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT
             && (self.documents.borrow().get(&id).is_some_and(|document| *document == url) || page == url);
         let kind = request_type(context);
+        let privacy = self.privacy.borrow().clone();
+        let third_party = !main_frame && scripts::is_third_party(&url, &page);
         let blocked = !main_frame && {
             let blocker = self.blocker.borrow();
-            blocker.enabled() && !blocker.is_excepted(&page) && blocker.should_block(&url, &page, kind, &method)
+            let excepted = blocker.is_excepted(&page);
+            let adblock_hit = blocker.enabled() && !excepted && blocker.should_block(&url, &page, kind, &method);
+            let beacon_hit = privacy.block_beacons
+                && matches!(
+                    context,
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_CSP_VIOLATION_REPORT
+                );
+            let third_party_script_hit = privacy.block_third_party_scripts
+                && !excepted
+                && third_party
+                && context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT;
+            adblock_hit || beacon_hit || third_party_script_hit
         };
+        if !blocked {
+            // En-têtes de confidentialité (GPC, DNT, Referer strict, blocage cookies tiers).
+            // SAFETY: objets COM valides pendant le rappel.
+            unsafe {
+                if let Ok(request) = args.Request()
+                    && let Ok(headers) = request.Headers()
+                {
+                    if privacy.send_gpc {
+                        let _ = headers.SetHeader(&HSTRING::from("Sec-GPC"), &HSTRING::from("1"));
+                    }
+                    if privacy.send_dnt {
+                        let _ = headers.SetHeader(&HSTRING::from("DNT"), &HSTRING::from("1"));
+                    }
+                    if privacy.strict_referrer && third_party {
+                        let mut referer = PWSTR::null();
+                        if headers.GetHeader(&HSTRING::from("Referer"), &mut referer).is_ok() {
+                            let raw = take_pwstr(referer);
+                            if let Some(trimmed) = scripts::origin_only(&raw) {
+                                let _ = headers.SetHeader(&HSTRING::from("Referer"), &HSTRING::from(trimmed.as_str()));
+                            }
+                        }
+                    }
+                    if privacy.block_third_party_cookies && third_party {
+                        let _ = headers.RemoveHeader(&HSTRING::from("Cookie"));
+                    }
+                }
+            }
+        }
         if self.network_capture.get() == Some(id) {
             self.send(&EngineMsg::Request {
                 id,
@@ -379,10 +434,11 @@ const LINK_NEW_TAB_SCRIPT: &str = r#"(() => {
 /// Réglages et rappels communs à tous les onglets, ouverts par le shell ou
 /// par une page.
 fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) -> WebViewBuilder<'a> {
-    let (title_shared, nav_shared, load_shared, popup_shared) =
-        (shared.clone(), shared.clone(), shared.clone(), shared.clone());
+    let (title_shared, nav_shared, load_shared, popup_shared, ipc_shared) =
+        (shared.clone(), shared.clone(), shared.clone(), shared.clone(), shared.clone());
     let magnet_proxy = shared.proxy.clone();
     let ipc_proxy = shared.proxy.clone();
+    let nav_proxy = shared.proxy.clone();
     let theme = if shared.dark.get() { wry::Theme::Dark } else { wry::Theme::Light };
     builder
         .with_devtools(true)
@@ -397,6 +453,22 @@ fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) 
                 let _ = ipc_proxy.send_event(UserEvent::OpenTab { opener: id, url: url.to_owned(), background: true });
             } else if let Some(url) = body.strip_prefix("__tf_open_tab_fg:") {
                 let _ = ipc_proxy.send_event(UserEvent::OpenTab { opener: id, url: url.to_owned(), background: false });
+            } else if let Some(hex) = body.strip_prefix("__tf_theme_color:") {
+                let color = (!hex.is_empty()).then(|| u32::from_str_radix(hex, 16).ok()).flatten();
+                ipc_shared.send(&EngineMsg::ThemeColor { id, color });
+            } else if let Some(rest) = body.strip_prefix("__tf_dark_report:") {
+                let mut parts = rest.split('|');
+                if let (Some(host), Some(dark_s), Some(applied_s), Some(af_s)) =
+                    (parts.next(), parts.next(), parts.next(), parts.next())
+                {
+                    ipc_shared.send(&EngineMsg::DarkModeReport {
+                        id,
+                        host: host.to_owned(),
+                        page_is_dark: dark_s == "1",
+                        applied: applied_s == "1",
+                        anti_flash_triggered: af_s == "1",
+                    });
+                }
             }
         })
         .with_document_title_changed_handler(move |title| {
@@ -406,6 +478,34 @@ fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) 
             // Les liens magnet vont au gestionnaire de téléchargements.
             if url.to_ascii_lowercase().starts_with("magnet:") {
                 let _ = magnet_proxy.send_event(UserEvent::Magnet { id, url });
+                return false;
+            }
+            let privacy = nav_shared.privacy.borrow().clone();
+            let mut target = url.clone();
+            let mut changed = false;
+            let mut original_http: Option<String> = None;
+            if privacy.strip_tracking_params
+                && let Some(cleaned) = scripts::strip_tracking_params(&target)
+                && cleaned != target
+            {
+                target = cleaned;
+                changed = true;
+            }
+            if privacy.upgrade_https
+                && let Some(upgraded) = scripts::upgrade_to_https(&target)
+            {
+                let host = url::Url::parse(&target)
+                    .ok()
+                    .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()));
+                let skip = host.as_deref().is_some_and(|h| nav_shared.https_fallback_hosts.borrow().contains(h));
+                if !skip {
+                    original_http = Some(target.clone());
+                    target = upgraded;
+                    changed = true;
+                }
+            }
+            if changed {
+                let _ = nav_proxy.send_event(UserEvent::RedirectTab { id, url: target, original_http });
                 return false;
             }
             nav_shared.navigation_started(id, url);
@@ -551,7 +651,7 @@ fn favicon_png(bytes: &[u8]) -> Option<String> {
 
 /// Options de lancement de WebView2 : elles sont fixées à la création de
 /// l'environnement, donc au premier onglet.
-fn browser_args(gpu: &str, smooth_scrolling: bool) -> String {
+fn browser_args(gpu: &str, smooth_scrolling: bool, engine_flags: &str) -> String {
     // Options par défaut de wry (voir `with_additional_browser_args`).
     let mut args = vec!["--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"];
     match gpu {
@@ -561,6 +661,23 @@ fn browser_args(gpu: &str, smooth_scrolling: bool) -> String {
     }
     if !smooth_scrolling {
         args.push("--disable-smooth-scrolling");
+    }
+    let flags: Vec<&str> = engine_flags.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+    if flags.contains(&"no_hw_accel") {
+        args.push("--disable-gpu");
+    } else if flags.contains(&"gpu_raster") {
+        args.push("--enable-gpu-rasterization");
+        args.push("--enable-zero-copy");
+    }
+    if flags.contains(&"no_bg_throttle") {
+        args.push("--disable-background-timer-throttling");
+        args.push("--disable-renderer-backgrounding");
+    }
+    if flags.contains(&"no_dns_prefetch") {
+        args.push("--dns-prefetch-disable");
+    }
+    if flags.contains(&"webrtc_block") {
+        args.push("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
     }
     args.join(" ")
 }
@@ -635,12 +752,15 @@ const MOBILE_USER_AGENT: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleW
 struct Tab {
     webview: WebView,
     core: ICoreWebView2,
+    runtime_script_id: Rc<RefCell<Option<String>>>,
+    suspended: bool,
 }
 
 struct SidePanelTab {
     webview: WebView,
     core: ICoreWebView2,
     mobile: bool,
+    runtime_script_id: Rc<RefCell<Option<String>>>,
 }
 
 struct Engine {
@@ -719,6 +839,11 @@ impl Engine {
             proxy: proxy.clone(),
             dark: Cell::new(false),
             private: config.private,
+            privacy: RefCell::default(),
+            performance: RefCell::default(),
+            dark_mode: RefCell::default(),
+            https_upgraded: RefCell::default(),
+            https_fallback_hosts: RefCell::default(),
         });
         shared.send(&EngineMsg::Ready { gpu: String::new(), engine: format!("WebView2 {version}"), native_ui: true });
         Ok(Self {
@@ -837,7 +962,7 @@ impl Engine {
         if self.tabs.contains_key(&id) {
             return Ok(());
         }
-        let args = browser_args(&self.config.gpu, self.smooth_scrolling);
+        let args = browser_args(&self.config.gpu, self.smooth_scrolling, &self.config.engine_flags);
         self.ensure_context()?;
         let bounds = self.full_bounds();
         let (width, height) = self.shared.content_size.get().unwrap_or_else(|| {
@@ -874,17 +999,244 @@ impl Engine {
         if let Err(error) = Self::attach_events(&self.shared, id, &core, &controller) {
             eprintln!("titanfox-webview : événements de l'onglet {id} : {error}");
         }
+        self.apply_tracking_prevention(&core);
+        self.apply_default_bg(&webview);
+        self.apply_memory_target(&core);
+        self.apply_reduced_motion(&core);
+        let runtime_script_id = Rc::new(RefCell::new(None));
+        self.install_runtime_script(&core, &runtime_script_id);
         Self::apply_controller_bounds(&webview, width, height);
-        self.tabs.insert(id, Tab { webview, core: core.clone() });
+        self.tabs.insert(id, Tab { webview, core: core.clone(), runtime_script_id, suspended: false });
         if !background {
             self.activate(id);
         }
         if !url.is_empty() {
-            self.shared.navigation_started(id, url.to_owned());
+            let privacy = self.shared.privacy.borrow().clone();
+            let mut nav_url = url.to_owned();
+            if privacy.strip_tracking_params
+                && let Some(cleaned) = scripts::strip_tracking_params(&nav_url)
+            {
+                nav_url = cleaned;
+            }
+            if privacy.upgrade_https
+                && let Some(upgraded) = scripts::upgrade_to_https(&nav_url)
+            {
+                let host = url::Url::parse(&nav_url).ok().and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()));
+                let skip = host.as_deref().is_some_and(|h| self.shared.https_fallback_hosts.borrow().contains(h));
+                if !skip {
+                    self.shared.https_upgraded.borrow_mut().insert(id, nav_url.clone());
+                    nav_url = upgraded;
+                }
+            }
+            self.shared.navigation_started(id, nav_url.clone());
             // SAFETY: `core` est vivant et `HSTRING` vit le temps de l'appel.
-            let _ = unsafe { core.Navigate(&HSTRING::from(url)) };
+            let _ = unsafe { core.Navigate(&HSTRING::from(nav_url.as_str())) };
         }
         Ok(())
+    }
+
+    /// Applique le niveau de prévention du pistage natif au profil WebView2.
+    fn apply_tracking_prevention(&self, core: &ICoreWebView2) {
+        let privacy = self.shared.privacy.borrow();
+        let level = if privacy.block_third_party_cookies {
+            COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT
+        } else {
+            match privacy.tracking_prevention {
+                TrackingLevel::Off => COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE,
+                TrackingLevel::Basic => COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BASIC,
+                TrackingLevel::Balanced => COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED,
+                TrackingLevel::Strict => COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT,
+            }
+        };
+        // SAFETY: appels COM sur une WebView vivante.
+        unsafe {
+            let _ = core
+                .cast::<ICoreWebView2_13>()
+                .and_then(|c| c.Profile())
+                .and_then(|p| p.cast::<ICoreWebView2Profile3>())
+                .and_then(|p| p.SetPreferredTrackingPreventionLevel(level));
+        }
+    }
+
+    /// Fond natif de la surface WebView2 avant le premier rendu (évite les flashs blancs).
+    fn apply_default_bg(&self, webview: &WebView) {
+        let dark_cfg = self.shared.dark_mode.borrow();
+        let use_dark = self.dark || dark_cfg.active_now || dark_cfg.anti_white_flash;
+        let color = if use_dark {
+            COREWEBVIEW2_COLOR { A: 255, R: 18, G: 20, B: 24 }
+        } else {
+            COREWEBVIEW2_COLOR { A: 255, R: 255, G: 255, B: 255 }
+        };
+        // SAFETY: contrôleur COM vivant.
+        unsafe {
+            let _ = webview
+                .controller()
+                .cast::<ICoreWebView2Controller2>()
+                .and_then(|c2| c2.SetDefaultBackgroundColor(color));
+        }
+    }
+
+    /// Niveau cible d'usage mémoire de WebView2 (`LOW` en mode économie de mémoire).
+    fn apply_memory_target(&self, core: &ICoreWebView2) {
+        let low = self.shared.performance.borrow().low_memory_mode;
+        let level = if low {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+        } else {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+        };
+        // SAFETY: appel COM sur une WebView vivante.
+        unsafe {
+            let _ = core.cast::<ICoreWebView2_19>().and_then(|c| c.SetMemoryUsageTargetLevel(level));
+        }
+    }
+
+    /// Émule `prefers-reduced-motion` via CDP si demandé dans Performance.
+    fn apply_reduced_motion(&self, core: &ICoreWebView2) {
+        let reduced = self.shared.performance.borrow().reduced_motion;
+        let params = if reduced {
+            r#"{"features":[{"name":"prefers-reduced-motion","value":"reduce"}]}"#
+        } else {
+            r#"{"features":[]}"#
+        };
+        // SAFETY: appel COM sur une WebView vivante.
+        unsafe {
+            let _ = core.CallDevToolsProtocolMethod(
+                &HSTRING::from("Emulation.setEmulatedMedia"),
+                &HSTRING::from(params),
+                &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(()))),
+            );
+        }
+    }
+
+    /// Enregistre le script de démarrage document (anti-flash, mode sombre, anti-empreinte, theme-color).
+    fn install_runtime_script(&self, core: &ICoreWebView2, slot: &Rc<RefCell<Option<String>>>) {
+        if let Some(old_id) = slot.borrow_mut().take() {
+            // SAFETY: appel COM sur une WebView vivante.
+            let _ = unsafe { core.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(old_id.as_str())) };
+        }
+        let script = {
+            let privacy = self.shared.privacy.borrow();
+            let perf = self.shared.performance.borrow();
+            let dark = self.shared.dark_mode.borrow();
+            scripts::build_document_script(&privacy, &perf, &dark)
+        };
+        let slot_cb = slot.clone();
+        // SAFETY: appel COM sur une WebView vivante.
+        unsafe {
+            let _ = core.AddScriptToExecuteOnDocumentCreated(
+                &HSTRING::from(script.as_str()),
+                &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |res, id| {
+                    if res.is_ok() {
+                        *slot_cb.borrow_mut() = Some(id);
+                    }
+                    Ok(())
+                })),
+            );
+        }
+    }
+
+    /// Met à jour en direct tous les onglets et panneaux latéraux après un changement de réglage.
+    fn broadcast_runtime_state(&mut self) {
+        let live_js = {
+            let privacy = self.shared.privacy.borrow();
+            let perf = self.shared.performance.borrow();
+            let dark = self.shared.dark_mode.borrow();
+            scripts::build_live_update_script(&privacy, &perf, &dark)
+        };
+        let mut tracking_applied = false;
+        let tabs: Vec<(ICoreWebView2, Rc<RefCell<Option<String>>>)> =
+            self.tabs.values().map(|t| (t.core.clone(), t.runtime_script_id.clone())).collect();
+        for tab in self.tabs.values() {
+            self.apply_default_bg(&tab.webview);
+        }
+        for (core, slot) in tabs {
+            if !tracking_applied {
+                self.apply_tracking_prevention(&core);
+                tracking_applied = true;
+            }
+            self.apply_memory_target(&core);
+            self.apply_reduced_motion(&core);
+            self.install_runtime_script(&core, &slot);
+            // SAFETY: appel COM sur une WebView vivante.
+            let _ = unsafe {
+                core.ExecuteScript(
+                    &HSTRING::from(live_js.as_str()),
+                    &ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(()))),
+                )
+            };
+        }
+        let panels: Vec<(ICoreWebView2, Rc<RefCell<Option<String>>>)> =
+            self.side_panels.values().map(|p| (p.core.clone(), p.runtime_script_id.clone())).collect();
+        for panel in self.side_panels.values() {
+            self.apply_default_bg(&panel.webview);
+        }
+        for (core, slot) in panels {
+            if !tracking_applied {
+                self.apply_tracking_prevention(&core);
+                tracking_applied = true;
+            }
+            self.apply_memory_target(&core);
+            self.apply_reduced_motion(&core);
+            self.install_runtime_script(&core, &slot);
+            let _ = unsafe {
+                core.ExecuteScript(
+                    &HSTRING::from(live_js.as_str()),
+                    &ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(()))),
+                )
+            };
+        }
+    }
+
+    /// Suspend nativement un onglet en arrière-plan pour libérer la RAM et stopper les timers.
+    fn suspend_tab(&mut self, id: TabId) {
+        let Some(tab) = self.tabs.get_mut(&id) else { return };
+        if tab.suspended {
+            return;
+        }
+        // Ne pas suspendre un onglet qui diffuse du son (musique, appel…).
+        let audible = unsafe {
+            tab.core
+                .cast::<ICoreWebView2_8>()
+                .ok()
+                .and_then(|c8| {
+                    let mut playing = BOOL::default();
+                    c8.IsDocumentPlayingAudio(&mut playing).ok().map(|()| playing.as_bool())
+                })
+                .unwrap_or(false)
+        };
+        if audible {
+            return;
+        }
+        tab.suspended = true;
+        // SAFETY: appel COM sur une WebView vivante.
+        unsafe {
+            if let Ok(core3) = tab.core.cast::<ICoreWebView2_3>() {
+                let _ = core3.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(()))));
+            }
+        }
+    }
+
+    /// Réveille un onglet suspendu avant son affichage.
+    fn resume_tab(&mut self, id: TabId) {
+        let Some(tab) = self.tabs.get_mut(&id) else { return };
+        if !tab.suspended {
+            return;
+        }
+        tab.suspended = false;
+        // SAFETY: appel COM sur une WebView vivante.
+        unsafe {
+            if let Ok(core3) = tab.core.cast::<ICoreWebView2_3>() {
+                let _ = core3.Resume();
+            }
+        }
+    }
+
+    fn suspend_background_tabs(&mut self) {
+        let active = self.active;
+        let ids: Vec<TabId> = self.tabs.keys().copied().filter(|&id| Some(id) != active).collect();
+        for id in ids {
+            self.suspend_tab(id);
+        }
     }
 
     /// Applique le mode d'affichage PC ou Mobile (User-Agent + métriques CDP + tactile)
@@ -953,7 +1305,7 @@ impl Engine {
             }
             return Ok(());
         }
-        let args = browser_args(&self.config.gpu, self.smooth_scrolling);
+        let args = browser_args(&self.config.gpu, self.smooth_scrolling, &self.config.engine_flags);
         self.ensure_context()?;
         let bounds = self.panel_bounds();
         let (width, height) = self.panel_size.unwrap_or_else(|| {
@@ -1053,8 +1405,14 @@ impl Engine {
         }
         self.attach_side_panel_events(id, &core, &controller);
         self.apply_side_panel_mode(&core, mobile);
+        self.apply_tracking_prevention(&core);
+        self.apply_default_bg(&webview);
+        self.apply_memory_target(&core);
+        self.apply_reduced_motion(&core);
+        let runtime_script_id = Rc::new(RefCell::new(None));
+        self.install_runtime_script(&core, &runtime_script_id);
         Self::apply_controller_bounds(&webview, width, height);
-        self.side_panels.insert(id, SidePanelTab { webview, core: core.clone(), mobile });
+        self.side_panels.insert(id, SidePanelTab { webview, core: core.clone(), mobile, runtime_script_id });
         if !background {
             self.activate_side_panel(id);
         }
@@ -1329,7 +1687,7 @@ impl Engine {
     /// en haut à droite de la zone de page, sous son icône de barre d'outils.
     fn open_extension_popup(&mut self, url: &str, right_x: i32) {
         self.extension_popup = None;
-        let args = browser_args(&self.config.gpu, self.smooth_scrolling);
+        let args = browser_args(&self.config.gpu, self.smooth_scrolling, &self.config.engine_flags);
         if self.context.is_none() {
             let mut name = data_folder(&self.config.gpu, self.smooth_scrolling);
             if self.config.private {
@@ -1724,6 +2082,32 @@ impl Engine {
                 )?;
             }
 
+            let shared = shared_ref.clone();
+            core.add_NavigationCompleted(
+                &NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    let mut ok = BOOL::default();
+                    let _ = args.IsSuccess(&mut ok);
+                    if let Some(orig_http) = shared.https_upgraded.borrow_mut().remove(&id)
+                        && !ok.as_bool()
+                    {
+                        if let Some(host) = url::Url::parse(&orig_http)
+                            .ok()
+                            .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+                        {
+                            shared.https_fallback_hosts.borrow_mut().insert(host);
+                        }
+                        let _ = shared.proxy.send_event(UserEvent::RedirectTab {
+                            id,
+                            url: orig_http,
+                            original_http: None,
+                        });
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+
             // Toutes les requêtes passent par le bloqueur, y compris celles
             // des cadres et des workers quand WebView2 le permet.
             let filter = HSTRING::from("*");
@@ -1754,11 +2138,16 @@ impl Engine {
         if !self.tabs.contains_key(&id) {
             return;
         }
-        if let Some(previous) = self.active.replace(id).filter(|previous| *previous != id)
-            && let Some(tab) = self.tabs.get(&previous)
-        {
-            let _ = tab.webview.set_visible(false);
+        let suspend_bg = self.shared.performance.borrow().suspend_background_tabs;
+        if let Some(previous) = self.active.replace(id).filter(|previous| *previous != id) {
+            if let Some(tab) = self.tabs.get(&previous) {
+                let _ = tab.webview.set_visible(false);
+            }
+            if suspend_bg {
+                self.suspend_tab(previous);
+            }
         }
+        self.resume_tab(id);
         let bounds = self.full_bounds();
         if let Some(tab) = self.tabs.get(&id) {
             let _ = tab.webview.set_bounds(bounds);
@@ -1771,6 +2160,7 @@ impl Engine {
         self.tabs.remove(&id);
         self.shared.blocked.borrow_mut().remove(&id);
         self.shared.documents.borrow_mut().remove(&id);
+        self.shared.https_upgraded.borrow_mut().remove(&id);
         if self.active == Some(id) {
             self.active = None;
         }
@@ -1849,9 +2239,11 @@ impl Engine {
                 let theme = if dark { wry::Theme::Dark } else { wry::Theme::Light };
                 for tab in self.tabs.values() {
                     let _ = tab.webview.set_theme(theme);
+                    self.apply_default_bg(&tab.webview);
                 }
                 for panel in self.side_panels.values() {
                     let _ = panel.webview.set_theme(theme);
+                    self.apply_default_bg(&panel.webview);
                 }
             },
             ShellMsg::SetAdblock { enabled, lists } => {
@@ -2023,6 +2415,26 @@ impl Engine {
                     self.panel_active = None;
                 }
             },
+            ShellMsg::SetPrivacy(privacy) => {
+                *self.shared.privacy.borrow_mut() = privacy;
+                self.broadcast_runtime_state();
+            },
+            ShellMsg::SetPerformance(perf) => {
+                let suspend = perf.suspend_background_tabs;
+                *self.shared.performance.borrow_mut() = perf;
+                self.broadcast_runtime_state();
+                if !suspend {
+                    let ids: Vec<TabId> = self.tabs.keys().copied().collect();
+                    for id in ids {
+                        self.resume_tab(id);
+                    }
+                }
+            },
+            ShellMsg::SetDarkMode(dark) => {
+                *self.shared.dark_mode.borrow_mut() = dark;
+                self.broadcast_runtime_state();
+            },
+            ShellMsg::SuspendBackgroundTabs => self.suspend_background_tabs(),
             ShellMsg::Shutdown => {},
         }
     }
@@ -2072,7 +2484,24 @@ impl Engine {
                 for (id, webview) in popups {
                     let _ = webview.set_bounds(bounds);
                     let core = webview.webview();
-                    self.tabs.insert(id, Tab { webview, core });
+                    self.apply_tracking_prevention(&core);
+                    self.apply_default_bg(&webview);
+                    self.apply_memory_target(&core);
+                    self.apply_reduced_motion(&core);
+                    let runtime_script_id = Rc::new(RefCell::new(None));
+                    self.install_runtime_script(&core, &runtime_script_id);
+                    self.tabs.insert(id, Tab { webview, core, runtime_script_id, suspended: false });
+                }
+            },
+            UserEvent::RedirectTab { id, url, original_http } => {
+                if let Some(orig) = original_http {
+                    self.shared.https_upgraded.borrow_mut().insert(id, orig);
+                } else {
+                    self.shared.https_upgraded.borrow_mut().remove(&id);
+                }
+                if let Some(tab) = self.tabs.get(&id) {
+                    self.shared.navigation_started(id, url.clone());
+                    let _ = unsafe { tab.core.Navigate(&HSTRING::from(url.as_str())) };
                 }
             },
             UserEvent::CloseTab { id } => {
@@ -2140,9 +2569,11 @@ mod tests {
 
     #[test]
     fn options_and_data_folders_follow_the_gpu_and_scrolling() {
-        assert_eq!(browser_args("auto", true), "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection");
-        assert!(browser_args("high_performance", true).ends_with("--force_high_performance_gpu"));
-        assert!(browser_args("power_saving", false).contains("--force_low_power_gpu --disable-smooth-scrolling"));
+        assert_eq!(browser_args("auto", true, ""), "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection");
+        assert!(browser_args("high_performance", true, "").ends_with("--force_high_performance_gpu"));
+        assert!(browser_args("power_saving", false, "").contains("--force_low_power_gpu --disable-smooth-scrolling"));
+        assert!(browser_args("auto", true, "gpu_raster,webrtc_block").contains("--enable-gpu-rasterization"));
+        assert!(browser_args("auto", true, "no_hw_accel").contains("--disable-gpu"));
         assert_eq!(data_folder("auto", true), "webview2");
         assert_eq!(data_folder("high_performance", false), "webview2-hp-noss");
     }

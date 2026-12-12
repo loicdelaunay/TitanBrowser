@@ -6,6 +6,7 @@
 //! [`EngineMsg::Hello`] avec le jeton reçu par variable d'environnement, sinon
 //! le shell ferme la connexion.
 
+use std::collections::BTreeMap;
 use std::io::{self, BufRead, Write};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -36,6 +37,238 @@ pub const ENV_EXTENSIONS: &str = "TITANFOX_EXTENSIONS";
 /// Variable d'environnement : port du serveur de débogage distant (protocole
 /// des outils de développement de Firefox). Absente : serveur coupé.
 pub const ENV_DEVTOOLS_PORT: &str = "TITANFOX_DEVTOOLS_PORT";
+/// Variable d'environnement : options de démarrage du moteur (accélération GPU,
+/// rasterisation, limitation arrière-plan, WebRTC).
+pub const ENV_ENGINE_FLAGS: &str = "TITANFOX_ENGINE_FLAGS";
+
+/// Niveau de prévention du pistage intégrée (WebView2 / Brave-like).
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackingLevel {
+    Off,
+    Basic,
+    #[default]
+    Balanced,
+    Strict,
+}
+
+/// Niveau de protection contre l'empreinte numérique (Canvas, WebGL, Audio, Navigator).
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FingerprintLevel {
+    Off,
+    #[default]
+    Standard,
+    Strict,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_100() -> u8 {
+    100
+}
+
+/// Réglages de confidentialité avancés (style Brave Shields).
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct PrivacyConfig {
+    pub tracking_prevention: TrackingLevel,
+    #[serde(default = "default_true")]
+    pub strip_tracking_params: bool,
+    #[serde(default = "default_true")]
+    pub upgrade_https: bool,
+    pub fingerprint_protection: FingerprintLevel,
+    #[serde(default = "default_true")]
+    pub send_gpc: bool,
+    #[serde(default = "default_true")]
+    pub send_dnt: bool,
+    #[serde(default = "default_true")]
+    pub strict_referrer: bool,
+    #[serde(default)]
+    pub block_third_party_cookies: bool,
+    #[serde(default)]
+    pub block_third_party_scripts: bool,
+    #[serde(default = "default_true")]
+    pub block_beacons: bool,
+    #[serde(default)]
+    pub block_webrtc_leak: bool,
+}
+
+impl Default for PrivacyConfig {
+    fn default() -> Self {
+        Self {
+            tracking_prevention: TrackingLevel::Balanced,
+            strip_tracking_params: true,
+            upgrade_https: true,
+            fingerprint_protection: FingerprintLevel::Standard,
+            send_gpc: true,
+            send_dnt: true,
+            strict_referrer: true,
+            block_third_party_cookies: false,
+            block_third_party_scripts: false,
+            block_beacons: true,
+            block_webrtc_leak: false,
+        }
+    }
+}
+
+/// Réglages de performances du navigateur et du rendu des pages.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct PerformanceConfig {
+    /// Demande à WebView2 de réduire activement son empreinte RAM.
+    #[serde(default)]
+    pub low_memory_mode: bool,
+    /// Suspend nativement les onglets en arrière-plan (`TrySuspend` / `Resume`).
+    #[serde(default = "default_true")]
+    pub suspend_background_tabs: bool,
+    /// Réduit les animations CSS / transitions (`prefers-reduced-motion`).
+    #[serde(default)]
+    pub reduced_motion: bool,
+    /// Active le chargement différé des images et iframes hors écran (`loading="lazy"`).
+    #[serde(default = "default_true")]
+    pub lazy_media: bool,
+    /// Empêche la lecture automatique des vidéos / sons tant que l'utilisateur n'interagit pas.
+    #[serde(default)]
+    pub block_autoplay: bool,
+    /// Accélération matérielle GPU (prise en compte au redémarrage du moteur).
+    #[serde(default = "default_true")]
+    pub hardware_acceleration: bool,
+    /// Rasterisation GPU + Zero-Copy pour un défilement plus fluide.
+    #[serde(default = "default_true")]
+    pub gpu_rasterization: bool,
+    /// Limite les timers et l'activité CPU des onglets en arrière-plan.
+    #[serde(default = "default_true")]
+    pub background_throttling: bool,
+    /// Préchargement DNS des liens pour accélérer la navigation.
+    #[serde(default = "default_true")]
+    pub dns_prefetch: bool,
+}
+
+impl Default for PerformanceConfig {
+    fn default() -> Self {
+        Self {
+            low_memory_mode: false,
+            suspend_background_tabs: true,
+            reduced_motion: false,
+            lazy_media: true,
+            block_autoplay: false,
+            hardware_acceleration: true,
+            gpu_rasterization: true,
+            background_throttling: true,
+            dns_prefetch: true,
+        }
+    }
+}
+
+/// Algorithme de passage en thème sombre d'une page (inspiré de Dark Reader).
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DarkModeMode {
+    /// Analyse rapide des styles, variables CSS et luminances (préserve images et couleurs de marque).
+    #[default]
+    Dynamic,
+    /// Filtre GPU ultra-rapide (`invert + hue-rotate`) avec double inversion des médias.
+    Filter,
+    /// Filtre GPU adouci avec contraste velouté et protection des médias.
+    FilterPlus,
+    /// Feuille CSS sombre statique instantanée (zéro parcours DOM).
+    Static,
+    /// Atténuation douce de l'éblouissement sans inverser les couleurs.
+    Dim,
+}
+
+impl DarkModeMode {
+    pub const ALL: [(Self, &'static str); 5] = [
+        (Self::Dynamic, "Dynamique"),
+        (Self::Filter, "Filtre"),
+        (Self::FilterPlus, "Filtre+"),
+        (Self::Static, "Statique"),
+        (Self::Dim, "Atténué"),
+    ];
+
+    pub fn label(self) -> &'static str {
+        Self::ALL.iter().find(|(m, _)| *m == self).map_or("Dynamique", |(_, l)| l)
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Dynamic => "Analyse intelligente des fonds clairs et variables CSS tout en préservant photos et vidéos.",
+            Self::Filter => "Inversion GPU instantanée (0 % CPU) avec double inversion automatique des images et vidéos.",
+            Self::FilterPlus => "Filtre GPU adouci aux noirs veloutés et teinte légèrement chaude.",
+            Self::Static => "Thème sombre CSS statique ultra-léger, idéal pour wikis et documentations.",
+            Self::Dim => "Réduit l'éblouissement blanc en douceur sans modifier la palette du site.",
+        }
+    }
+}
+
+/// Comportement mémorisé du mode sombre pour un site précis.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SiteDarkMode {
+    /// Suit le réglage global et l'auto-détection des sites déjà sombres.
+    #[default]
+    Auto,
+    /// Force toujours le mode sombre sur ce site.
+    ForceOn,
+    /// Laisse toujours ce site dans son apparence d'origine.
+    ForceOff,
+}
+
+/// Règle enregistrée par nom d'hôte pour le module Mode sombre.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct SiteDarkRule {
+    pub state: SiteDarkMode,
+    pub mode: Option<DarkModeMode>,
+    pub brightness: Option<u8>,
+    pub contrast: Option<u8>,
+    pub sepia: Option<u8>,
+    pub grayscale: Option<u8>,
+}
+
+/// Configuration active du module Mode sombre + anti-flashs blancs transmise au moteur.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct DarkModeConfig {
+    /// Mode sombre global actuellement actif (manuel ou dans la plage horaire).
+    pub active_now: bool,
+    /// Ne modifie que les sites détectés comme clairs / blancs.
+    #[serde(default = "default_true")]
+    pub auto_detect_dark: bool,
+    /// Bloque les flashs blancs au chargement et atténue les pages excessivement blanches.
+    #[serde(default)]
+    pub anti_white_flash: bool,
+    pub mode: DarkModeMode,
+    #[serde(default = "default_100")]
+    pub brightness: u8,
+    #[serde(default = "default_100")]
+    pub contrast: u8,
+    #[serde(default)]
+    pub sepia: u8,
+    #[serde(default)]
+    pub grayscale: u8,
+    #[serde(default)]
+    pub sites: BTreeMap<String, SiteDarkRule>,
+}
+
+impl Default for DarkModeConfig {
+    fn default() -> Self {
+        Self {
+            active_now: false,
+            auto_detect_dark: true,
+            anti_white_flash: false,
+            mode: DarkModeMode::Dynamic,
+            brightness: 100,
+            contrast: 100,
+            sepia: 0,
+            grayscale: 0,
+            sites: BTreeMap::new(),
+        }
+    }
+}
 
 /// Identifiant d'onglet. Le shell alloue les identifiants sous
 /// [`ENGINE_TAB_ID_BASE`], le moteur ceux au-dessus (onglets ouverts par une
@@ -145,6 +378,14 @@ pub enum ShellMsg {
     SidePanelReload { id: u64 },
     /// Ferme (met en veille ou supprime) la WebView d'un panneau latéral.
     CloseSidePanel { id: u64 },
+    /// Met à jour les protections de confidentialité (style Brave Shields).
+    SetPrivacy(PrivacyConfig),
+    /// Met à jour les réglages de performances du moteur.
+    SetPerformance(PerformanceConfig),
+    /// Met à jour le module Mode sombre automatique et la protection anti-flashs blancs.
+    SetDarkMode(DarkModeConfig),
+    /// Suspend immédiatement les onglets inactifs en arrière-plan pour libérer la RAM.
+    SuspendBackgroundTabs,
     Shutdown,
 }
 
@@ -376,6 +617,19 @@ pub enum EngineMsg {
     SidePanelFavicon {
         id: u64,
         png: Option<String>,
+    },
+    /// Couleur dominante / `theme-color` de la page (0xRRGGBB), pour teinter l'onglet.
+    ThemeColor {
+        id: TabId,
+        color: Option<u32>,
+    },
+    /// Rapport en direct du module Mode sombre pour l'onglet (site déjà sombre, appliqué, anti-flash).
+    DarkModeReport {
+        id: TabId,
+        host: String,
+        page_is_dark: bool,
+        applied: bool,
+        anti_flash_triggered: bool,
     },
 }
 

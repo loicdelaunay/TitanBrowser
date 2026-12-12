@@ -7438,6 +7438,8 @@ dependencies = [
  "image",
  "log",
  "rusqlite",
+ "serde",
+ "serde_json",
  "titanfox-host",
  "titanfox-ipc",
  "ureq",

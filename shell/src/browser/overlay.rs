@@ -117,6 +117,8 @@ pub(super) enum OverlayKind {
     AppMenu,
     /// Bloqueur de publicités de l'onglet actif.
     Adblock,
+    /// Panneau du module Mode sombre / anti-flashs blancs.
+    DarkMode,
     /// Menu contextuel d'un onglet.
     Tab(TabId),
     /// Menu contextuel d'un favori de la barre.
@@ -150,6 +152,7 @@ pub(super) enum OverlayKind {
 pub(super) enum Tag {
     AppMenu,
     Adblock,
+    DarkMode,
     Downloads,
     Extensions,
     Other,
@@ -160,6 +163,7 @@ impl OverlayKind {
         match self {
             Self::AppMenu => Tag::AppMenu,
             Self::Adblock => Tag::Adblock,
+            Self::DarkMode => Tag::DarkMode,
             Self::Downloads => Tag::Downloads,
             Self::Extensions => Tag::Extensions,
             _ => Tag::Other,
@@ -302,6 +306,7 @@ impl Browser {
         let (position, anchor) = (overlay.position, overlay.anchor);
         let panel = match &overlay.kind {
             OverlayKind::Adblock => self.render_adblock_panel(window, cx),
+            OverlayKind::DarkMode => self.render_dark_mode_panel(window, cx),
             OverlayKind::Downloads => self.render_downloads_panel(cx),
             OverlayKind::Extensions => self.render_extensions_panel(cx),
             OverlayKind::GroupEditor(gid) => self.render_group_editor(*gid, cx),
@@ -340,6 +345,7 @@ impl Browser {
             OverlayKind::ExtensionItem(id) => self.extension_item_menu(id.clone()),
             OverlayKind::SidePanelItem(id) => self.side_panel_item_menu(*id),
             OverlayKind::Adblock
+            | OverlayKind::DarkMode
             | OverlayKind::Select(_)
             | OverlayKind::Downloads
             | OverlayKind::Extensions

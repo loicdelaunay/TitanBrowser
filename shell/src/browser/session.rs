@@ -76,7 +76,11 @@ impl Browser {
                         .tabs
                         .get(this.active)
                         .is_some_and(|t| t.content == TabContent::Page(InternalPage::NewTab));
-                    if this.hibernate_idle_tabs() | this.hibernate_idle_side_panels() || on_home {
+                    if this.hibernate_idle_tabs()
+                        | this.hibernate_idle_side_panels()
+                        | this.sync_dark_mode_schedule()
+                        || on_home
+                    {
                         cx.notify();
                     }
                 });
@@ -111,6 +115,23 @@ impl Browser {
             self.hibernate(index, false);
         }
         !idle.is_empty()
+    }
+
+    /// Met immédiatement en veille tous les onglets inactifs éligibles et renvoie leur nombre.
+    pub(super) fn hibernate_all_inactive_tabs(&mut self) -> usize {
+        let targets: Vec<usize> = (0..self.tabs.len())
+            .filter(|&index| {
+                let tab = &self.tabs[index];
+                index != self.active && tab.in_engine && !tab.keep_awake && !(tab.audible && !tab.muted)
+            })
+            .collect();
+        let mut count = 0;
+        for index in targets {
+            if self.hibernate(index, false) {
+                count += 1;
+            }
+        }
+        count
     }
 
     /// Retire la page du moteur ; elle sera rechargée à l'affichage.

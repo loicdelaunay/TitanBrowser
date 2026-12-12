@@ -13,6 +13,8 @@
 mod app;
 #[cfg(windows)]
 mod lists;
+#[cfg(windows)]
+mod scripts;
 
 use std::process::ExitCode;
 

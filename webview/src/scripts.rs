@@ -1,0 +1,1021 @@
+//! Moteur de scripts injectés et filtres réseau côté WebView2 :
+//! - Confidentialité avancée (nettoyage d'URL, HTTPS-First, anti-fingerprinting, GPC/DNT, WebRTC).
+//! - Tweaks de performances (chargement différé, blocage autoplay, animations réduites).
+//! - Extraction de la couleur de thème de la page (`theme-color` / en-tête) pour colorer les onglets.
+//! - Module Mode sombre haute performance (5 modes style Dark Reader) et protection anti-flashs blancs.
+
+use std::net::IpAddr;
+
+use serde::Serialize;
+use titanfox_ipc::{DarkModeConfig, PerformanceConfig, PrivacyConfig};
+use url::Url;
+
+/// Paramètres de suivi connus retirés automatiquement des URLs lors de la navigation.
+const TRACKING_PARAMS: &[&str] = &[
+    "utm_source",
+    "utm_medium",
+    "utm_campaign",
+    "utm_term",
+    "utm_content",
+    "utm_id",
+    "utm_name",
+    "utm_reader",
+    "utm_viz_id",
+    "utm_pubreferrer",
+    "utm_swu",
+    "fbclid",
+    "gclid",
+    "dclid",
+    "gbraid",
+    "wbraid",
+    "msclkid",
+    "yclid",
+    "_openstat",
+    "mc_cid",
+    "mc_eid",
+    "igshid",
+    "igsh",
+    "si",
+    "_hsenc",
+    "_hsmi",
+    "mkt_tok",
+    "vero_id",
+    "vero_conv",
+    "oly_enc_id",
+    "oly_anon_id",
+    "ref_src",
+    "ref_url",
+    "s_kwcid",
+    "spm",
+    "sc_cid",
+    "wickedid",
+    "twclid",
+    "ttclid",
+    "li_fat_id",
+    "epik",
+    "pk_campaign",
+    "pk_kwd",
+    "pk_source",
+    "pk_medium",
+    "pk_content",
+    "mtm_campaign",
+    "mtm_kwd",
+    "mtm_source",
+    "mtm_medium",
+    "mtm_content",
+    "hsa_acc",
+    "hsa_cam",
+    "hsa_grp",
+    "hsa_ad",
+    "hsa_src",
+    "hsa_net",
+    "hsa_ver",
+    "hsa_la",
+    "hsa_ol",
+    "hsa_kw",
+    "hsa_mt",
+    "hsa_tgt",
+    "rb_clickid",
+    "s_cid",
+    "ml_subscriber",
+    "ml_subscriber_hash",
+    "irclickid",
+];
+
+fn is_tracking_param(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("utm_") || TRACKING_PARAMS.contains(&lower.as_str())
+}
+
+/// Nettoie les paramètres de suivi d'une URL HTTP(S) ; renvoie `Some(url_nettoyée)`
+/// uniquement si au moins un paramètre a été retiré.
+pub fn strip_tracking_params(raw: &str) -> Option<String> {
+    let mut parsed = Url::parse(raw).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.query().is_none() {
+        return None;
+    }
+    let pairs: Vec<(String, String)> = parsed.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+    let kept: Vec<(String, String)> = pairs.iter().filter(|(k, _)| !is_tracking_param(k)).cloned().collect();
+    if kept.len() == pairs.len() {
+        return None;
+    }
+    if kept.is_empty() {
+        parsed.set_query(None);
+    } else {
+        let mut ser = parsed.query_pairs_mut();
+        ser.clear();
+        for (k, v) in kept {
+            ser.append_pair(&k, &v);
+        }
+    }
+    Some(parsed.to_string())
+}
+
+/// Vrai pour une adresse locale ou LAN (jamais forcée en HTTPS).
+fn is_local_host(host: &str) -> bool {
+    let lower = host.to_ascii_lowercase();
+    if lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".lan")
+        || lower.ends_with(".internal")
+        || !lower.contains('.')
+    {
+        return true;
+    }
+    let stripped = lower.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = stripped.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+            IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
+        };
+    }
+    false
+}
+
+/// Met une URL `http://` à niveau vers `https://` pour les hôtes publics.
+pub fn upgrade_to_https(raw: &str) -> Option<String> {
+    let mut parsed = Url::parse(raw).ok()?;
+    if parsed.scheme() != "http" {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    if is_local_host(host) {
+        return None;
+    }
+    parsed.set_scheme("https").ok()?;
+    Some(parsed.to_string())
+}
+
+/// Domaine enregistrable approximatif (eTLD+1) pour distinguer 1ère et 3ème partie.
+fn base_domain(host: &str) -> String {
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    let parts: Vec<&str> = lower.split('.').collect();
+    if parts.len() <= 2 {
+        return lower;
+    }
+    const TWO_PART_TLDS: &[&str] = &[
+        "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au", "co.jp", "ne.jp", "or.jp",
+        "com.br", "com.mx", "co.nz", "co.za", "co.kr", "com.cn", "com.tw", "com.hk", "co.in", "com.tr",
+    ];
+    let tail2 = format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1]);
+    if TWO_PART_TLDS.contains(&tail2.as_str()) && parts.len() >= 3 {
+        format!("{}.{tail2}", parts[parts.len() - 3])
+    } else {
+        tail2
+    }
+}
+
+/// Vrai si `req_url` appartient à un autre domaine enregistrable que `page_url`.
+pub fn is_third_party(req_url: &str, page_url: &str) -> bool {
+    let (Ok(req), Ok(page)) = (Url::parse(req_url), Url::parse(page_url)) else {
+        return false;
+    };
+    let (Some(rh), Some(ph)) = (req.host_str(), page.host_str()) else {
+        return false;
+    };
+    base_domain(rh) != base_domain(ph)
+}
+
+/// Réduit un `Referer` à son origine (`https://exemple.fr/`) pour ne pas exposer le chemin aux tiers.
+pub fn origin_only(raw: &str) -> Option<String> {
+    let parsed = Url::parse(raw).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let origin = parsed.origin().ascii_serialization();
+    (origin != "null").then(|| format!("{origin}/"))
+}
+
+#[derive(Serialize)]
+struct RuntimeState<'a> {
+    privacy: &'a PrivacyConfig,
+    performance: &'a PerformanceConfig,
+    dark: &'a DarkModeConfig,
+}
+
+/// JSON de l'état courant envoyé au script de page (création ou mise à jour en direct).
+pub fn serialize_state(privacy: &PrivacyConfig, performance: &PerformanceConfig, dark: &DarkModeConfig) -> String {
+    serde_json::to_string(&RuntimeState { privacy, performance, dark }).unwrap_or_else(|_| "{}".into())
+}
+
+/// Script complet enregistré via `AddScriptToExecuteOnDocumentCreated` :
+/// s'exécute avant le premier rendu de chaque document (anti-flash, anti-empreinte,
+/// extraction `theme-color`, mode sombre 5 moteurs et tweaks de performances).
+pub fn build_document_script(privacy: &PrivacyConfig, performance: &PerformanceConfig, dark: &DarkModeConfig) -> String {
+    let json = serialize_state(privacy, performance, dark);
+    format!("window.__TF_INITIAL_STATE__ = {json};\n{RUNTIME_JS}")
+}
+
+/// Appel léger pour mettre à jour un onglet déjà chargé sans le recharger.
+pub fn build_live_update_script(privacy: &PrivacyConfig, performance: &PerformanceConfig, dark: &DarkModeConfig) -> String {
+    let json = serialize_state(privacy, performance, dark);
+    format!("if (typeof window.__tfApplyState === 'function') {{ window.__tfApplyState({json}); }}")
+}
+
+const RUNTIME_JS: &str = r#"(() => {
+  if (window.__titanfoxRuntimeInstalled) {
+    if (typeof window.__tfApplyState === 'function' && window.__TF_INITIAL_STATE__) {
+      window.__tfApplyState(window.__TF_INITIAL_STATE__);
+    }
+    return;
+  }
+  window.__titanfoxRuntimeInstalled = true;
+
+  const isWeb = /^https?:/i.test(location.protocol);
+  const post = (msg) => {
+    try {
+      if (window.ipc && typeof window.ipc.postMessage === 'function') {
+        window.ipc.postMessage(msg);
+      }
+    } catch (_) {}
+  };
+
+  let state = window.__TF_INITIAL_STATE__ || {};
+  let userInteracted = false;
+  const markInteracted = () => { userInteracted = true; };
+  document.addEventListener('pointerdown', markInteracted, { capture: true, passive: true });
+  document.addEventListener('keydown', markInteracted, { capture: true, passive: true });
+
+  // =========================================================================
+  // 1. CONFIDENTIALITÉ (Anti-fingerprinting, GPC, DNT, Beacons, WebRTC)
+  // =========================================================================
+  let privacyBooted = false;
+  function applyPrivacyBoot(p) {
+    if (privacyBooted || !p || !isWeb) return;
+    privacyBooted = true;
+    try {
+      if (p.send_gpc) {
+        Object.defineProperty(Navigator.prototype, 'globalPrivacyControl', {
+          get: () => true,
+          configurable: true,
+        });
+      }
+      if (p.send_dnt) {
+        Object.defineProperty(Navigator.prototype, 'doNotTrack', {
+          get: () => '1',
+          configurable: true,
+        });
+      }
+      if (p.block_beacons && typeof Navigator.prototype.sendBeacon === 'function') {
+        Navigator.prototype.sendBeacon = function() { return true; };
+      }
+      if (p.block_webrtc_leak && typeof window.RTCPeerConnection === 'function') {
+        const OrigRTC = window.RTCPeerConnection;
+        window.RTCPeerConnection = function(cfg, constraints) {
+          const next = Object.assign({}, cfg || {}, { iceTransportPolicy: 'relay' });
+          return new OrigRTC(next, constraints);
+        };
+        window.RTCPeerConnection.prototype = OrigRTC.prototype;
+      }
+      const fp = p.fingerprint_protection || 'off';
+      if (fp === 'standard' || fp === 'strict') {
+        const strict = fp === 'strict';
+        const seed = (Math.floor(Math.random() * 0x7fffffff) || 1337) & 0x7fffffff;
+        const hashBit = (idx) => (((seed ^ (idx * 2654435761)) >>> 16) & 1) ? 1 : -1;
+
+        // Canvas 2D anti-fingerprinting (bruit LSB déterministe sur la session)
+        const origGetImageData = CanvasRenderingContext2D.prototype.getImageData;
+        CanvasRenderingContext2D.prototype.getImageData = function(sx, sy, sw, sh) {
+          const img = origGetImageData.call(this, sx, sy, sw, sh);
+          try {
+            const d = img.data;
+            const step = Math.max(4, Math.floor(d.length / 128) & ~3);
+            for (let i = 0; i < d.length; i += step) {
+              if (d[i + 3] > 0) d[i] = Math.max(0, Math.min(255, d[i] + hashBit(i)));
+            }
+          } catch (_) {}
+          return img;
+        };
+        const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+        HTMLCanvasElement.prototype.toDataURL = function() {
+          try {
+            if (this.width > 0 && this.height > 0 && this.width <= 1024 && this.height <= 1024) {
+              const ctx = this.getContext('2d');
+              if (ctx) {
+                const px = origGetImageData.call(ctx, 0, 0, 1, 1);
+                if (px.data[3] > 0) {
+                  px.data[0] = Math.max(0, Math.min(255, px.data[0] + hashBit(7)));
+                  ctx.putImageData(px, 0, 0);
+                }
+              }
+            }
+          } catch (_) {}
+          return origToDataURL.apply(this, arguments);
+        };
+
+        // WebGL vendor / renderer masking
+        const patchWebGL = (Proto) => {
+          if (!Proto || !Proto.prototype || !Proto.prototype.getParameter) return;
+          const orig = Proto.prototype.getParameter;
+          Proto.prototype.getParameter = function(param) {
+            if (param === 0x9245) return 'Google Inc. (Generic)';
+            if (param === 0x9246) return strict ? 'ANGLE (Generic GPU Direct3D11)' : 'ANGLE (Direct3D11 vs_5_0 ps_5_0)';
+            return orig.call(this, param);
+          };
+        };
+        patchWebGL(window.WebGLRenderingContext);
+        patchWebGL(window.WebGL2RenderingContext);
+
+        // AudioBuffer micro-noise
+        if (window.AudioBuffer && AudioBuffer.prototype.getChannelData) {
+          const origChan = AudioBuffer.prototype.getChannelData;
+          AudioBuffer.prototype.getChannelData = function(channel) {
+            const data = origChan.call(this, channel);
+            if (!data.__tfNoised) {
+              try {
+                const stride = Math.max(1, Math.floor(data.length / 64));
+                for (let i = 0; i < data.length; i += stride) {
+                  data[i] += hashBit(i + channel) * 1e-7;
+                }
+                Object.defineProperty(data, '__tfNoised', { value: true });
+              } catch (_) {}
+            }
+            return data;
+          };
+        }
+
+        // Normalisation matériel (CPU / RAM / plugins)
+        Object.defineProperty(Navigator.prototype, 'hardwareConcurrency', {
+          get: () => (strict ? 2 : 4),
+          configurable: true,
+        });
+        if ('deviceMemory' in Navigator.prototype) {
+          Object.defineProperty(Navigator.prototype, 'deviceMemory', {
+            get: () => (strict ? 4 : 8),
+            configurable: true,
+          });
+        }
+        if (strict) {
+          try {
+            Object.defineProperty(Screen.prototype, 'availWidth', { get: () => screen.width, configurable: true });
+            Object.defineProperty(Screen.prototype, 'availHeight', { get: () => screen.height, configurable: true });
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+  }
+
+  // =========================================================================
+  // 2. PERFORMANCES (Animations réduites, Lazy media, Anti-autoplay)
+  // =========================================================================
+  function ensureStyle(id, css) {
+    let el = document.getElementById(id);
+    if (!css) {
+      if (el) el.remove();
+      return;
+    }
+    if (!el) {
+      el = document.createElement('style');
+      el.id = id;
+      (document.head || document.documentElement).appendChild(el);
+    }
+    if (el.textContent !== css) el.textContent = css;
+  }
+
+  function applyPerformance(perf) {
+    if (!perf || !isWeb) return;
+    ensureStyle(
+      '__tf_reduced_motion',
+      perf.reduced_motion
+        ? '*, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }'
+        : ''
+    );
+    if (perf.lazy_media && document.body) {
+      const vh = window.innerHeight || 900;
+      const imgs = document.querySelectorAll('img:not([loading]), iframe:not([loading])');
+      for (let i = 0; i < imgs.length && i < 200; i++) {
+        const el = imgs[i];
+        try {
+          const rect = el.getBoundingClientRect();
+          if (rect.top > vh * 1.15) {
+            el.setAttribute('loading', 'lazy');
+            if (el.tagName === 'IMG' && !el.hasAttribute('decoding')) {
+              el.setAttribute('decoding', 'async');
+            }
+          }
+        } catch (_) {}
+      }
+    }
+    if (perf.block_autoplay && !userInteracted && document.body) {
+      const media = document.querySelectorAll('video, audio');
+      for (const m of media) {
+        try {
+          if (!m.paused && !m.muted) m.pause();
+        } catch (_) {}
+      }
+    }
+  }
+
+  document.addEventListener('play', (e) => {
+    const perf = state.performance;
+    if (perf && perf.block_autoplay && !userInteracted) {
+      const t = e.target;
+      if (t && (t.tagName === 'VIDEO' || t.tagName === 'AUDIO') && !t.muted) {
+        try { t.pause(); } catch (_) {}
+      }
+    }
+  }, true);
+
+  // =========================================================================
+  // 3. COULEUR DE THÈME DE LA PAGE (pour colorer l'onglet)
+  // =========================================================================
+  let colorCtx = null;
+  function parseCssColor(value) {
+    if (!value || value === 'transparent' || value === 'rgba(0, 0, 0, 0)') return null;
+    try {
+      if (!colorCtx) {
+        const c = document.createElement('canvas');
+        c.width = 1;
+        c.height = 1;
+        colorCtx = c.getContext('2d', { willReadFrequently: true });
+      }
+      if (!colorCtx) return null;
+      colorCtx.clearRect(0, 0, 1, 1);
+      colorCtx.fillStyle = 'rgba(0,0,0,0)';
+      colorCtx.fillStyle = value;
+      colorCtx.fillRect(0, 0, 1, 1);
+      const d = colorCtx.getImageData(0, 0, 1, 1).data;
+      if (d[3] < 20) return null;
+      return { r: d[0], g: d[1], b: d[2], a: d[3] / 255 };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function rgbLum(c) {
+    return (0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b) / 255;
+  }
+
+  function rgbSat(c) {
+    const max = Math.max(c.r, c.g, c.b);
+    const min = Math.min(c.r, c.g, c.b);
+    return max === 0 ? 0 : (max - min) / max;
+  }
+
+  let lastSentThemeColor = null;
+  function extractThemeColor() {
+    if (!isWeb || window.top !== window) return;
+    let chosen = null;
+    const metas = document.querySelectorAll('meta[name="theme-color" i]');
+    for (const m of metas) {
+      const media = m.getAttribute('media');
+      if (media) {
+        try { if (!window.matchMedia(media).matches) continue; } catch (_) {}
+      }
+      const c = parseCssColor(m.getAttribute('content'));
+      if (c) { chosen = c; break; }
+    }
+    if (!chosen) {
+      const tile = document.querySelector('meta[name="msapplication-TileColor" i]');
+      if (tile) chosen = parseCssColor(tile.getAttribute('content'));
+    }
+    if (!chosen && document.body) {
+      const candidates = [
+        document.querySelector('header'),
+        document.querySelector('nav'),
+        document.querySelector('[role="banner"]'),
+        document.getElementById('masthead'),
+        document.querySelector('.navbar, .topbar, #header'),
+        document.body,
+        document.documentElement,
+      ];
+      for (const el of candidates) {
+        if (!el) continue;
+        try {
+          const c = parseCssColor(getComputedStyle(el).backgroundColor);
+          if (c && c.a > 0.5) {
+            chosen = c;
+            // On continue si c'est purement blanc/noir neutre sur le header, sauf sur body/html
+            if (el === document.body || el === document.documentElement || rgbSat(c) > 0.14 || (rgbLum(c) > 0.06 && rgbLum(c) < 0.92)) {
+              break;
+            }
+          }
+        } catch (_) {}
+      }
+    }
+    const hex = chosen
+      ? ((1 << 24) | (chosen.r << 16) | (chosen.g << 8) | chosen.b).toString(16).slice(1)
+      : '';
+    if (hex !== lastSentThemeColor) {
+      lastSentThemeColor = hex;
+      post('__tf_theme_color:' + hex);
+    }
+  }
+
+  // =========================================================================
+  // 4. MODE SOMBRE HAUTE PERFORMANCE (Dark Reader intégré) + ANTI-FLASHS BLANCS
+  // =========================================================================
+  function normalizedHost() {
+    return (location.hostname || '').toLowerCase().replace(/^www\./, '');
+  }
+
+  function siteRule(darkCfg) {
+    if (!darkCfg || !darkCfg.sites) return null;
+    const h = normalizedHost();
+    return darkCfg.sites[h] || null;
+  }
+
+  function effectiveParams(darkCfg, rule) {
+    return {
+      state: (rule && rule.state) || 'auto',
+      mode: (rule && rule.mode) || (darkCfg && darkCfg.mode) || 'dynamic',
+      brightness: (rule && rule.brightness != null) ? rule.brightness : ((darkCfg && darkCfg.brightness) || 100),
+      contrast: (rule && rule.contrast != null) ? rule.contrast : ((darkCfg && darkCfg.contrast) || 100),
+      sepia: (rule && rule.sepia != null) ? rule.sepia : ((darkCfg && darkCfg.sepia) || 0),
+      grayscale: (rule && rule.grayscale != null) ? rule.grayscale : ((darkCfg && darkCfg.grayscale) || 0),
+    };
+  }
+
+  function installEarlyAntiFlash(darkCfg) {
+    if (!isWeb || !darkCfg) return;
+    const rule = siteRule(darkCfg);
+    const p = effectiveParams(darkCfg, rule);
+    if (p.state === 'force_off') {
+      ensureStyle('__tf_antiflash', '');
+      return;
+    }
+    if (darkCfg.anti_white_flash || darkCfg.active_now || p.state === 'force_on') {
+      ensureStyle(
+        '__tf_antiflash',
+        'html { background-color: #121418 !important; color-scheme: dark !important; }'
+      );
+    }
+  }
+
+  function measurePageBrightness() {
+    // Mesure rapide sans reflot lourd : on échantillonne html, body et les conteneurs majeurs.
+    let samples = [];
+    const check = (el, weight) => {
+      if (!el) return;
+      try {
+        const cs = getComputedStyle(el);
+        const c = parseCssColor(cs.backgroundColor);
+        if (c && c.a > 0.35) {
+          samples.push({ lum: rgbLum(c), weight });
+        }
+      } catch (_) {}
+    };
+    const root = document.documentElement;
+    const body = document.body;
+    // Vérifie si le site déclare déjà un thème sombre explicite.
+    let declaredDark = false;
+    try {
+      const metaCs = document.querySelector('meta[name="color-scheme" i]');
+      if (metaCs && /^\s*dark\s*$/i.test(metaCs.getAttribute('content') || '')) declaredDark = true;
+      if (root && root.getAttribute('data-theme') && /dark|night/i.test(root.getAttribute('data-theme'))) declaredDark = true;
+      if (root && root.classList && (root.classList.contains('dark') || root.classList.contains('theme-dark'))) declaredDark = true;
+      if (body && body.classList && (body.classList.contains('dark') || body.classList.contains('dark-mode'))) declaredDark = true;
+    } catch (_) {}
+
+    // Retire temporairement notre propre rideau/style pour lire la vraie luminance du site.
+    const af = document.getElementById('__tf_antiflash');
+    const dc = document.getElementById('__tf_dark_css');
+    const dv = document.getElementById('__tf_dark_vars');
+    if (af) af.disabled = true;
+    if (dc) dc.disabled = true;
+    if (dv) dv.disabled = true;
+
+    check(root, 1);
+    check(body, 3);
+    if (body) {
+      const mains = body.querySelectorAll('main, [role="main"], #app, #root, #content, article');
+      for (let i = 0; i < mains.length && i < 4; i++) check(mains[i], 2);
+      // Si body/html sont transparents, le fond navigateur par défaut est blanc (luminance = 1.0).
+      if (samples.length === 0) {
+        const tc = parseCssColor(getComputedStyle(body).color);
+        if (tc && rgbLum(tc) > 0.65 && declaredDark) {
+          samples.push({ lum: 0.1, weight: 2 });
+        } else {
+          samples.push({ lum: 1.0, weight: 2 });
+        }
+      }
+    }
+
+    if (af) af.disabled = false;
+    if (dc) dc.disabled = false;
+    if (dv) dv.disabled = false;
+
+    let sum = 0, totalW = 0;
+    for (const s of samples) { sum += s.lum * s.weight; totalW += s.weight; }
+    const lum = totalW > 0 ? sum / totalW : 1.0;
+    const isDark = lum < 0.36 || (declaredDark && lum < 0.5);
+    const isBlindingWhite = lum >= 0.78;
+    return { lum, isDark, isBlindingWhite };
+  }
+
+  let dynamicObserver = null;
+  let dynamicTimer = 0;
+  const processedNodes = new WeakSet();
+
+  function clearDynamicMarks() {
+    if (dynamicObserver) {
+      dynamicObserver.disconnect();
+      dynamicObserver = null;
+    }
+    if (dynamicTimer) {
+      clearTimeout(dynamicTimer);
+      dynamicTimer = 0;
+    }
+    ensureStyle('__tf_dark_vars', '');
+    try {
+      const marked = document.querySelectorAll('[data-tf-d],[data-tf-t],[data-tf-b],[data-tf-svg]');
+      for (const el of marked) {
+        el.removeAttribute('data-tf-d');
+        el.removeAttribute('data-tf-t');
+        el.removeAttribute('data-tf-b');
+        el.removeAttribute('data-tf-svg');
+      }
+    } catch (_) {}
+  }
+
+  function remapCssVariables() {
+    const overrides = [];
+    const seen = new Set();
+    try {
+      for (const sheet of document.styleSheets) {
+        let rules;
+        try { rules = sheet.cssRules; } catch (_) { continue; }
+        if (!rules) continue;
+        for (let i = 0; i < rules.length && i < 400; i++) {
+          const r = rules[i];
+          if (!r || r.type !== 1) continue;
+          const sel = r.selectorText || '';
+          if (sel !== ':root' && sel !== 'html' && sel !== 'body' && !sel.includes(':root')) continue;
+          const st = r.style;
+          for (let j = 0; j < st.length; j++) {
+            const prop = st[j];
+            if (!prop.startsWith('--') || seen.has(prop)) continue;
+            const val = st.getPropertyValue(prop).trim();
+            if (!val || val.length > 48) continue;
+            const lowProp = prop.toLowerCase();
+            const isBgVar = /(bg|back|surface|canvas|paper|card|modal|panel|header|nav|footer|fill|body)/.test(lowProp);
+            const isTextVar = /(text|fg|fore|ink|font|title|heading|label|body-color)/.test(lowProp);
+            const isBorderVar = /(border|divider|line|outline|stroke)/.test(lowProp);
+            if (!isBgVar && !isTextVar && !isBorderVar) continue;
+            const c = parseCssColor(val);
+            if (!c) continue;
+            const lum = rgbLum(c);
+            const sat = rgbSat(c);
+            if (isBgVar && lum > 0.72 && sat < 0.25) {
+              const target = lum > 0.94 ? '#13161c' : lum > 0.85 ? '#1a1e26' : '#222732';
+              overrides.push(`${prop}: ${target} !important;`);
+              seen.add(prop);
+            } else if (isTextVar && lum < 0.30 && sat < 0.30) {
+              overrides.push(`${prop}: #e4e7ee !important;`);
+              seen.add(prop);
+            } else if (isBorderVar && lum > 0.70 && sat < 0.25) {
+              overrides.push(`${prop}: #2f3542 !important;`);
+              seen.add(prop);
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    if (overrides.length > 0) {
+      ensureStyle('__tf_dark_vars', `:root, html, body {\n${overrides.join('\n')}\n}`);
+    } else {
+      ensureStyle('__tf_dark_vars', '');
+    }
+  }
+
+  function scanDynamicBatch(rootEl) {
+    if (!rootEl || !document.body) return;
+    const queue = [rootEl];
+    const start = performance.now();
+    let visited = 0;
+    while (queue.length > 0 && visited < 450) {
+      if ((visited & 31) === 31 && performance.now() - start > 5.0) {
+        const rest = queue.splice(0, 120);
+        requestAnimationFrame(() => {
+          for (const node of rest) scanDynamicBatch(node);
+        });
+        break;
+      }
+      const el = queue.pop();
+      if (!el || el.nodeType !== 1) continue;
+      const tag = el.tagName;
+      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'IMG' || tag === 'VIDEO' || tag === 'PICTURE' || tag === 'CANVAS' || tag === 'IFRAME') {
+        continue;
+      }
+      visited++;
+      if (!processedNodes.has(el)) {
+        processedNodes.add(el);
+        try {
+          const cs = getComputedStyle(el);
+          if (tag === 'SVG') {
+            const rect = el.getBoundingClientRect();
+            if (rect.width > 0 && rect.width <= 48 && rect.height <= 48) {
+              const fc = parseCssColor(cs.fill) || parseCssColor(cs.color);
+              if (fc && rgbLum(fc) < 0.22 && rgbSat(fc) < 0.2) {
+                el.setAttribute('data-tf-svg', '1');
+              }
+            }
+            continue;
+          }
+          const bg = parseCssColor(cs.backgroundColor);
+          if (bg && bg.a > 0.25) {
+            const lum = rgbLum(bg);
+            const sat = rgbSat(bg);
+            if (lum > 0.68 && sat < 0.26) {
+              el.setAttribute('data-tf-d', lum > 0.93 ? '1' : lum > 0.83 ? '2' : '3');
+            } else if (lum > 0.78 && sat < 0.45) {
+              el.setAttribute('data-tf-d', '3');
+            }
+          }
+          const fg = parseCssColor(cs.color);
+          if (fg && rgbLum(fg) < 0.30 && rgbSat(fg) < 0.28) {
+            el.setAttribute('data-tf-t', '1');
+          }
+          const bc = parseCssColor(cs.borderTopColor);
+          if (bc && bc.a > 0.2 && rgbLum(bc) > 0.72 && rgbSat(bc) < 0.25 && parseFloat(cs.borderTopWidth) > 0) {
+            el.setAttribute('data-tf-b', '1');
+          }
+        } catch (_) {}
+      }
+      const children = el.children;
+      if (children) {
+        for (let i = children.length - 1; i >= 0; i--) {
+          queue.push(children[i]);
+        }
+      }
+    }
+  }
+
+  function startDynamicEngine() {
+    remapCssVariables();
+    if (document.body) scanDynamicBatch(document.body);
+    if (!dynamicObserver && document.body) {
+      dynamicObserver = new MutationObserver((mutations) => {
+        if (dynamicTimer) return;
+        const added = [];
+        for (const m of mutations) {
+          for (const n of m.addedNodes) {
+            if (n && n.nodeType === 1) added.push(n);
+          }
+        }
+        if (added.length === 0) return;
+        dynamicTimer = setTimeout(() => {
+          dynamicTimer = 0;
+          for (let i = 0; i < added.length && i < 24; i++) {
+            scanDynamicBatch(added[i]);
+          }
+        }, 120);
+      });
+      dynamicObserver.observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
+  function buildFilterChain(p, extra) {
+    const parts = [];
+    if (extra) parts.push(extra);
+    if (p.brightness !== 100) parts.push(`brightness(${(p.brightness / 100).toFixed(2)})`);
+    if (p.contrast !== 100) parts.push(`contrast(${(p.contrast / 100).toFixed(2)})`);
+    if (p.sepia > 0) parts.push(`sepia(${(p.sepia / 100).toFixed(2)})`);
+    if (p.grayscale > 0) parts.push(`grayscale(${(p.grayscale / 100).toFixed(2)})`);
+    return parts.join(' ');
+  }
+
+  function applyDarkModeCss(mode, p) {
+    clearDynamicMarks();
+    const userFilter = buildFilterChain(p, '');
+    const htmlFilterRule = userFilter ? `html { filter: ${userFilter} !important; }` : '';
+
+    if (mode === 'filter') {
+      const chain = buildFilterChain(p, 'invert(1) hue-rotate(180deg)');
+      ensureStyle('__tf_dark_css', `
+        html { color-scheme: dark !important; background-color: #121418 !important; filter: ${chain} !important; }
+        img, picture, video, canvas, iframe, embed, object, svg image, [style*="background-image"] {
+          filter: invert(1) hue-rotate(180deg) !important;
+        }
+      `);
+    } else if (mode === 'filter_plus') {
+      const chain = buildFilterChain(
+        {
+          brightness: Math.round(p.brightness * 0.96),
+          contrast: Math.round(p.contrast * 1.04),
+          sepia: Math.min(100, p.sepia + 6),
+          grayscale: p.grayscale,
+        },
+        'invert(0.92) hue-rotate(180deg)'
+      );
+      ensureStyle('__tf_dark_css', `
+        html { color-scheme: dark !important; background-color: #14171d !important; filter: ${chain} !important; }
+        img, picture, video, canvas, iframe, embed, object, svg image, [style*="background-image"] {
+          filter: invert(1) hue-rotate(180deg) brightness(1.04) !important;
+        }
+      `);
+    } else if (mode === 'static') {
+      ensureStyle('__tf_dark_css', `
+        :root, html { color-scheme: dark !important; background-color: #0f1115 !important; }
+        ${htmlFilterRule}
+        body, main, article, section, aside, header, footer, nav, div, ul, ol, li, table, thead, tbody, tr, td, th, form, fieldset, dialog {
+          background-color: #13161c !important;
+          color: #e4e7ee !important;
+          border-color: #2b313d !important;
+        }
+        input, textarea, select, button {
+          background-color: #1e232d !important;
+          color: #eef1f6 !important;
+          border-color: #363e4d !important;
+        }
+        pre, code { background-color: #1b2029 !important; color: #dbe2f0 !important; }
+        a, a * { color: #8ab4f8 !important; }
+        a:visited, a:visited * { color: #c58af9 !important; }
+        img, video, picture, canvas, svg { background-color: transparent !important; }
+      `);
+    } else if (mode === 'dim') {
+      const chain = buildFilterChain(
+        {
+          brightness: Math.round(p.brightness * 0.72),
+          contrast: Math.round(p.contrast * 0.96),
+          sepia: Math.min(100, p.sepia + 8),
+          grayscale: p.grayscale,
+        },
+        ''
+      );
+      ensureStyle('__tf_dark_css', `
+        html { color-scheme: dark !important; background-color: #181a1f !important; filter: ${chain} !important; }
+      `);
+    } else {
+      // Dynamic (défaut) : préserve les images/vidéos/couleurs de marque, remappe variables + surfaces claires.
+      ensureStyle('__tf_dark_css', `
+        :root, html { color-scheme: dark !important; background-color: #12151b !important; }
+        ${htmlFilterRule}
+        body { background-color: #13161c !important; color: #e4e7ee !important; }
+        [data-tf-d="1"] { background-color: #13161c !important; }
+        [data-tf-d="2"] { background-color: #1b1f27 !important; }
+        [data-tf-d="3"] { background-color: #232833 !important; }
+        [data-tf-t="1"] { color: #e4e7ee !important; }
+        [data-tf-b="1"] { border-color: #2f3542 !important; }
+        [data-tf-svg="1"] { fill: #dce1ec !important; color: #dce1ec !important; }
+        input:not([type="checkbox"]):not([type="radio"]), textarea, select {
+          background-color: #1c212b !important;
+          color: #eef1f6 !important;
+          border-color: #353c4a !important;
+        }
+        a:not([class*="btn"]):not([class*="button"]) { color: #8ab4f8; }
+        a:visited:not([class*="btn"]):not([class*="button"]) { color: #c58af9; }
+        ::selection { background-color: #3b5998 !important; color: #ffffff !important; }
+      `);
+      startDynamicEngine();
+    }
+  }
+
+  let lastReportKey = '';
+  function reportDarkMode(pageIsDark, applied, antiFlash) {
+    if (window.top !== window) return;
+    const host = normalizedHost();
+    const key = `${host}|${pageIsDark}|${applied}|${antiFlash}`;
+    if (key === lastReportKey) return;
+    lastReportKey = key;
+    post(`__tf_dark_report:${host}|${pageIsDark ? 1 : 0}|${applied ? 1 : 0}|${antiFlash ? 1 : 0}`);
+  }
+
+  function applyDarkMode(darkCfg) {
+    if (!isWeb || !darkCfg) return;
+    const rule = siteRule(darkCfg);
+    const p = effectiveParams(darkCfg, rule);
+
+    if (p.state === 'force_off') {
+      clearDynamicMarks();
+      ensureStyle('__tf_dark_css', '');
+      ensureStyle('__tf_antiflash', '');
+      const m = document.body ? measurePageBrightness() : { isDark: false };
+      reportDarkMode(m.isDark, false, false);
+      return;
+    }
+
+    if (!document.body) {
+      installEarlyAntiFlash(darkCfg);
+      return;
+    }
+
+    const m = measurePageBrightness();
+
+    if (p.state === 'force_on') {
+      applyDarkModeCss(p.mode, p);
+      ensureStyle('__tf_antiflash', '');
+      reportDarkMode(m.isDark, true, false);
+      return;
+    }
+
+    // Mode Auto
+    if (darkCfg.active_now) {
+      if (darkCfg.auto_detect_dark && m.isDark) {
+        clearDynamicMarks();
+        ensureStyle('__tf_dark_css', '');
+        ensureStyle('__tf_antiflash', '');
+        reportDarkMode(true, false, false);
+      } else {
+        applyDarkModeCss(p.mode, p);
+        ensureStyle('__tf_antiflash', '');
+        reportDarkMode(false, true, false);
+      }
+      return;
+    }
+
+    // Mode sombre global désactivé : protection contre les flashs blancs / pages aveuglantes.
+    if (darkCfg.anti_white_flash && m.isBlindingWhite) {
+      applyDarkModeCss(p.mode, p);
+      ensureStyle('__tf_antiflash', '');
+      reportDarkMode(false, false, true);
+    } else {
+      clearDynamicMarks();
+      ensureStyle('__tf_dark_css', '');
+      ensureStyle('__tf_antiflash', '');
+      reportDarkMode(m.isDark, false, false);
+    }
+  }
+
+  // =========================================================================
+  // POINT D'ENTRÉE & MISE À JOUR EN DIRECT
+  // =========================================================================
+  window.__tfApplyState = function(nextState) {
+    state = nextState || state;
+    applyPrivacyBoot(state.privacy);
+    applyPerformance(state.performance);
+    applyDarkMode(state.dark);
+  };
+
+  // Exécution immédiate avant premier rendu (document-start)
+  applyPrivacyBoot(state.privacy);
+  installEarlyAntiFlash(state.dark);
+
+  const onReady = () => {
+    applyPerformance(state.performance);
+    applyDarkMode(state.dark);
+    extractThemeColor();
+    // Seconde passe légère après hydratation SPA (React / YouTube / Notion)
+    setTimeout(() => {
+      applyPerformance(state.performance);
+      applyDarkMode(state.dark);
+      extractThemeColor();
+    }, 450);
+  };
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', onReady, { once: true });
+  } else {
+    onReady();
+  }
+  window.addEventListener('load', () => {
+    applyDarkMode(state.dark);
+    extractThemeColor();
+  }, { once: true });
+
+  // Suivi des navigations SPA (`pushState` / `popstate`) pour rafraîchir couleur et mode sombre.
+  const onNav = () => setTimeout(() => { extractThemeColor(); applyDarkMode(state.dark); }, 200);
+  window.addEventListener('popstate', onNav);
+  try {
+    const origPush = history.pushState;
+    history.pushState = function() { const r = origPush.apply(this, arguments); onNav(); return r; };
+    const origReplace = history.replaceState;
+    history.replaceState = function() { const r = origReplace.apply(this, arguments); onNav(); return r; };
+  } catch (_) {}
+})();"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_tracking_query_parameters_and_preserves_real_ones() {
+        assert_eq!(
+            strip_tracking_params("https://example.com/article?id=42&utm_source=twitter&fbclid=abc123#top"),
+            Some("https://example.com/article?id=42#top".into())
+        );
+        assert_eq!(
+            strip_tracking_params("https://youtu.be/dQw4w9WgXcQ?si=secretToken"),
+            Some("https://youtu.be/dQw4w9WgXcQ".into())
+        );
+        assert_eq!(strip_tracking_params("https://example.com/search?q=rust&page=2"), None);
+    }
+
+    #[test]
+    fn upgrades_public_http_but_skips_local_hosts() {
+        assert_eq!(upgrade_to_https("http://example.org/test?a=1"), Some("https://example.org/test?a=1".into()));
+        assert_eq!(upgrade_to_https("https://example.org/"), None);
+        assert_eq!(upgrade_to_https("http://localhost:3000/"), None);
+        assert_eq!(upgrade_to_https("http://127.0.0.1:8080/"), None);
+        assert_eq!(upgrade_to_https("http://192.168.1.1/admin"), None);
+        assert_eq!(upgrade_to_https("http://nas.local/"), None);
+    }
+
+    #[test]
+    fn detects_third_party_domains_accurately() {
+        assert!(!is_third_party("https://cdn.youtube.com/a.js", "https://www.youtube.com/watch?v=1"));
+        assert!(is_third_party("https://analytics.tracker.net/p.js", "https://www.youtube.com/watch?v=1"));
+        assert!(!is_third_party("https://img.bbc.co.uk/a.png", "https://www.bbc.co.uk/news"));
+        assert!(is_third_party("https://ads.other.co.uk/a.js", "https://www.bbc.co.uk/news"));
+    }
+
+    #[test]
+    fn trims_referer_to_origin_only() {
+        assert_eq!(
+            origin_only("https://www.example.com/private/path?token=xyz"),
+            Some("https://www.example.com/".into())
+        );
+        assert_eq!(origin_only("about:blank"), None);
+    }
+}

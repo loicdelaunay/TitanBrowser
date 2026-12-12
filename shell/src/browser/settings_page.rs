@@ -8,17 +8,18 @@ use crate::assets::Icon;
 use crate::omnibox::InternalPage;
 use crate::platform::{self, GpuPreference};
 use crate::settings::{
-    AddressBarWidth, BarVisibility, EngineKind, FILTER_CATALOG, SearchEngine, TabLayout,
-    valid_filter_list_url,
+    AddressBarWidth, BarVisibility, DarkModeMode, DarkModeSettings, EngineKind, FILTER_CATALOG,
+    FingerprintLevel, SearchEngine, SiteDarkMode, TabLayout, TrackingLevel, valid_filter_list_url,
 };
 use crate::theme::{
     ColorSource, Contrast, Density, SEED_PRESETS, Theme, ThemeMode, ThemeStyle, Typography, shape,
 };
-use crate::ui::{card, chip, divider, filled_button, icon, segmented, setting_row, switch, text_button};
+use crate::ui::{card, chip, divider, filled_button, icon, icon_button, segmented, setting_row, switch, text_button};
 
 /// Index des catégories ouvertes depuis d'autres écrans.
 pub(super) const PRIVACY_CATEGORY: usize = 5;
-pub(super) const BOOKMARKS_CATEGORY: usize = 6;
+pub(super) const FEATURES_CATEGORY: usize = 6;
+pub(super) const BOOKMARKS_CATEGORY: usize = 7;
 
 /// Un réglage : libellé, description et commande.
 struct Row {
@@ -195,7 +196,16 @@ impl Browser {
             Category {
                 title: "Confidentialité",
                 icon: Icon::ShieldFill,
-                blocks: vec![self.blocker_block(&theme, cx), self.permissions_block(&theme, cx)],
+                blocks: vec![
+                    self.privacy_shields_block(&theme, window, cx),
+                    self.blocker_block(&theme, cx),
+                    self.permissions_block(&theme, cx),
+                ],
+            },
+            Category {
+                title: "Features",
+                icon: Icon::Tune,
+                blocks: vec![self.features_block(&theme, cx)],
             },
             Category {
                 title: "Marque-pages",
@@ -206,7 +216,14 @@ impl Browser {
             Category { title: "Données et cache", icon: Icon::Database, blocks: vec![self.data_block(&theme, cx)] },
             Category { title: "Applications", icon: Icon::Apps, blocks: vec![self.apps_block(&theme, cx)] },
             Category { title: "Démarrage", icon: Icon::Rocket, blocks: vec![self.startup_block(&theme, cx)] },
-            Category { title: "Graphismes", icon: Icon::Memory, blocks: vec![self.graphics_block(&theme, window, cx)] },
+            Category {
+                title: "Performance",
+                icon: Icon::Memory,
+                blocks: vec![
+                    self.performance_memory_block(&theme, window, cx),
+                    self.performance_render_block(&theme, window, cx),
+                ],
+            },
             Category { title: "Mises à jour", icon: Icon::Update, blocks: vec![self.updates_block(&theme, window, cx)] },
             Category { title: "Développeurs", icon: Icon::Code, blocks: vec![self.developer_block(&theme, cx)] },
             Category { title: "À propos", icon: Icon::Info, blocks: vec![self.about_block(&theme, cx)] },
@@ -296,6 +313,16 @@ impl Browser {
                 Row::new("Largeur de la barre d'adresse", "Largeur maximale de la barre de recherche centrée en haut.")
                     .keywords("barre adresse recherche largeur max width omnibox")
                     .wide(bar_width),
+                Row::new(
+                    "Colorer les onglets selon la page",
+                    "Chaque onglet reprend la couleur du site ouvert (theme-color ou en-tête), avec un contraste automatique.",
+                )
+                .keywords("onglet couleur page theme-color teinte tab accent")
+                .control(switch("tab-theme-color", settings.tab_theme_color, theme).on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        this.update_settings(cx, |s| s.tab_theme_color = !s.tab_theme_color);
+                    },
+                ))),
                 Row::new("Couleur", "« Système » reprend la couleur d'accentuation du système.")
                     .keywords("accent dynamique material you")
                     .wide(swatches),
@@ -537,6 +564,596 @@ impl Browser {
                     this.send(titanfox_ipc::ShellMsg::SetCompatFixes { svg_colors });
                 },
             )))],
+        }
+    }
+
+    /// Bloc Boucliers et protections anti-pistage (façon Brave Shields).
+    fn privacy_shields_block(&mut self, theme: &Theme, _window: &mut Window, cx: &mut Context<Self>) -> Block {
+        const COOKIE_LIST_URL: &str = "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt";
+        const ANNOYANCE_LIST_URL: &str = "https://secure.fanboy.co.nz/fanboy-annoyance.txt";
+        const UBLOCK_PRIVACY_URL: &str = "https://ublockorigin.github.io/uAssets/filters/privacy.txt";
+        const PETER_LOWE_URL: &str =
+            "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=1&mimetype=plaintext";
+
+        let settings = self.settings().clone();
+        let p = &settings.privacy;
+        let cookie_banners_on = settings.filter_lists.iter().any(|u| u == COOKIE_LIST_URL);
+        let annoyances_on = settings.filter_lists.iter().any(|u| u == ANNOYANCE_LIST_URL);
+
+        let presets = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(8.))
+            .child(
+                chip("privacy-preset-std", "Standard", p.tracking_prevention == TrackingLevel::Basic && p.fingerprint_protection == FingerprintLevel::Off, theme)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.update_settings(cx, |s| {
+                            s.privacy.tracking_prevention = TrackingLevel::Basic;
+                            s.privacy.fingerprint_protection = FingerprintLevel::Off;
+                            s.privacy.strip_tracking_params = true;
+                            s.privacy.upgrade_https = false;
+                            s.privacy.send_gpc = true;
+                            s.privacy.send_dnt = false;
+                            s.privacy.strict_referrer = false;
+                            s.privacy.block_third_party_cookies = false;
+                            s.privacy.block_third_party_scripts = false;
+                            s.privacy.block_beacons = false;
+                        });
+                        this.send_privacy_settings();
+                        this.notice = Some("Profil de confidentialité « Standard » appliqué.".into());
+                    })),
+            )
+            .child(
+                chip(
+                    "privacy-preset-bal",
+                    "Équilibré (recommandé)",
+                    p.tracking_prevention == TrackingLevel::Balanced && p.fingerprint_protection == FingerprintLevel::Standard && !p.block_third_party_scripts,
+                    theme,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.update_settings(cx, |s| {
+                        s.adblock_enabled = true;
+                        s.privacy.tracking_prevention = TrackingLevel::Balanced;
+                        s.privacy.fingerprint_protection = FingerprintLevel::Standard;
+                        s.privacy.strip_tracking_params = true;
+                        s.privacy.upgrade_https = true;
+                        s.privacy.send_gpc = true;
+                        s.privacy.send_dnt = true;
+                        s.privacy.strict_referrer = true;
+                        s.privacy.block_third_party_cookies = false;
+                        s.privacy.block_third_party_scripts = false;
+                        s.privacy.block_beacons = true;
+                        if !s.filter_lists.iter().any(|u| u == COOKIE_LIST_URL) {
+                            s.filter_lists.push(COOKIE_LIST_URL.into());
+                        }
+                    });
+                    this.send_privacy_settings();
+                    this.send_adblock_settings();
+                    this.notice = Some("Profil « Équilibré » appliqué (anti-pistage, HTTPS-First, anti-empreinte, GPC).".into());
+                })),
+            )
+            .child(
+                chip(
+                    "privacy-preset-strict",
+                    "Agressif (style Brave Strict)",
+                    p.tracking_prevention == TrackingLevel::Strict && p.fingerprint_protection == FingerprintLevel::Strict,
+                    theme,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let webrtc_changed = !this.settings().privacy.block_webrtc_leak;
+                    this.update_settings(cx, |s| {
+                        s.adblock_enabled = true;
+                        s.privacy.tracking_prevention = TrackingLevel::Strict;
+                        s.privacy.fingerprint_protection = FingerprintLevel::Strict;
+                        s.privacy.strip_tracking_params = true;
+                        s.privacy.upgrade_https = true;
+                        s.privacy.send_gpc = true;
+                        s.privacy.send_dnt = true;
+                        s.privacy.strict_referrer = true;
+                        s.privacy.block_third_party_cookies = true;
+                        s.privacy.block_beacons = true;
+                        s.privacy.block_webrtc_leak = true;
+                        for url in [COOKIE_LIST_URL, ANNOYANCE_LIST_URL, UBLOCK_PRIVACY_URL, PETER_LOWE_URL] {
+                            if !s.filter_lists.iter().any(|u| u == url) {
+                                s.filter_lists.push(url.into());
+                            }
+                        }
+                    });
+                    this.send_privacy_settings();
+                    this.send_adblock_settings();
+                    if webrtc_changed && this.settings().engine == EngineKind::System {
+                        this.restart_engine(window, cx);
+                    }
+                    this.notice = Some("Protection maximale activée (listes traqueurs/cookies/nuisances, empreinte stricte, WebRTC protégé).".into());
+                })),
+            );
+
+        let tracking = segmented(
+            "tracking-level",
+            &[
+                (TrackingLevel::Off, "Désactivée"),
+                (TrackingLevel::Basic, "Basique"),
+                (TrackingLevel::Balanced, "Équilibrée"),
+                (TrackingLevel::Strict, "Stricte"),
+            ],
+            p.tracking_prevention,
+            theme,
+            Self::setter(cx, |this, level, _, cx| {
+                this.update_settings(cx, |s| s.privacy.tracking_prevention = level);
+                this.send_privacy_settings();
+            }),
+        );
+
+        let fingerprint = segmented(
+            "fingerprint-level",
+            &[
+                (FingerprintLevel::Off, "Désactivée"),
+                (FingerprintLevel::Standard, "Standard"),
+                (FingerprintLevel::Strict, "Stricte"),
+            ],
+            p.fingerprint_protection,
+            theme,
+            Self::setter(cx, |this, level, _, cx| {
+                this.update_settings(cx, |s| s.privacy.fingerprint_protection = level);
+                this.send_privacy_settings();
+            }),
+        );
+
+        Block {
+            id: "privacy-shields",
+            title: "Boucliers et anti-pistage (style Brave)",
+            rows: vec![
+                Row::new("Profil de protection rapide", "Applique en un clic un ensemble cohérent de protections contre les traqueurs.")
+                    .keywords("brave shield bouclier strict agressif equilibre protection")
+                    .wide(presets),
+                Row::new(
+                    "Prévention du pistage intégrée",
+                    "Bloque les traqueurs connus et le suivi inter-sites directement au niveau du moteur.",
+                )
+                .keywords("traqueur tracker pistage prevention cookies")
+                .wide(tracking),
+                Row::new(
+                    "Protection contre l'empreinte numérique (Anti-fingerprinting)",
+                    "Brouille les empreintes Canvas, WebGL, AudioContext et normalise les informations matérielles (CPU, RAM).",
+                )
+                .keywords("fingerprint empreinte canvas webgl audio brave vie privee")
+                .wide(fingerprint),
+                Row::new(
+                    "Mise à niveau HTTPS automatique (HTTPS-First)",
+                    "Passe automatiquement les liens http:// en https:// (sauf adresses locales) avec repli sécurisé en cas d'échec.",
+                )
+                .keywords("https chiffrement securite upgrade ssl tls")
+                .control(switch("privacy-https", p.upgrade_https, theme).on_click(cx.listener(|this, _, _, cx| {
+                    this.update_settings(cx, |s| s.privacy.upgrade_https = !s.privacy.upgrade_https);
+                    this.send_privacy_settings();
+                }))),
+                Row::new(
+                    "Nettoyer les paramètres de suivi dans les URLs",
+                    "Retire automatiquement utm_*, fbclid, gclid, si, igshid, mc_eid… lors de l'ouverture des liens.",
+                )
+                .keywords("utm fbclid gclid url parametres nettoyage query strip")
+                .control(switch("privacy-strip-params", p.strip_tracking_params, theme).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.update_settings(cx, |s| s.privacy.strip_tracking_params = !s.privacy.strip_tracking_params);
+                        this.send_privacy_settings();
+                    },
+                ))),
+                Row::new(
+                    "Global Privacy Control (Sec-GPC) et Ne pas pister (DNT)",
+                    "Signale juridiquement aux sites votre refus de vente et de partage de vos données.",
+                )
+                .keywords("gpc dnt do not track rgpd en-tete header")
+                .control(switch("privacy-gpc", p.send_gpc, theme).on_click(cx.listener(|this, _, _, cx| {
+                    this.update_settings(cx, |s| {
+                        let next = !s.privacy.send_gpc;
+                        s.privacy.send_gpc = next;
+                        s.privacy.send_dnt = next;
+                    });
+                    this.send_privacy_settings();
+                }))),
+                Row::new(
+                    "Bloquer les bandeaux de cookies",
+                    "Active la liste EasyList Cookie pour masquer automatiquement les fenêtres de consentement.",
+                )
+                .keywords("cookies bandeau consentement rgpd popup")
+                .control(switch("privacy-cookie-banners", cookie_banners_on, theme).on_click(cx.listener(
+                    |this, _, _, cx| this.toggle_filter_list(COOKIE_LIST_URL, cx),
+                ))),
+                Row::new(
+                    "Bloquer les widgets sociaux et nuisances",
+                    "Active Fanboy Annoyances (boutons de partage traqueurs, popups d'inscription, widgets tiers).",
+                )
+                .keywords("social facebook twitter widget popup nuisances fanboy")
+                .control(switch("privacy-annoyances", annoyances_on, theme).on_click(cx.listener(
+                    |this, _, _, cx| this.toggle_filter_list(ANNOYANCE_LIST_URL, cx),
+                ))),
+            ],
+            advanced: vec![
+                Row::new(
+                    "Référent strict entre sites",
+                    "N'envoie que le nom de domaine (sans le chemin complet de la page) aux requêtes vers d'autres sites.",
+                )
+                .keywords("referer referent origine inter-sites")
+                .control(switch("privacy-referer", p.strict_referrer, theme).on_click(cx.listener(|this, _, _, cx| {
+                    this.update_settings(cx, |s| s.privacy.strict_referrer = !s.privacy.strict_referrer);
+                    this.send_privacy_settings();
+                }))),
+                Row::new(
+                    "Bloquer les balises de télémétrie (sendBeacon et ping)",
+                    "Coupe les pings silencieux envoyés en arrière-plan lorsque vous quittez une page ou cliquez un lien.",
+                )
+                .keywords("beacon ping telemetrie analytics")
+                .control(switch("privacy-beacons", p.block_beacons, theme).on_click(cx.listener(|this, _, _, cx| {
+                    this.update_settings(cx, |s| s.privacy.block_beacons = !s.privacy.block_beacons);
+                    this.send_privacy_settings();
+                }))),
+                Row::new(
+                    "Bloquer les cookies tiers",
+                    "Supprime les cookies sur les sous-requêtes inter-sites et renforce la prévention du pistage.",
+                )
+                .keywords("cookies tiers third-party cross-site")
+                .control(switch("privacy-3p-cookies", p.block_third_party_cookies, theme).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.update_settings(cx, |s| s.privacy.block_third_party_cookies = !s.privacy.block_third_party_cookies);
+                        this.send_privacy_settings();
+                    },
+                ))),
+                Row::new(
+                    "Bloquer les scripts tiers (mode strict)",
+                    "Bloque les scripts JavaScript provenant d'autres domaines (sauf sur vos sites autorisés). Peut casser certains lecteurs ou paiements.",
+                )
+                .keywords("script javascript tiers strict noscript")
+                .control(switch("privacy-3p-scripts", p.block_third_party_scripts, theme).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.update_settings(cx, |s| s.privacy.block_third_party_scripts = !s.privacy.block_third_party_scripts);
+                        this.send_privacy_settings();
+                    },
+                ))),
+                Row::new(
+                    "Protection contre les fuites d'IP WebRTC",
+                    "Empêche les sites de découvrir votre adresse IP locale via WebRTC (utile avec un VPN ; redémarre le moteur).",
+                )
+                .keywords("webrtc ip vpn fuite leak udp")
+                .control(switch("privacy-webrtc", p.block_webrtc_leak, theme).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.update_settings(cx, |s| s.privacy.block_webrtc_leak = !s.privacy.block_webrtc_leak);
+                        this.send_privacy_settings();
+                        if this.settings().engine == EngineKind::System {
+                            this.restart_engine(window, cx);
+                        }
+                    },
+                ))),
+                Row::new(
+                    "Vider le cache des pages à la fermeture",
+                    "Efface automatiquement le cache HTTP lorsque vous fermez TitanFox.",
+                )
+                .keywords("cache fermeture effacer nettoyer")
+                .control(switch("privacy-clear-exit", settings.clear_cache_on_exit, theme).on_click(cx.listener(
+                    |this, _, _, cx| this.update_settings(cx, |s| s.clear_cache_on_exit = !s.clear_cache_on_exit),
+                ))),
+            ],
+        }
+    }
+
+    /// Onglet Features : module Mode sombre intelligent (style Dark Reader) et protection anti-flashs blancs.
+    fn features_block(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Block {
+        let dm = self.settings().dark_mode.clone();
+        let now_min = super::dark_mode::current_day_minutes();
+        let active_now = dm.is_active_at(now_min);
+        let in_schedule = dm.schedule_enabled && dm.is_in_schedule(now_min);
+
+        let master_desc = if dm.enabled {
+            format!("Actif en mode {} · {} site(s) mémorisé(s).", dm.mode.label(), dm.sites.len())
+        } else if in_schedule {
+            format!(
+                "Actif automatiquement par horaire ({} – {}) · mode {}.",
+                DarkModeSettings::format_time(dm.schedule_start_minutes),
+                DarkModeSettings::format_time(dm.schedule_end_minutes),
+                dm.mode.label()
+            )
+        } else if dm.schedule_enabled {
+            format!(
+                "En veille — s'activera automatiquement à {} (jusqu'à {}).",
+                DarkModeSettings::format_time(dm.schedule_start_minutes),
+                DarkModeSettings::format_time(dm.schedule_end_minutes)
+            )
+        } else {
+            "Passe automatiquement les sites clairs en thème sombre sans ralentir la navigation. Accessible via l'icône lune à côté du bouclier.".into()
+        };
+
+        let mut mode_chips = div().flex().flex_wrap().gap(px(8.));
+        for (idx, (mode, label)) in DarkModeMode::ALL.iter().copied().enumerate() {
+            mode_chips = mode_chips.child(chip(("dm-cfg-mode", idx), label, dm.mode == mode, theme).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.update_settings(cx, |s| s.dark_mode.mode = mode);
+                    this.send_dark_mode_settings();
+                },
+            )));
+        }
+        let mode_picker = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(mode_chips)
+            .child(div().body_small().text_color(theme.on_surface_variant).child(dm.mode.description()));
+
+        // Sélecteur d'horaire d'auto-activation (début et fin par pas de 30 min).
+        let time_stepper = |id: &'static str, label: &'static str, minutes: u16, is_start: bool, cx: &mut Context<Self>| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(div().body_small().text_color(theme.on_surface_variant).child(label))
+                .child(
+                    icon_button((id, 0usize), Icon::Minimize, theme).size(px(28.)).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.update_settings(cx, |s| {
+                                let target = if is_start {
+                                    &mut s.dark_mode.schedule_start_minutes
+                                } else {
+                                    &mut s.dark_mode.schedule_end_minutes
+                                };
+                                *target = (*target + 1440 - 30) % 1440;
+                            });
+                            this.send_dark_mode_settings();
+                        },
+                    )),
+                )
+                .child(
+                    div()
+                        .px(px(10.))
+                        .h(px(28.))
+                        .flex()
+                        .items_center()
+                        .rounded(shape::SMALL)
+                        .bg(theme.surface_container_highest)
+                        .label_large()
+                        .text_color(theme.on_surface)
+                        .child(DarkModeSettings::format_time(minutes)),
+                )
+                .child(
+                    icon_button((id, 1usize), Icon::Add, theme).size(px(28.)).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.update_settings(cx, |s| {
+                                let target = if is_start {
+                                    &mut s.dark_mode.schedule_start_minutes
+                                } else {
+                                    &mut s.dark_mode.schedule_end_minutes
+                                };
+                                *target = (*target + 30) % 1440;
+                            });
+                            this.send_dark_mode_settings();
+                        },
+                    )),
+                )
+        };
+
+        let schedule_controls = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(16.))
+            .child(time_stepper("dm-sched-start", "Début :", dm.schedule_start_minutes, true, cx))
+            .child(time_stepper("dm-sched-end", "Fin :", dm.schedule_end_minutes, false, cx))
+            .child(
+                div()
+                    .px(px(10.))
+                    .h(px(26.))
+                    .flex()
+                    .items_center()
+                    .rounded_full()
+                    .bg(if active_now && dm.schedule_enabled {
+                        theme.secondary_container
+                    } else {
+                        theme.surface_container_highest
+                    })
+                    .label_small()
+                    .text_color(if active_now && dm.schedule_enabled {
+                        theme.on_secondary_container
+                    } else {
+                        theme.on_surface_variant
+                    })
+                    .child(if !dm.schedule_enabled {
+                        "Horaire inactif"
+                    } else if in_schedule {
+                        "Actif en ce moment"
+                    } else {
+                        "Hors plage horaire"
+                    }),
+            );
+
+        // Steppers visuels globaux (luminosité, contraste, sépia, gris).
+        let visual_stepper = |id: &'static str,
+                              label: &'static str,
+                              value: u8,
+                              min: u8,
+                              max: u8,
+                              step: u8,
+                              apply: fn(&mut DarkModeSettings, u8),
+                              cx: &mut Context<Self>| {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(div().body_medium().text_color(theme.on_surface).child(label))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(icon_button((id, 0usize), Icon::Minimize, theme).size(px(28.)).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                let next = value.saturating_sub(step).max(min);
+                                this.update_settings(cx, |s| apply(&mut s.dark_mode, next));
+                                this.send_dark_mode_settings();
+                            },
+                        )))
+                        .child(div().w(px(52.)).text_center().label_large().child(format!("{value} %")))
+                        .child(icon_button((id, 1usize), Icon::Add, theme).size(px(28.)).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                let next = value.saturating_add(step).min(max);
+                                this.update_settings(cx, |s| apply(&mut s.dark_mode, next));
+                                this.send_dark_mode_settings();
+                            },
+                        ))),
+                )
+        };
+
+        let visuals = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(visual_stepper("dm-g-br", "Luminosité", dm.brightness, 60, 140, 5, |d, v| d.brightness = v, cx))
+            .child(visual_stepper("dm-g-ct", "Contraste", dm.contrast, 70, 140, 5, |d, v| d.contrast = v, cx))
+            .child(visual_stepper("dm-g-sp", "Sépia (chaleur nocturne)", dm.sepia, 0, 80, 10, |d, v| d.sepia = v, cx))
+            .child(visual_stepper("dm-g-gr", "Nuances de gris", dm.grayscale, 0, 100, 10, |d, v| d.grayscale = v, cx))
+            .child(
+                div().flex().justify_end().child(
+                    text_button("dm-g-reset", "Valeurs par défaut", theme.primary).on_click(cx.listener(|this, _, _, cx| {
+                        this.update_settings(cx, |s| {
+                            s.dark_mode.brightness = 100;
+                            s.dark_mode.contrast = 100;
+                            s.dark_mode.sepia = 0;
+                            s.dark_mode.grayscale = 0;
+                        });
+                        this.send_dark_mode_settings();
+                    })),
+                ),
+            );
+
+        // Liste des sites mémorisés avec leur mode individuel.
+        let mut sites_list = div().flex().flex_col().gap(px(6.));
+        if dm.sites.is_empty() {
+            sites_list = sites_list.child(div().body_small().text_color(theme.on_surface_variant).child(
+                "Aucun site mémorisé pour l'instant. Les sites clairs passés en sombre ou configurés depuis l'icône lune apparaîtront ici.",
+            ));
+        } else {
+            for (index, (host, rule)) in dm.sites.iter().enumerate() {
+                let state_txt = match rule.state {
+                    SiteDarkMode::Auto => "Auto",
+                    SiteDarkMode::ForceOn => "Forcer sombre",
+                    SiteDarkMode::ForceOff => "Exclu (clair)",
+                };
+                let mode_txt = rule.mode.unwrap_or(dm.mode).label();
+                let h_cycle = host.clone();
+                let h_remove = host.clone();
+                let current_mode = rule.mode.unwrap_or(dm.mode);
+                sites_list = sites_list.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(icon(Icon::DarkMode, px(16.), theme.primary))
+                        .child(div().flex_1().min_w_0().truncate().body_medium().child(host.clone()))
+                        .child(
+                            div()
+                                .body_small()
+                                .text_color(theme.on_surface_variant)
+                                .child(format!("{state_txt} · {mode_txt}")),
+                        )
+                        .child(
+                            text_button(("dm-site-cycle", index), "Mode", theme.primary).on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    let next = match current_mode {
+                                        DarkModeMode::Dynamic => DarkModeMode::Filter,
+                                        DarkModeMode::Filter => DarkModeMode::FilterPlus,
+                                        DarkModeMode::FilterPlus => DarkModeMode::Static,
+                                        DarkModeMode::Static => DarkModeMode::Dim,
+                                        DarkModeMode::Dim => DarkModeMode::Dynamic,
+                                    };
+                                    this.update_settings(cx, |s| {
+                                        if let Some(r) = s.dark_mode.sites.get_mut(&h_cycle) {
+                                            r.mode = Some(next);
+                                        }
+                                    });
+                                    this.send_dark_mode_settings();
+                                },
+                            )),
+                        )
+                        .child(
+                            text_button(("dm-site-del", index), "Retirer", theme.error).on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.update_settings(cx, |s| {
+                                        s.dark_mode.sites.remove(&h_remove);
+                                    });
+                                    this.send_dark_mode_settings();
+                                },
+                            )),
+                        ),
+                );
+            }
+            sites_list = sites_list.child(
+                div().flex().justify_end().child(
+                    text_button("dm-sites-clear", "Tout oublier", theme.error).on_click(cx.listener(|this, _, _, cx| {
+                        this.update_settings(cx, |s| s.dark_mode.sites.clear());
+                        this.send_dark_mode_settings();
+                    })),
+                ),
+            );
+        }
+
+        Block {
+            id: "features-dark-mode",
+            title: "Mode sombre intelligent (Dark Reader intégré)",
+            rows: vec![
+                Row::new("Activer le mode sombre sur les sites clairs", master_desc)
+                    .keywords("dark reader sombre nuit fonce blanc theme site")
+                    .control(switch("dm-cfg-enabled", dm.enabled, theme).on_click(cx.listener(|this, _, _, cx| {
+                        this.update_settings(cx, |s| s.dark_mode.enabled = !s.dark_mode.enabled);
+                        this.send_dark_mode_settings();
+                    }))),
+                Row::new(
+                    "Détection automatique des sites déjà sombres",
+                    "Ne transforme un site que s'il est clair/blanc, et mémorise son mode pour les visites suivantes.",
+                )
+                .keywords("auto detection sombre memoriser blanc")
+                .control(switch("dm-cfg-autodetect", dm.auto_detect_dark, theme).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.update_settings(cx, |s| s.dark_mode.auto_detect_dark = !s.dark_mode.auto_detect_dark);
+                        this.send_dark_mode_settings();
+                    },
+                ))),
+                Row::new(
+                    "Protection contre les flashs blancs",
+                    "Empêche les flashs blancs lors du chargement et assombrit automatiquement les pages trop blanches pour éviter d'éblouir.",
+                )
+                .keywords("flash blanc eblouir protection nuit yeux anti-flash")
+                .control(switch("dm-cfg-antiflash", dm.anti_white_flash, theme).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.update_settings(cx, |s| s.dark_mode.anti_white_flash = !s.dark_mode.anti_white_flash);
+                        this.send_dark_mode_settings();
+                    },
+                ))),
+                Row::new(
+                    "Mode de transformation par défaut",
+                    "Choisissez comment convertir les pages claires (chaque site peut aussi avoir son propre mode depuis l'icône lune).",
+                )
+                .keywords("dynamique filtre statique attenue dark reader algorithme")
+                .wide(mode_picker),
+                Row::new(
+                    "Activation automatique selon l'heure",
+                    "Active automatiquement le mode sombre pendant la plage horaire choisie, même si le bouton principal est désactivé.",
+                )
+                .keywords("horaire heure planification nuit automatique schedule")
+                .control(switch("dm-cfg-schedule", dm.schedule_enabled, theme).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.update_settings(cx, |s| s.dark_mode.schedule_enabled = !s.dark_mode.schedule_enabled);
+                        this.send_dark_mode_settings();
+                    },
+                ))),
+                Row::new("Plage horaire d'auto-activation", "Par pas de 30 minutes (gère les plages de nuit, ex. 20:00 → 07:00).")
+                    .keywords("debut fin heure nuit")
+                    .wide(schedule_controls),
+            ],
+            advanced: vec![
+                Row::new("Réglages visuels globaux", "Ajuste luminosité, contraste, sépia et niveaux de gris par défaut.")
+                    .keywords("luminosite contraste sepia gris")
+                    .wide(visuals),
+                Row::new("Sites mémorisés", "Chaque site conserve son mode préféré ou son exclusion.")
+                    .keywords("sites memorises liste exceptions regles")
+                    .wide(sites_list),
+            ],
         }
     }
 
@@ -1094,7 +1711,88 @@ impl Browser {
         Block { id: "startup", title: "Démarrage et navigateur par défaut", rows, advanced: vec![] }
     }
 
-    fn graphics_block(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Block {
+    fn performance_memory_block(&mut self, theme: &Theme, _window: &mut Window, cx: &mut Context<Self>) -> Block {
+        let settings = self.settings().clone();
+        let perf = &settings.performance;
+        let loaded_tabs = self.tabs.iter().filter(|t| t.in_engine).count();
+        let sleeping_tabs = self.tabs.iter().filter(|t| t.hibernated).count();
+
+        let hibernate = segmented(
+            "perf-hibernate",
+            &[(0u32, "Jamais"), (5, "5 min"), (15, "15 min"), (30, "30 min"), (60, "1 h"), (240, "4 h")],
+            settings.hibernate_after_minutes,
+            theme,
+            Self::setter(cx, |this, minutes, _, cx| this.update_settings(cx, |s| s.hibernate_after_minutes = minutes)),
+        );
+
+        Block {
+            id: "perf-memory",
+            title: "Mémoire et énergie",
+            rows: vec![
+                Row::new(
+                    "Mode Économie de mémoire",
+                    "Demande à WebView2 d'abaisser activement sa consommation de RAM sur l'ensemble des onglets.",
+                )
+                .keywords("memoire ram economie memory saver webview")
+                .control(switch("perf-low-mem", perf.low_memory_mode, theme).on_click(cx.listener(|this, _, _, cx| {
+                    this.update_settings(cx, |s| s.performance.low_memory_mode = !s.performance.low_memory_mode);
+                    this.send_performance_settings();
+                }))),
+                Row::new(
+                    "Suspendre les onglets en arrière-plan",
+                    "Fige instantanément le CPU et la RAM des onglets non visibles (hors audio) tout en gardant votre position et vos formulaires.",
+                )
+                .keywords("suspendre pause arriere plan cpu batterie economie energie")
+                .control(switch("perf-suspend-bg", perf.suspend_background_tabs, theme).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.update_settings(cx, |s| s.performance.suspend_background_tabs = !s.performance.suspend_background_tabs);
+                        this.send_performance_settings();
+                    },
+                ))),
+                Row::new(
+                    "Mise en veille automatique des onglets inactifs",
+                    format!("{loaded_tabs} onglet(s) chargé(s) en mémoire · {sleeping_tabs} en veille."),
+                )
+                .keywords("hibernation veille onglets inactifs memoire")
+                .wide(hibernate),
+                Row::new(
+                    "Libérer la mémoire maintenant",
+                    "Met immédiatement en veille tous les onglets inactifs (hors épinglés éveillés ou lecture audio) et suspend le moteur.",
+                )
+                .keywords("nettoyer liberer ram memoire purger")
+                .control(filled_button("perf-free-ram", "Libérer maintenant", theme).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        let hibernated = this.hibernate_all_inactive_tabs();
+                        this.send(titanfox_ipc::ShellMsg::SuspendBackgroundTabs);
+                        this.notice = Some(if hibernated > 0 {
+                            format!("{hibernated} onglet(s) inactif(s) mis en veille ; mémoire libérée.")
+                        } else {
+                            "Mémoire optimisée : aucun onglet inactif supplémentaire à mettre en veille.".into()
+                        });
+                        cx.notify();
+                    },
+                ))),
+            ],
+            advanced: vec![Row::new(
+                "Limitation des timers en arrière-plan",
+                "Ralentit les scripts des onglets masqués pour économiser le processeur et la batterie (redémarre le moteur).",
+            )
+            .keywords("throttling timer cpu batterie arriere plan")
+            .control(switch("perf-bg-throttle", perf.background_throttling, theme).on_click(cx.listener(
+                |this, _, window, cx| {
+                    this.update_settings(cx, |s| s.performance.background_throttling = !s.performance.background_throttling);
+                    this.send_performance_settings();
+                    if this.settings().engine == EngineKind::System {
+                        this.restart_engine(window, cx);
+                    }
+                },
+            )))],
+        }
+    }
+
+    fn performance_render_block(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Block {
+        let settings = self.settings().clone();
+        let perf = &settings.performance;
         let gpu = segmented(
             "gpu",
             &[
@@ -1102,7 +1800,7 @@ impl Browser {
                 (GpuPreference::PowerSaving, "Économie d'énergie"),
                 (GpuPreference::HighPerformance, "Hautes performances"),
             ],
-            self.settings().gpu,
+            settings.gpu,
             theme,
             Self::setter(cx, |this, preference, _, cx| this.set_gpu_preference(preference, cx)),
         );
@@ -1117,24 +1815,103 @@ impl Browser {
             (None, _) => "moteur non démarré".into(),
         };
         let detected = if self.gpu_names.is_empty() { "aucun GPU détecté".to_owned() } else { self.gpu_names.join(" · ") };
+        let loaded_tabs = self.tabs.iter().filter(|t| t.in_engine).count();
         Block {
             id: "graphics",
-            title: "Processeur graphique",
-            rows: vec![Row::new(
-                "GPU du navigateur",
-                "Préférence transmise au système ; prise en compte au prochain démarrage. Chaque application web peut avoir le sien.",
-            )
-            .keywords("carte graphique nvidia amd intel")
-            .wide(gpu)],
-            advanced: vec![Row::new("Détails", "").wide(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .child(Self::info_line(theme, "Interface", interface_gpu))
-                    .child(Self::info_line(theme, "Pages web", pages_gpu))
-                    .child(Self::info_line(theme, "GPU présents", detected)),
-            )],
+            title: "Rendu des pages et processeur graphique",
+            rows: vec![
+                Row::new(
+                    "GPU du navigateur",
+                    "Préférence transmise au système ; prise en compte au prochain démarrage. Chaque application web peut avoir le sien.",
+                )
+                .keywords("carte graphique nvidia amd intel gpu graphismes")
+                .wide(gpu),
+                Row::new(
+                    "Accélération matérielle GPU",
+                    "Utilise la carte graphique pour le rendu et la vidéo. Désactivez en cas d'artefacts visuels (redémarre le moteur).",
+                )
+                .keywords("acceleration materielle gpu hardware rendu")
+                .control(switch("perf-hw-accel", perf.hardware_acceleration, theme).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.update_settings(cx, |s| s.performance.hardware_acceleration = !s.performance.hardware_acceleration);
+                        this.send_performance_settings();
+                        if this.settings().engine == EngineKind::System {
+                            this.restart_engine(window, cx);
+                        }
+                    },
+                ))),
+                Row::new(
+                    "Rasterisation GPU et Zero-Copy",
+                    "Accélère le défilement et la composition des pages lourdes directement sur le GPU (redémarre le moteur).",
+                )
+                .keywords("rasterisation zero copy fps fluidite scroll gpu")
+                .control(switch("perf-gpu-raster", perf.gpu_rasterization, theme).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.update_settings(cx, |s| s.performance.gpu_rasterization = !s.performance.gpu_rasterization);
+                        this.send_performance_settings();
+                        if this.settings().engine == EngineKind::System {
+                            this.restart_engine(window, cx);
+                        }
+                    },
+                ))),
+                Row::new(
+                    "Chargement différé des images et cadres (Lazy Loading)",
+                    "Retarde le chargement des images et iframes hors de l'écran pour afficher les pages plus rapidement.",
+                )
+                .keywords("lazy loading images medias vitesse chargement")
+                .control(switch("perf-lazy-media", perf.lazy_media, theme).on_click(cx.listener(|this, _, _, cx| {
+                    this.update_settings(cx, |s| s.performance.lazy_media = !s.performance.lazy_media);
+                    this.send_performance_settings();
+                }))),
+                Row::new(
+                    "Bloquer la lecture automatique des vidéos",
+                    "Empêche les vidéos sonores de démarrer toutes seules avant un clic, économisant CPU et bande passante.",
+                )
+                .keywords("autoplay lecture automatique video audio media")
+                .control(switch("perf-block-autoplay", perf.block_autoplay, theme).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.update_settings(cx, |s| s.performance.block_autoplay = !s.performance.block_autoplay);
+                        this.send_performance_settings();
+                    },
+                ))),
+            ],
+            advanced: vec![
+                Row::new(
+                    "Réduire les animations des pages",
+                    "Active prefers-reduced-motion et allège les transitions CSS pour un rendu plus réactif.",
+                )
+                .keywords("animation motion transitions fluidite accessibilite")
+                .control(switch("perf-reduced-motion", perf.reduced_motion, theme).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.update_settings(cx, |s| s.performance.reduced_motion = !s.performance.reduced_motion);
+                        this.send_performance_settings();
+                    },
+                ))),
+                Row::new(
+                    "Préchargement DNS",
+                    "Résout les noms de domaine en avance pour réduire la latence lors des clics (redémarre le moteur).",
+                )
+                .keywords("dns prefetch reseau vitesse latence")
+                .control(switch("perf-dns-prefetch", perf.dns_prefetch, theme).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.update_settings(cx, |s| s.performance.dns_prefetch = !s.performance.dns_prefetch);
+                        this.send_performance_settings();
+                        if this.settings().engine == EngineKind::System {
+                            this.restart_engine(window, cx);
+                        }
+                    },
+                ))),
+                Row::new("Détails matériels", "").wide(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(Self::info_line(theme, "Interface", interface_gpu))
+                        .child(Self::info_line(theme, "Pages web", pages_gpu))
+                        .child(Self::info_line(theme, "GPU présents", detected))
+                        .child(Self::info_line(theme, "Onglets actifs", format!("{loaded_tabs} / {}", self.tabs.len()))),
+                ),
+            ],
         }
     }
 

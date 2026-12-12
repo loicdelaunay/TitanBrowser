@@ -576,7 +576,11 @@ impl Engine {
             | ShellMsg::ActivateSidePanel { .. }
             | ShellMsg::SidePanelBack { .. }
             | ShellMsg::SidePanelReload { .. }
-            | ShellMsg::CloseSidePanel { .. } => {},
+            | ShellMsg::CloseSidePanel { .. }
+            | ShellMsg::SetPrivacy(_)
+            | ShellMsg::SetPerformance(_)
+            | ShellMsg::SetDarkMode(_)
+            | ShellMsg::SuspendBackgroundTabs => {},
             ShellMsg::PermissionResult { request, allow } => {
                 if let Some(pending) = self.permissions.borrow_mut().remove(&request) {
                     if allow { pending.allow() } else { pending.deny() }

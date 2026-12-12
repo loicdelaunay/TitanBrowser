@@ -1,9 +1,14 @@
 //! Réglages de l'utilisateur, enregistrés en JSON dans le profil.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+pub use titanfox_ipc::{
+    DarkModeConfig, DarkModeMode, FingerprintLevel, PerformanceConfig, PrivacyConfig, SiteDarkMode,
+    SiteDarkRule, TrackingLevel,
+};
 
 use crate::platform::GpuPreference;
 use crate::theme::{ColorSource, Contrast, Density, ThemeMode, ThemeStyle};
@@ -401,6 +406,119 @@ impl Default for HomeSettings {
     }
 }
 
+fn default_100() -> u8 {
+    100
+}
+
+fn default_schedule_start() -> u16 {
+    20 * 60
+}
+
+fn default_schedule_end() -> u16 {
+    7 * 60
+}
+
+/// Configuration persistée du module Mode sombre automatique et protection anti-flashs blancs.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct DarkModeSettings {
+    /// Activation manuelle globale du mode sombre sur les sites clairs.
+    #[serde(default)]
+    pub enabled: bool,
+    /// N'applique pas de transformation sur les sites déjà sombres.
+    #[serde(default = "default_true")]
+    pub auto_detect_dark: bool,
+    /// Empêche les flashs blancs au chargement et atténue les pages trop blanches.
+    #[serde(default)]
+    pub anti_white_flash: bool,
+    /// Algorithme par défaut appliqué aux sites clairs.
+    #[serde(default)]
+    pub mode: DarkModeMode,
+    #[serde(default = "default_100")]
+    pub brightness: u8,
+    #[serde(default = "default_100")]
+    pub contrast: u8,
+    #[serde(default)]
+    pub sepia: u8,
+    #[serde(default)]
+    pub grayscale: u8,
+    /// Active automatiquement le mode sombre pendant la plage horaire choisie.
+    #[serde(default)]
+    pub schedule_enabled: bool,
+    /// Début de la plage horaire en minutes depuis minuit (ex. 20:00 = 1200).
+    #[serde(default = "default_schedule_start")]
+    pub schedule_start_minutes: u16,
+    /// Fin de la plage horaire en minutes depuis minuit (ex. 07:00 = 420).
+    #[serde(default = "default_schedule_end")]
+    pub schedule_end_minutes: u16,
+    /// Préférences mémorisées par nom d'hôte (mode choisi, forcé ou exclu).
+    #[serde(default)]
+    pub sites: BTreeMap<String, SiteDarkRule>,
+}
+
+impl Default for DarkModeSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            auto_detect_dark: true,
+            anti_white_flash: false,
+            mode: DarkModeMode::Dynamic,
+            brightness: 100,
+            contrast: 100,
+            sepia: 0,
+            grayscale: 0,
+            schedule_enabled: false,
+            schedule_start_minutes: default_schedule_start(),
+            schedule_end_minutes: default_schedule_end(),
+            sites: BTreeMap::new(),
+        }
+    }
+}
+
+impl DarkModeSettings {
+    /// Vrai si `now_minutes` (0..1440) se trouve dans la plage `[start, end)`.
+    /// Gère les plages à cheval sur minuit (ex. 20:00 → 07:00).
+    pub fn is_in_schedule(&self, now_minutes: u16) -> bool {
+        let now = now_minutes % 1440;
+        let start = self.schedule_start_minutes % 1440;
+        let end = self.schedule_end_minutes % 1440;
+        if start == end {
+            return true;
+        }
+        if start < end {
+            now >= start && now < end
+        } else {
+            now >= start || now < end
+        }
+    }
+
+    /// Vrai si le mode sombre global est actif à cet instant (manuel ou planifié).
+    pub fn is_active_at(&self, now_minutes: u16) -> bool {
+        self.enabled || (self.schedule_enabled && self.is_in_schedule(now_minutes))
+    }
+
+    /// Formate des minutes depuis minuit en « HH:MM ».
+    pub fn format_time(minutes: u16) -> String {
+        let m = minutes % 1440;
+        format!("{:02}:{:02}", m / 60, m % 60)
+    }
+
+    /// Construit la charge utile IPC envoyée au moteur.
+    pub fn to_ipc(&self, now_minutes: u16) -> DarkModeConfig {
+        DarkModeConfig {
+            active_now: self.is_active_at(now_minutes),
+            auto_detect_dark: self.auto_detect_dark,
+            anti_white_flash: self.anti_white_flash,
+            mode: self.mode,
+            brightness: self.brightness.clamp(50, 150),
+            contrast: self.contrast.clamp(50, 150),
+            sepia: self.sepia.min(100),
+            grayscale: self.grayscale.min(100),
+            sites: self.sites.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 pub struct Settings {
@@ -483,6 +601,16 @@ pub struct Settings {
     pub home: HomeSettings,
     /// Nombre cumulé de requêtes publicitaires bloquées (affiché sur l'accueil).
     pub total_ads_blocked: u64,
+    /// Teinte chaque onglet avec la couleur de la page ouverte (`theme-color`).
+    pub tab_theme_color: bool,
+    /// Protections de confidentialité avancées (style Brave Shields).
+    pub privacy: PrivacyConfig,
+    /// Vide le cache des pages à la fermeture du navigateur.
+    pub clear_cache_on_exit: bool,
+    /// Réglages de performances du navigateur et du rendu.
+    pub performance: PerformanceConfig,
+    /// Module Mode sombre automatique (Dark Reader intégré) et anti-flashs blancs.
+    pub dark_mode: DarkModeSettings,
 }
 
 impl Default for Settings {
@@ -534,7 +662,35 @@ impl Default for Settings {
             side_panels: Vec::new(),
             home: HomeSettings::default(),
             total_ads_blocked: 0,
+            tab_theme_color: false,
+            privacy: PrivacyConfig::default(),
+            clear_cache_on_exit: false,
+            performance: PerformanceConfig::default(),
+            dark_mode: DarkModeSettings::default(),
         }
+    }
+}
+
+impl Settings {
+    /// Chaîne compacte d'options de démarrage transmise au moteur via `ENV_ENGINE_FLAGS`.
+    pub fn engine_flags_env(&self) -> String {
+        let mut flags = Vec::new();
+        if !self.performance.hardware_acceleration {
+            flags.push("no_hw_accel");
+        }
+        if self.performance.gpu_rasterization {
+            flags.push("gpu_raster");
+        }
+        if !self.performance.background_throttling {
+            flags.push("no_bg_throttle");
+        }
+        if !self.performance.dns_prefetch {
+            flags.push("no_dns_prefetch");
+        }
+        if self.privacy.block_webrtc_leak {
+            flags.push("webrtc_block");
+        }
+        flags.join(",")
     }
 }
 
@@ -655,5 +811,33 @@ mod tests {
         assert_eq!(file.settings, Settings::default());
         assert!(dir.join("settings.json.invalide").exists());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dark_mode_schedule_handles_overnight_and_daytime_spans() {
+        let overnight = DarkModeSettings {
+            enabled: false,
+            schedule_enabled: true,
+            schedule_start_minutes: 20 * 60,
+            schedule_end_minutes: 7 * 60,
+            ..DarkModeSettings::default()
+        };
+        assert!(overnight.is_active_at(20 * 60));
+        assert!(overnight.is_active_at(23 * 60 + 30));
+        assert!(overnight.is_active_at(3 * 60));
+        assert!(!overnight.is_active_at(7 * 60));
+        assert!(!overnight.is_active_at(14 * 60));
+        assert_eq!(DarkModeSettings::format_time(20 * 60), "20:00");
+        assert_eq!(DarkModeSettings::format_time(7 * 60 + 30), "07:30");
+
+        let daytime = DarkModeSettings {
+            enabled: false,
+            schedule_enabled: true,
+            schedule_start_minutes: 9 * 60,
+            schedule_end_minutes: 17 * 60,
+            ..DarkModeSettings::default()
+        };
+        assert!(daytime.is_active_at(12 * 60));
+        assert!(!daytime.is_active_at(18 * 60));
     }
 }

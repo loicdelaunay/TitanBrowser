@@ -3,6 +3,7 @@
 
 mod bookmarks_bar;
 pub(crate) mod chrome;
+mod dark_mode;
 mod dialogs;
 mod extensions_page;
 mod downloads;
@@ -293,6 +294,10 @@ struct Tab {
     muted: bool,
     /// Groupe d'onglets auquel appartient cet onglet.
     group: Option<groups::GroupId>,
+    /// Couleur extraite de la page (`theme-color` ou en-tête) pour teinter l'onglet.
+    theme_color: Option<u32>,
+    /// Dernier statut rapporté par le module Mode sombre sur cet onglet.
+    dark_report: Option<dark_mode::TabDarkReport>,
 }
 
 impl Tab {
@@ -317,6 +322,8 @@ impl Tab {
             audible: false,
             muted: false,
             group: None,
+            theme_color: None,
+            dark_report: None,
         }
     }
 
@@ -535,6 +542,8 @@ pub struct Browser {
     side_panel: side_panel::SidePanelState,
     /// État de la page d'accueil Bento Flow (météo, personnalisation, tâches).
     home: home_page::HomeState,
+    /// Dernier état connu du mode sombre global (pour détecter les bascules horaires).
+    dark_mode_active_cache: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -734,6 +743,7 @@ impl Browser {
             pending_engine_tabs: false,
             side_panel,
             home,
+            dark_mode_active_cache: false,
             _subscriptions: subscriptions,
         };
         if let Some(store) = &this.store
@@ -937,6 +947,9 @@ impl Browser {
         if self.closing_for_merge || self.mode != Mode::Main {
             return true;
         }
+        if self.settings().clear_cache_on_exit {
+            self.send(ShellMsg::ClearCache);
+        }
         self.save_session(true);
         if !self.settings().background_mode {
             return true;
@@ -975,6 +988,9 @@ impl Browser {
     }
 
     fn quit(&mut self, cx: &mut Context<Self>) {
+        if self.settings().clear_cache_on_exit {
+            self.send(ShellMsg::ClearCache);
+        }
         self.save_session(true);
         cx.quit();
     }
@@ -1066,6 +1082,10 @@ impl Browser {
                 env.extend(private_env.clone());
                 if self.settings().webview_extensions {
                     env.push((titanfox_ipc::ENV_EXTENSIONS, "1".to_owned()));
+                }
+                let flags = self.settings().engine_flags_env();
+                if !flags.is_empty() {
+                    env.push((titanfox_ipc::ENV_ENGINE_FLAGS, flags));
                 }
                 let log_name = format!("webview{suffix}.log");
                 Engine::spawn(window_id, &executable, &self.profile, cache_size, &log_name, None, env)
@@ -1199,6 +1219,9 @@ impl Browser {
         for msg in msgs {
             self.send(msg);
         }
+        self.send_privacy_settings();
+        self.send_performance_settings();
+        self.send_dark_mode_settings();
         if let Some(tab) = self.inspector.as_ref().map(|i| i.tab) {
             self.send(ShellMsg::SetNetworkCapture { id: Some(tab) });
         }
@@ -1320,6 +1343,8 @@ impl Browser {
                 let host_changed = host_of(&self.tabs[index].url) != host_of(&url);
                 self.tabs[index].url = url.clone();
                 if host_changed {
+                    self.tabs[index].theme_color = None;
+                    self.tabs[index].dark_report = None;
                     // Les demandes de l'ancien site n'ont plus lieu d'être.
                     self.drop_permission_prompts(id);
                     // Chaque site retrouve son zoom.
@@ -1543,6 +1568,14 @@ impl Browser {
             },
             EngineMsg::SidePanelFavicon { id, png } => {
                 self.on_side_panel_favicon(id, png);
+            },
+            EngineMsg::ThemeColor { id, color } => {
+                if let Some(index) = self.index_of(id) {
+                    self.tabs[index].theme_color = color;
+                }
+            },
+            EngineMsg::DarkModeReport { id, host, page_is_dark, applied, anti_flash_triggered } => {
+                self.on_dark_mode_report(id, host, page_is_dark, applied, anti_flash_triggered, cx);
             },
             EngineMsg::Download { url, referrer, cookies, user_agent, filename, .. } => {
                 // Bouton « Ajouter à Chrome » du Chrome Web Store : WebView2 redirige
