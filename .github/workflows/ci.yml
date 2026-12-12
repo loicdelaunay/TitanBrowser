@@ -1,8 +1,11 @@
 name: CI
 
-# Vérification des pull requests. Les poussées sur main sont testées et
-# compilées par le workflow « Release », qui publie aussi la version.
+# Vérification de develop (branche de travail) et des pull requests. Les
+# poussées sur main sont testées et compilées par le workflow « Release »,
+# qui publie aussi la version.
 on:
+  push:
+    branches: [develop]
   pull_request:
   workflow_dispatch:
 

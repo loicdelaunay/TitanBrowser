@@ -193,7 +193,7 @@ Chaque poussée sur `main` publie une version :
 2. **Notes** : la section `## X.Y.Z — AAAA-MM-JJ` de `CHANGELOG.md` si elle existe (un paragraphe de résumé, affiché dans la notification, puis les sections `###`), sinon la liste des commits depuis la version précédente. Le binaire publié embarque ces notes ; le dépôt n'est pas modifié.
 3. **Tests, compilation et Release** : tests complets en `--release`, compilation des trois exécutables, archive `TitanFox-windows-x64.zip`, étiquette `vX.Y.Z` et Release GitHub (préversion si le numéro contient `-`).
 
-Pour pousser sans publier, ajouter `[skip ci]` au message du commit. Le workflow `CI` vérifie les pull requests.
+Le travail courant se fait sur `develop` (testée et compilée par le workflow `CI` à chaque poussée, sans publication) ; fusionner `develop` dans `main` publie la version. Pour pousser sur `main` sans publier, ajouter `[skip ci]` au message du commit.
 
 ### Mises à jour côté navigateur (`shell/src/update.rs`, `shell/src/browser/updates_page.rs`)
 - **Recherche** au démarrage puis toutes les heures (*Réglages › Mises à jour › Fréquence* : 15 min à 24 h) via l'API Releases de GitHub.
