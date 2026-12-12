@@ -8,6 +8,7 @@ mod extensions_page;
 mod downloads;
 mod find;
 mod groups;
+mod home_page;
 mod inspector;
 mod inspector_js;
 mod install;
@@ -530,6 +531,8 @@ pub struct Browser {
     pending_engine_tabs: bool,
     /// Panneau latéral gauche (sites et PWA épinglés).
     side_panel: side_panel::SidePanelState,
+    /// État de la page d'accueil Bento Flow (météo, personnalisation, tâches).
+    home: home_page::HomeState,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -585,6 +588,12 @@ impl Browser {
         let extension_input =
             cx.new(|cx| TextInput::new("Adresse d'une extension du Chrome Web Store (chromewebstore.google.com/detail/…)", window, cx));
         let side_panel = side_panel::SidePanelState::new(window, cx);
+        let home = home_page::HomeState::new(
+            &settings.settings.home.weather_city,
+            &settings.settings.home.clock_note,
+            window,
+            cx,
+        );
 
         let subscriptions = vec![
             cx.subscribe_in(&address, window, Self::on_address_event),
@@ -592,6 +601,10 @@ impl Browser {
             cx.subscribe_in(&page_search, window, Self::on_page_search_event),
             cx.subscribe_in(&side_panel.title_input, window, Self::on_side_panel_input_submit),
             cx.subscribe_in(&side_panel.url_input, window, Self::on_side_panel_input_submit),
+            cx.subscribe_in(&home.task_input, window, Self::on_home_task_input),
+            cx.subscribe_in(&home.city_input, window, Self::on_home_city_input),
+            cx.subscribe_in(&home.clock_note_input, window, Self::on_home_clock_note_input),
+            cx.subscribe_in(&home.shortcut_url_input, window, Self::on_home_shortcut_input),
             cx.subscribe_in(&settings_search, window, |_, _, event, _, cx| {
                 if let TextInputEvent::Changed(_) = event {
                     cx.notify();
@@ -712,6 +725,7 @@ impl Browser {
             pending_extensions_restart: false,
             pending_engine_tabs: false,
             side_panel,
+            home,
             _subscriptions: subscriptions,
         };
         if let Some(store) = &this.store
@@ -1377,6 +1391,13 @@ impl Browser {
             },
             EngineMsg::Shortcut { shortcut } => self.on_shortcut(shortcut, window, cx),
             EngineMsg::BlockedCount { id, count, host } => {
+                if host.is_some() && !self.is_private() {
+                    self.settings.settings.total_ads_blocked =
+                        self.settings.settings.total_ads_blocked.saturating_add(1);
+                    if self.settings.settings.total_ads_blocked.is_multiple_of(25) {
+                        self.settings.save();
+                    }
+                }
                 if let Some(index) = self.index_of(id) {
                     let tab = &mut self.tabs[index];
                     tab.blocked = count;

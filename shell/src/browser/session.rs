@@ -72,7 +72,11 @@ impl Browser {
                 cx.background_executor().timer(TICK).await;
                 let alive = this.update(cx, |this, cx| {
                     this.save_session(false);
-                    if this.hibernate_idle_tabs() | this.hibernate_idle_side_panels() {
+                    let on_home = this
+                        .tabs
+                        .get(this.active)
+                        .is_some_and(|t| t.content == TabContent::Page(InternalPage::NewTab));
+                    if this.hibernate_idle_tabs() | this.hibernate_idle_side_panels() || on_home {
                         cx.notify();
                     }
                 });

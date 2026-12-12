@@ -9,11 +9,11 @@ use jiff::civil::Date;
 use super::Browser;
 use crate::assets::Icon;
 use crate::import;
-use crate::omnibox::{Destination, InternalPage};
+use crate::omnibox::InternalPage;
 use crate::theme::{Theme, Typography, shape};
 use crate::ui::{filled_button, icon, icon_button, text_button};
 
-const MONTHS: [&str; 12] = [
+pub(super) const MONTHS: [&str; 12] = [
     "janvier",
     "février",
     "mars",
@@ -52,7 +52,7 @@ fn day_label(date: Date, today: Date) -> String {
 }
 
 /// Première lettre d'un site, pour sa pastille.
-fn initial(title: &str, url: &str) -> String {
+pub(super) fn initial(title: &str, url: &str) -> String {
     let source = if title.trim().is_empty() { super::host_of(url).unwrap_or_default() } else { title.trim().to_owned() };
     source.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "•".into())
 }
@@ -87,7 +87,7 @@ impl Browser {
         cx: &mut Context<Self>,
     ) -> Div {
         match page {
-            InternalPage::NewTab => self.render_new_tab(cx),
+            InternalPage::NewTab => self.render_home_page(window, cx),
             InternalPage::History => self.render_history(cx),
             InternalPage::Bookmarks => self.render_bookmarks(cx),
             InternalPage::Settings => self.render_settings(window, cx),
@@ -186,199 +186,6 @@ impl Browser {
     }
 
     // --- Nouvel onglet ---------------------------------------------------
-
-    fn render_new_tab(&mut self, cx: &mut Context<Self>) -> Div {
-        let theme = Theme::get(cx);
-        let urls: Vec<String> = self.page_data.top_sites.iter().map(|site| site.url.clone()).collect();
-        let favicons: std::collections::HashMap<String, Option<Arc<Image>>> =
-            urls.into_iter().map(|url| (url.clone(), self.favicon_for(&url))).collect();
-        let tiles: Vec<_> = self
-            .page_data
-            .top_sites
-            .iter()
-            .map(|site| {
-                let url = site.url.clone();
-                let title = if site.title.trim().is_empty() {
-                    super::host_of(&site.url).unwrap_or_else(|| site.url.clone())
-                } else {
-                    site.title.clone()
-                };
-                let hover = theme.hover(theme.on_surface);
-                let favicon = favicons.get(&site.url).cloned().flatten();
-                div()
-                    .id(("top-site", site.id as u64))
-                    .w(px(120.))
-                    .p(px(12.))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(8.))
-                    .rounded(shape::MEDIUM)
-                    .hover(move |style| style.bg(hover))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.navigate(Destination::Url(url.clone()), window, cx)
-                    }))
-                    .child(
-                        div()
-                            .size(px(44.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .bg(theme.primary_container)
-                            .text_color(theme.on_primary_container)
-                            .title_medium()
-                            .child(match favicon {
-                                Some(image) => img(image).size(px(24.)).into_any_element(),
-                                None => initial(&site.title, &site.url).into_any_element(),
-                            }),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .truncate()
-                            .text_center()
-                            .body_small()
-                            .text_color(theme.on_surface_variant)
-                            .child(title),
-                    )
-            })
-            .collect();
-
-        let blocker = if !self.settings().adblock_enabled {
-            "Bloqueur de publicités désactivé".to_owned()
-        } else {
-            match self.adblock_rules {
-                Some(rules) => format!("Bloqueur de publicités actif · {} règles", thousands(rules)),
-                None => "Bloqueur de publicités : chargement des listes…".to_owned(),
-            }
-        };
-
-        // Proposition de lancement en arrière-plan, une seule fois.
-        let private = self.is_private();
-        let prompt = (cfg!(windows) && !private && !self.settings().background_prompt_done).then(|| {
-            div()
-                .mt(px(16.))
-                .w_full()
-                .max_w(px(600.))
-                .p(px(16.))
-                .flex()
-                .gap(px(16.))
-                .items_center()
-                .rounded(shape::MEDIUM)
-                .bg(theme.secondary_container)
-                .text_color(theme.on_secondary_container)
-                .child(icon(Icon::Rocket, px(28.), theme.on_secondary_container))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(div().title_small().child("Ouvrir TitanFox instantanément ?"))
-                        .child(div().body_small().child(
-                            "TitanFox peut démarrer en arrière-plan avec Windows : sa fenêtre \
-                             s'affiche alors dès que vous cliquez sur son icône.",
-                        )),
-                )
-                .child(
-                    text_button("background-no", "Non merci", theme.on_secondary_container)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.update_settings(cx, |settings| settings.background_prompt_done = true)
-                        })),
-                )
-                .child(
-                    filled_button("background-yes", "Activer", &theme)
-                        .on_click(cx.listener(|this, _, _, cx| this.set_background_mode(true, cx))),
-                )
-        });
-
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .px(px(24.))
-            .children(prompt)
-            .child(div().flex_1().max_h(px(120.)))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(16.))
-                    .child(img(logo()).size(px(96.)))
-                    .child(div().display_small().text_color(theme.primary).child("TitanFox")),
-            )
-            .child(
-                div()
-                    .mt(px(28.))
-                    .w_full()
-                    .max_w(px(600.))
-                    .h(px(56.))
-                    .px(px(20.))
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .rounded_full()
-                    .bg(theme.surface_container_high)
-                    .body_large()
-                    .text_color(theme.on_surface)
-                    .child(icon(Icon::Search, px(24.), theme.on_surface_variant))
-                    .child(self.new_tab_search.clone()),
-            )
-            .child(
-                div()
-                    .mt(px(32.))
-                    .w_full()
-                    .max_w(px(600.))
-                    .flex()
-                    .flex_wrap()
-                    .justify_center()
-                    .gap(px(8.))
-                    // En navigation privée : une explication plutôt que les sites visités.
-                    .when(!private, |row| row.children(tiles))
-                    .when(private, |row| {
-                        row.child(
-                            div()
-                                .w_full()
-                                .p(px(16.))
-                                .flex()
-                                .gap(px(14.))
-                                .rounded(shape::MEDIUM)
-                                .bg(theme.surface_container_high)
-                                .child(icon(Icon::Incognito, px(32.), theme.tertiary).flex_none())
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(4.))
-                                        .child(div().title_small().text_color(theme.on_surface).child("Navigation privée"))
-                                        .child(div().body_small().text_color(theme.on_surface_variant).child(
-                                            "Les pages visitées, les cookies, les données des sites et les autorisations \
-                                             accordées sont oubliés à la fermeture de cette fenêtre. Les favoris ajoutés \
-                                             et les fichiers téléchargés sont conservés. Votre fournisseur d'accès et les \
-                                             sites visités peuvent toujours voir votre activité.",
-                                        )),
-                                ),
-                        )
-                    }),
-            )
-            .child(div().flex_1())
-            .child(
-                div()
-                    .pb(px(20.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .body_small()
-                    .text_color(theme.on_surface_variant)
-                    .child(icon(Icon::ShieldFill, px(16.), theme.on_surface_variant))
-                    .child(blocker),
-            )
-    }
 
     // --- Historique ------------------------------------------------------
 

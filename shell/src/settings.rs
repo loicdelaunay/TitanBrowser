@@ -334,6 +334,73 @@ fn default_true() -> bool {
     true
 }
 
+fn default_weather_city() -> String {
+    "Paris".into()
+}
+
+/// Tâche rapide affichée sur la page d'accueil Bento Flow.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct HomeTask {
+    pub id: u64,
+    pub text: String,
+    #[serde(default)]
+    pub done: bool,
+}
+
+/// Raccourci épinglé personnalisé sur la page d'accueil.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct HomeShortcut {
+    pub title: String,
+    pub url: String,
+}
+
+/// Configuration des widgets de la page d'accueil (Bento Flow).
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct HomeSettings {
+    #[serde(default = "default_true")]
+    pub show_search: bool,
+    #[serde(default = "default_true")]
+    pub show_weather: bool,
+    #[serde(default = "default_weather_city")]
+    pub weather_city: String,
+    #[serde(default)]
+    pub weather_fahrenheit: bool,
+    #[serde(default = "default_true")]
+    pub show_shortcuts: bool,
+    #[serde(default)]
+    pub custom_shortcuts: Vec<HomeShortcut>,
+    #[serde(default = "default_true")]
+    pub show_clock: bool,
+    /// Rappel ou note affichée dans la pilule sous l'horloge (optionnel).
+    #[serde(default)]
+    pub clock_note: String,
+    #[serde(default = "default_true")]
+    pub show_tasks: bool,
+    #[serde(default)]
+    pub tasks: Vec<HomeTask>,
+    #[serde(default = "default_true")]
+    pub show_stats: bool,
+}
+
+impl Default for HomeSettings {
+    fn default() -> Self {
+        Self {
+            show_search: true,
+            show_weather: true,
+            weather_city: default_weather_city(),
+            weather_fahrenheit: false,
+            show_shortcuts: true,
+            custom_shortcuts: Vec::new(),
+            show_clock: true,
+            clock_note: String::new(),
+            show_tasks: true,
+            tasks: Vec::new(),
+            show_stats: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 pub struct Settings {
@@ -412,6 +479,10 @@ pub struct Settings {
     pub side_panel_active: Option<u64>,
     /// Pages et PWA enregistrées dans le panneau latéral.
     pub side_panels: Vec<SidePanelEntry>,
+    /// Configuration des widgets de la page d'accueil (Bento Flow).
+    pub home: HomeSettings,
+    /// Nombre cumulé de requêtes publicitaires bloquées (affiché sur l'accueil).
+    pub total_ads_blocked: u64,
 }
 
 impl Default for Settings {
@@ -461,6 +532,8 @@ impl Default for Settings {
             side_panel_placement: SidePanelPlacement::default(),
             side_panel_active: None,
             side_panels: Vec::new(),
+            home: HomeSettings::default(),
+            total_ads_blocked: 0,
         }
     }
 }
