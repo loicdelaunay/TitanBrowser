@@ -3,6 +3,14 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.2 — 2026-12-13
+
+Correctif Android : se connecter avec un compte Google (ou sur tout site qui
+propose une clé d'accès) ne fait plus planter l'application.
+
+### Corrections
+- Android 14 et plus : la page de connexion Google demandait une clé d'accès (passkey) et Android refusait la demande, faute de permission déclarée ; l'application plantait. TitanFox déclare désormais cette permission, et laisse les clés de côté si Android ne l'accorde pas.
+
 ## 0.5.1 — 2026-12-13
 
 Chaque fenêtre garde ses onglets, comme dans Firefox, la synchronisation
