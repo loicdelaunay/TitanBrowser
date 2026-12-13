@@ -26,6 +26,9 @@ internal const val INCOGNITO_PROFILE = "titanfox-private"
 /** Nombre de pages gardées en mémoire ; les autres onglets dorment. */
 private const val MAX_LIVE_PAGES = 6
 
+/** … et en économie de mémoire (Android en économie d'énergie). */
+private const val SAVER_LIVE_PAGES = 2
+
 /** Onglets fermés qu'on peut rouvrir. */
 private const val MAX_CLOSED = 25
 
@@ -44,6 +47,16 @@ class Browser(
     /** Barres masquées pendant le défilement de la page. */
     var barsHidden by mutableStateOf(false)
     var fullscreen by mutableStateOf(false)
+
+    /** Économie de mémoire active : moins de pages gardées en mémoire. */
+    var memorySaver by mutableStateOf(false)
+        private set
+
+    fun enableMemorySaver(active: Boolean) {
+        if (active == memorySaver) return
+        memorySaver = active
+        if (active) sleepExtraPages()
+    }
     var find by mutableStateOf<FindState?>(null)
     var linkMenu by mutableStateOf<LinkMenu?>(null)
     var permissionPrompt by mutableStateOf<PermissionPrompt?>(null)
@@ -64,6 +77,24 @@ class Browser(
     private var nextId = 1L
 
     val active: Tab? get() = tabs.firstOrNull { it.id == activeId }
+
+    /** Mode livre à deux pages : l'onglet affiché à côté de l'onglet actif. */
+    var splitId by mutableStateOf<Long?>(null)
+        private set
+
+    val splitTab: Tab? get() = splitId?.let { id -> tabs.firstOrNull { it.id == id && it.id != activeId } }
+
+    /** Affiche `tab` à côté de l'onglet actif (null : plus rien à côté). */
+    fun showBeside(tab: Tab?) {
+        val previous = splitTab
+        splitId = tab?.takeIf { it.id != activeId }?.id
+        if (previous != null && previous.id != splitId) previous.webView?.onPause()
+        splitTab?.let {
+            it.lastActive = System.currentTimeMillis()
+            it.webView?.onResume()
+            if (it.crashed) reloadCrashed(it)
+        }
+    }
 
     /** Les onglets privés ont leur propre profil WebView (si la WebView du téléphone le permet). */
     val incognitoSupported: Boolean by lazy { runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }.getOrDefault(false) }
@@ -99,7 +130,10 @@ class Browser(
 
     fun select(tab: Tab) {
         if (activeId == tab.id) return
-        active?.let { captureThumbnail(it); it.webView?.onPause() }
+        val previous = active
+        // Deux pages côte à côte : l'onglet d'à côté prend la main, l'ancien reste affiché.
+        if (tab.id == splitId) splitId = previous?.id
+        previous?.let { captureThumbnail(it); if (it.id != splitId) it.webView?.onPause() }
         activeId = tab.id
         tab.lastActive = System.currentTimeMillis()
         tab.webView?.onResume()
@@ -119,6 +153,7 @@ class Browser(
         }
         tabs.removeAt(index)
         destroyPage(tab)
+        if (splitId == tab.id) splitId = null
         if (activeId == tab.id) {
             activeId = null
             val next = tab.openerId?.let { id -> tabs.firstOrNull { it.id == id } }
@@ -304,13 +339,13 @@ class Browser(
     }
 
     private fun sleepExtraPages() {
-        val live = tabs.filter { it.webView != null && it.id != activeId }.sortedByDescending { it.lastActive }
-        live.drop(MAX_LIVE_PAGES - 1).forEach(::sleep)
+        val live = tabs.filter { it.webView != null && it.id != activeId && it.id != splitId }.sortedByDescending { it.lastActive }
+        live.drop((if (memorySaver) SAVER_LIVE_PAGES else MAX_LIVE_PAGES) - 1).forEach(::sleep)
     }
 
     /** Mémoire basse : seules la page affichée et les fenêtres ouvertes par d'autres restent. */
     fun trimMemory() {
-        tabs.filter { it.id != activeId && it.webView != null && tabs.none { other -> other.openerId == it.id } }.forEach(::sleep)
+        tabs.filter { it.id != activeId && it.id != splitId && it.webView != null && tabs.none { other -> other.openerId == it.id } }.forEach(::sleep)
     }
 
     private fun reloadCrashed(tab: Tab) {

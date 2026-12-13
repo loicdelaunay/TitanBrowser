@@ -14,6 +14,21 @@ pub use titanfox_core::store::GpuPreference;
 #[cfg(windows)]
 mod imp {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    /// Sur batterie (secteur débranché) ou économiseur d'énergie de Windows actif.
+    pub fn power_saving() -> Option<super::PowerSaving> {
+        use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+        let mut status = SYSTEM_POWER_STATUS::default();
+        // SAFETY: simple lecture dans une structure locale.
+        unsafe { GetSystemPowerStatus(&mut status) }.ok()?;
+        if status.SystemStatusFlag & 1 != 0 {
+            Some(super::PowerSaving::EnergySaver)
+        } else if status.ACLineStatus == 0 {
+            Some(super::PowerSaving::Battery)
+        } else {
+            None
+        }
+    }
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dxgi::{
         CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
@@ -512,6 +527,10 @@ mod imp {
 mod imp {
     use super::*;
 
+    pub fn power_saving() -> Option<super::PowerSaving> {
+        None
+    }
+
     pub fn window_id(_window: &Window) -> Option<isize> {
         None
     }
@@ -696,6 +715,21 @@ pub fn engine_for_gpu(engine: &Path, data_dir: &Path, gpu: GpuPreference) -> Pat
             engine.to_path_buf()
         },
     }
+}
+
+/// Raison d'économiser la mémoire et l'énergie.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub enum PowerSaving {
+    /// Ordinateur sur batterie.
+    Battery,
+    /// Économiseur d'énergie de Windows actif.
+    EnergySaver,
+}
+
+/// Sur batterie ou en économie d'énergie (`None` : sur secteur, ou inconnu).
+pub fn power_saving() -> Option<PowerSaving> {
+    imp::power_saving()
 }
 
 /// Position actuelle du curseur à l'écran (pixels physiques), si disponible.

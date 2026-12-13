@@ -113,6 +113,34 @@ mod devices {
         mirror: MirrorState,
         tabs: Option<TabSet>,
         mirror_tabs: Option<Vec<LocalTab>>,
+        extensions: Option<Arc<Extensions>>,
+    }
+
+    /// Extensions simulées d'un ordinateur.
+    #[derive(Default)]
+    struct Extensions(std::sync::Mutex<Vec<crate::sync::data::ExtensionItem>>);
+
+    impl crate::sync::data::ExtensionHost for Extensions {
+        fn list(&self) -> anyhow::Result<Vec<crate::sync::data::ExtensionItem>> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+
+        fn apply(&self, item: &crate::sync::data::ExtensionItem) -> anyhow::Result<crate::sync::data::ExtensionItem> {
+            let mut list = self.0.lock().unwrap();
+            // Sans réglages reçus, ceux d'ici restent (comme sur ordinateur).
+            let mut item = item.clone();
+            if item.settings.is_none() {
+                item.settings = list.iter().find(|e| e.id == item.id).and_then(|e| e.settings.clone());
+            }
+            list.retain(|e| e.id != item.id);
+            list.push(item.clone());
+            Ok(item)
+        }
+
+        fn remove(&self, id: &str) -> anyhow::Result<()> {
+            self.0.lock().unwrap().retain(|e| e.id != id);
+            Ok(())
+        }
     }
 
     impl Device {
@@ -127,6 +155,7 @@ mod devices {
                 mirror: MirrorState::default(),
                 tabs: None,
                 mirror_tabs: None,
+                extensions: None,
             }
         }
 
@@ -138,6 +167,7 @@ mod devices {
             let output = engine::run(Input {
                 database: self.dir.join("titanfox.db"),
                 shared_settings: self.shared.clone(),
+                extensions: self.extensions.clone().map(|e| e as Arc<dyn crate::sync::data::ExtensionHost>),
                 credentials: self.credentials.clone(),
                 settings: self.settings.clone(),
                 device_name: "Essai".into(),
@@ -259,5 +289,50 @@ mod devices {
             "{:?}",
             output.effects
         );
+    }
+
+    #[test]
+    fn extensions_and_their_settings_travel() {
+        let Some(server) = server() else {
+            eprintln!("TITANFOX_SYNC_TEST_SERVER absent : essai ignoré");
+            return;
+        };
+        use crate::sync::data::{ExtensionHost, ExtensionItem};
+        let login = unique_login();
+        let (first, _) = account::register(&server, &login, "mot de passe solide", None, "A").unwrap();
+        let second = account::login(&server, &login, "mot de passe solide", "B", None).unwrap();
+        let mut a = Device::new("ext-a", first);
+        let mut b = Device::new("ext-b", second);
+        a.extensions = Some(Arc::new(Extensions::default()));
+        b.extensions = Some(Arc::new(Extensions::default()));
+        let dark_reader = ExtensionItem {
+            id: "eimadpbcbfnmbkopoojfekhnkhdbieeh".into(),
+            name: "Dark Reader".into(),
+            enabled: true,
+            settings: Some(serde_json::json!({ "theme": { "brightness": 90 } })),
+        };
+        a.extensions.as_ref().unwrap().0.lock().unwrap().push(dark_reader.clone());
+        assert!(a.sync(vec![]).pushed >= 1);
+
+        // B l'installe, avec ses réglages.
+        let output = b.sync(vec![]);
+        assert!(output.effects.contains(&Effect::ExtensionsChanged), "{:?}", output.effects);
+        assert_eq!(b.extensions.as_ref().unwrap().list().unwrap(), vec![dark_reader.clone()]);
+        // Rien à renvoyer : B a le même état.
+        assert_eq!(b.sync(vec![]).pushed, 0);
+
+        // Réglages des extensions désactivés sur B : seule l'extension voyage.
+        b.settings.extension_settings = false;
+        let changed = ExtensionItem { settings: Some(serde_json::json!({ "theme": { "brightness": 70 } })), ..dark_reader.clone() };
+        *a.extensions.as_ref().unwrap().0.lock().unwrap() = vec![changed];
+        a.sync(vec![]);
+        b.sync(vec![]);
+        assert_eq!(b.extensions.as_ref().unwrap().list().unwrap()[0].settings, dark_reader.settings);
+
+        // Désinstallée sur A : retirée sur B.
+        a.extensions.as_ref().unwrap().0.lock().unwrap().clear();
+        a.sync(vec![]);
+        b.sync(vec![]);
+        assert!(b.extensions.as_ref().unwrap().list().unwrap().is_empty());
     }
 }

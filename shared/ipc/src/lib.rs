@@ -145,6 +145,10 @@ pub struct PerformanceConfig {
     /// Préchargement DNS des liens pour accélérer la navigation.
     #[serde(default = "default_true")]
     pub dns_prefetch: bool,
+    /// Économie de mémoire automatique sur batterie ou en mode économie
+    /// d'énergie (le shell en déduit `low_memory_mode` envoyé au moteur).
+    #[serde(default = "default_true")]
+    pub auto_memory_saver: bool,
 }
 
 impl Default for PerformanceConfig {
@@ -159,6 +163,7 @@ impl Default for PerformanceConfig {
             gpu_rasterization: true,
             background_throttling: true,
             dns_prefetch: true,
+            auto_memory_saver: true,
         }
     }
 }
@@ -350,6 +355,10 @@ pub enum ShellMsg {
     OpenExtensionPopup { url: String, right_x: i32 },
     /// Ferme le popup d'extension ouvert.
     CloseExtensionPopup,
+    /// Lit (ou remplace puis lit) les réglages synchronisés d'une extension
+    /// (`chrome.storage.sync`), dans une page invisible de l'extension.
+    /// `write` : objet JSON à écrire.
+    ExtensionSettings { folder: String, runtime_id: String, write: Option<String> },
     /// Ouvre ou met à jour un panneau latéral (WebView2).
     OpenSidePanel {
         id: u64,
@@ -599,6 +608,9 @@ pub enum EngineMsg {
     /// Une extension du dossier `<profil>/extensions/<folder>` a été chargée
     /// par WebView2 sous l'identifiant d'exécution `runtime_id`.
     ExtensionLoaded { folder: String, runtime_id: String },
+    /// Réglages synchronisés d'une extension (objet JSON), après lecture ou
+    /// écriture ; `None` : l'extension n'a pas pu être lue.
+    ExtensionSettings { folder: String, json: Option<String> },
     /// État mis à jour d'un panneau latéral (URL, titre, chargement, historique).
     SidePanelState {
         id: u64,

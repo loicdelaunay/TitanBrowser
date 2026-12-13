@@ -44,6 +44,9 @@ actions!(
         Cancel,
         MoveUp,
         MoveDown,
+        // Menu Édition de macOS (WebKit reçoit les commandes natives).
+        Undo,
+        Redo,
     ]
 );
 

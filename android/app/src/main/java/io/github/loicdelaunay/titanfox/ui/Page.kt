@@ -71,7 +71,8 @@ fun PageArea(model: AppModel, ui: UiState, tab: Tab?, modifier: Modifier = Modif
                 }
             }
         }
-        browser.find?.let { FindBar(model, Modifier.align(Alignment.TopCenter)) }
+        // Deux pages côte à côte : la recherche est dans celle de l'onglet actif.
+        if (tab != null && tab.id == browser.activeId) browser.find?.let { FindBar(model, Modifier.align(Alignment.TopCenter)) }
     }
 }
 

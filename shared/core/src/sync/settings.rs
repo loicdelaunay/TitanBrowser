@@ -44,6 +44,10 @@ pub struct SyncSettings {
     pub snapshot_keep: u32,
     /// Sessions d'onglets enregistrées sous un nom.
     pub sessions: bool,
+    /// Extensions installées depuis le Chrome Web Store (ordinateur).
+    pub extensions: bool,
+    /// … et leurs réglages synchronisés (`chrome.storage.sync`).
+    pub extension_settings: bool,
 }
 
 impl Default for SyncSettings {
@@ -62,6 +66,8 @@ impl Default for SyncSettings {
             snapshot_minutes: 60,
             snapshot_keep: 10,
             sessions: true,
+            extensions: true,
+            extension_settings: true,
         }
     }
 }

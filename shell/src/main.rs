@@ -27,6 +27,8 @@ mod text_input;
 mod theme;
 mod ui;
 mod update;
+#[cfg(target_os = "macos")]
+mod webkit;
 
 use futures::StreamExt;
 use gpui::{
@@ -104,6 +106,8 @@ fn main() {
         sync::hub::init(&profile, cx);
         cx.set_global(AppProfile(profile));
         cx.bind_keys(text_input::key_bindings(cx));
+        #[cfg(target_os = "macos")]
+        set_mac_menus(cx);
         cx.bind_keys(browser::key_bindings(cx));
         // Thème provisoire : la fenêtre installe celui des réglages en s'ouvrant.
         cx.set_global(Theme::new(ThemeSpec {
@@ -135,6 +139,33 @@ fn main() {
             .detach();
         }
     });
+}
+
+gpui::actions!(titanfox, [Quit]);
+
+/// Menus de macOS : sans menu Édition, ⌘C, ⌘V, ⌘X, ⌘A et ⌘Z ne marchent pas
+/// dans les pages (WebKit les reçoit par les menus de l'application).
+#[cfg(target_os = "macos")]
+fn set_mac_menus(cx: &mut App) {
+    use gpui::{Menu, MenuItem, OsAction};
+    cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
+    cx.bind_keys([gpui::KeyBinding::new("cmd-q", Quit, None)]);
+    cx.set_menus(vec![
+        Menu { name: "TitanFox".into(), items: vec![MenuItem::action("Quitter TitanFox", Quit)], disabled: false },
+        Menu {
+            name: "Édition".into(),
+            disabled: false,
+            items: vec![
+                MenuItem::os_action("Annuler", text_input::Undo, OsAction::Undo),
+                MenuItem::os_action("Rétablir", text_input::Redo, OsAction::Redo),
+                MenuItem::separator(),
+                MenuItem::os_action("Couper", text_input::Cut, OsAction::Cut),
+                MenuItem::os_action("Copier", text_input::Copy, OsAction::Copy),
+                MenuItem::os_action("Coller", text_input::Paste, OsAction::Paste),
+                MenuItem::os_action("Tout sélectionner", text_input::SelectAll, OsAction::SelectAll),
+            ],
+        },
+    ]);
 }
 
 /// Fenêtre principale du navigateur, si elle existe.
@@ -215,19 +246,69 @@ fn handle_request(request: Request, cx: &mut App) {
         open_app_window(id, cx);
         return;
     }
+    // Fenêtres du navigateur visibles (principale ou autres).
+    let visible = cx
+        .windows()
+        .into_iter()
+        .filter_map(|w| w.downcast::<Browser>())
+        .any(|w| w.read(cx).is_ok_and(|b| b.is_visible() && b.session_key().is_some()));
     match main_window(cx) {
         Some(window) => {
-            let already_visible = window.read(cx).is_ok_and(Browser::is_visible);
-            // Si une fenêtre est déjà visible et qu'on relance l'icône sans URL
-            // (clic sur un raccourci / nouvelle instance barre des tâches), ouvrir une
-            // nouvelle fenêtre du navigateur comme Firefox.
-            if already_visible && request.urls.is_empty() && !request.background {
-                open_detached_window(Vec::new(), None, 1.0, cx);
+            // Nouvelle instance sans adresse alors que TitanFox est ouvert : la
+            // dernière fenêtre fermée revient (avec ses onglets), sinon une
+            // fenêtre vide, comme Firefox.
+            if visible && request.urls.is_empty() && !request.background {
+                reopen_closed_window(cx);
                 return;
             }
+            let hidden = !visible;
             let _ = window.update(cx, |browser, window, cx| browser.reveal(request.urls, window, cx));
+            // Mode arrière-plan, tout avait été fermé : les autres fenêtres reviennent aussi.
+            if hidden && !request.background {
+                restore_other_windows(window, cx);
+            }
         },
         None => open_main_window(request.urls, !request.background, cx),
+    }
+}
+
+/// Rouvre la dernière fenêtre fermée parmi d'autres, sinon une fenêtre vide.
+pub fn reopen_closed_window(cx: &mut App) {
+    let profile = cx.global::<AppProfile>().0.clone();
+    let closed = Store::open(&profile.database)
+        .ok()
+        .and_then(|store| store.window_sessions().ok())
+        .and_then(|sessions| crate::store::last_closed_window(&sessions));
+    match closed {
+        Some(session) => open_restored_window(session, cx),
+        None => open_detached_window(Vec::new(), None, 1.0, cx),
+    }
+}
+
+/// Ouvre une fenêtre du navigateur avec les onglets d'une session.
+pub fn open_restored_window(session: crate::store::WindowSession, cx: &mut App) {
+    let profile = cx.global::<AppProfile>().0.clone();
+    let options = window_options("TitanFox", true, None, cx);
+    cx.open_window(options, move |window, cx| {
+        cx.new(|cx| Browser::new_restored(Mode::Window, session, true, profile, window, cx))
+    })
+    .detach_and_log_err(cx);
+}
+
+/// Après le mode arrière-plan : les fenêtres de la dernière fois autres que la principale.
+fn restore_other_windows(main: WindowHandle<Browser>, cx: &mut App) {
+    let main_key = main.read(cx).ok().and_then(|b| b.session_key().map(str::to_owned));
+    if !main.read(cx).is_ok_and(Browser::restores_sessions) {
+        return;
+    }
+    let profile = cx.global::<AppProfile>().0.clone();
+    let Ok(store) = Store::open(&profile.database) else { return };
+    let sessions = store.window_sessions().unwrap_or_default();
+    let exit_at = store.get_value(crate::browser::SESSION_EXIT_AT).ok().flatten().and_then(|v| v.parse().ok());
+    for session in crate::store::windows_to_restore(&sessions, exit_at) {
+        if Some(&session.key) != main_key.as_ref() {
+            open_restored_window(session, cx);
+        }
     }
 }
 
@@ -246,7 +327,9 @@ fn window_options(title: &str, visible: bool, origin: Option<gpui::Point<gpui::P
             title: Some(title.to_owned().into()),
             // La barre d'onglets tient lieu de barre de titre.
             appears_transparent: true,
-            traffic_light_position: None,
+            // macOS : boutons de la fenêtre centrés sur la barre d'onglets ;
+            // le navigateur les replace selon la barre qui sert de titre.
+            traffic_light_position: Some(gpui::point(px(14.), px(14.))),
         }),
         window_min_size: Some(size(px(520.), px(360.))),
         focus: activate,

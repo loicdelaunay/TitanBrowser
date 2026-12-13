@@ -1,7 +1,7 @@
 //! Contenu des menus : bouton Réglages, onglets, barre de favoris, menu
 //! contextuel des pages, listes `<select>` et panneau du bloqueur.
 
-use gpui::{AnyElement, ClipboardItem, Context, Div, Window, div, prelude::*, px};
+use gpui::{AnyElement, ClipboardItem, Context, Div, Pixels, Point, Window, div, prelude::*, px};
 use titanfox_ipc::{PageAction, PageMenuEntry, ShellMsg, TabId};
 
 use super::overlay::{MenuEntry, MenuItem, OverlayKind};
@@ -55,6 +55,10 @@ impl Browser {
             MenuItem::new("Nouvelle fenêtre privée", |_, _, cx| crate::open_private_window(Vec::new(), cx))
                 .icon(Icon::Incognito)
                 .shortcut("Ctrl+Maj+N")
+                .into(),
+            MenuItem::new("Rouvrir la fenêtre fermée", |_, _, cx| crate::reopen_closed_window(cx))
+                .icon(Icon::Restore)
+                .enabled(self.has_closed_window())
                 .into(),
             MenuEntry::Separator,
             MenuItem::new("Historique", |this, window, cx| this.show_page(InternalPage::History, window, cx))
@@ -935,6 +939,49 @@ impl Browser {
         if self.tabs[self.active].content == TabContent::Web {
             self.reload(cx);
         }
+    }
+
+    // --- Menu « ⋮ » d'une fenêtre d'application web --------------------------
+
+    pub(super) fn app_window_menu(&self, confirm: bool, position: Point<Pixels>) -> Vec<MenuEntry> {
+        let Mode::App(app) = &self.mode else { return Vec::new() };
+        let name = app.name.clone();
+        if confirm {
+            return vec![
+                MenuEntry::Header(format!("Désinstaller « {name} » ?").into()),
+                MenuItem::new("Désinstaller", |this, window, cx| this.uninstall_this_app(window, cx)).icon(Icon::Delete).into(),
+                MenuItem::new("Annuler", |_, _, _| {}).icon(Icon::Close).into(),
+            ];
+        }
+        vec![
+            MenuItem::new("Ouvrir dans TitanFox", |this, _, cx| {
+                let url = this.tabs[this.active].url.clone();
+                crate::open_in_main_window(url, cx);
+            })
+            .icon(Icon::OpenInNew)
+            .into(),
+            MenuItem::new("Copier l'adresse", |this, _, cx| {
+                let url = this.tabs[this.active].url.clone();
+                this.copy_text(url, cx);
+            })
+            .icon(Icon::ContentCopy)
+            .into(),
+            MenuEntry::Separator,
+            MenuItem::new(format!("Désinstaller « {name} »…"), move |this, _, cx| {
+                this.open_overlay(OverlayKind::AppWindow { confirm: true }, position, gpui::Anchor::TopRight, cx);
+            })
+            .icon(Icon::Delete)
+            .into(),
+        ]
+    }
+
+    /// Désinstalle l'application de cette fenêtre (raccourcis compris) et ferme la fenêtre.
+    fn uninstall_this_app(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
+        let Mode::App(app) = &self.mode else { return };
+        let (id, name) = (app.id, app.name.clone());
+        crate::apps::remove_shortcut(&self.profile.data_dir, id, &name);
+        self.with_store(|store| store.remove_app(id));
+        window.remove_window();
     }
 
     // --- Menu contextuel d'une extension épinglée ----------------------------

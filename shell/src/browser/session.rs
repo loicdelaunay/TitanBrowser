@@ -14,6 +14,8 @@ use crate::update::Version;
 
 /// Période de la tâche de fond (enregistrement, mise en veille).
 const TICK: Duration = Duration::from_secs(5);
+/// Veille des onglets inactifs en économie de mémoire automatique (minutes).
+const MEMORY_SAVER_HIBERNATE_MINUTES: u32 = 10;
 /// Clé de la dernière version dont on a montré les nouveautés.
 const LAST_SEEN_VERSION: &str = "update.last_seen_version";
 
@@ -48,18 +50,21 @@ impl Browser {
         (tabs, groups)
     }
 
-    /// Enregistre la session si elle a changé (ou toujours avec `force`).
-    /// Les fenêtres d'applications web n'ont pas de session.
+    /// Enregistre la session de la fenêtre si elle a changé (ou toujours
+    /// avec `force`). Chaque fenêtre du navigateur a la sienne ; les fenêtres
+    /// privées et d'applications web n'en ont pas.
     pub(super) fn save_session(&mut self, force: bool) {
-        if self.mode != Mode::Main {
+        if !matches!(self.mode, Mode::Main | Mode::Window) || self.closing_for_merge {
             return;
         }
+        let Some(key) = self.session_key.clone() else { return };
         let snapshot = self.session_snapshot();
         if !force && snapshot == self.saved_session {
             return;
         }
+        let position = self.session_position;
         if let Some(store) = self.store.as_mut() {
-            match store.save_session(&snapshot.0, &snapshot.1) {
+            match store.save_window_session(&key, position, &snapshot.0, &snapshot.1) {
                 Ok(()) => self.saved_session = snapshot,
                 Err(error) => log::error!("session non enregistrée : {error:#}"),
             }
@@ -72,12 +77,14 @@ impl Browser {
                 cx.background_executor().timer(TICK).await;
                 let alive = this.update(cx, |this, cx| {
                     this.save_session(false);
+                    this.refresh_extension_settings(cx);
                     this.report_tabs_to_sync(cx);
                     let on_home = this
                         .tabs
                         .get(this.active)
                         .is_some_and(|t| t.content == TabContent::Page(InternalPage::NewTab));
-                    if this.hibernate_idle_tabs()
+                    if this.check_power_saving()
+                        | this.hibernate_idle_tabs()
                         | this.hibernate_idle_side_panels()
                         | this.sync_dark_mode_schedule()
                         || on_home
@@ -92,10 +99,30 @@ impl Browser {
         }));
     }
 
-    /// Met en veille les onglets restés en arrière-plan trop longtemps.
-    /// Renvoie `true` si un onglet a changé.
+    /// Économie de mémoire automatique active (réglage et batterie ou économie d'énergie).
+    pub(super) fn memory_saver_active(&self) -> bool {
+        self.settings().performance.auto_memory_saver && self.power_saving.is_some()
+    }
+
+    /// Branchement, débranchement, économiseur d'énergie : le moteur suit.
+    /// Renvoie `true` si l'état a changé.
+    fn check_power_saving(&mut self) -> bool {
+        let now = crate::platform::power_saving();
+        if now == self.power_saving {
+            return false;
+        }
+        self.power_saving = now;
+        self.send_performance_settings();
+        true
+    }
+
+    /// Met en veille les onglets restés en arrière-plan trop longtemps (plus
+    /// tôt en économie de mémoire automatique). Renvoie `true` si un onglet a changé.
     fn hibernate_idle_tabs(&mut self) -> bool {
-        let minutes = self.settings().hibernate_after_minutes;
+        let mut minutes = self.settings().hibernate_after_minutes;
+        if self.memory_saver_active() {
+            minutes = if minutes == 0 { MEMORY_SAVER_HIBERNATE_MINUTES } else { minutes.min(MEMORY_SAVER_HIBERNATE_MINUTES) };
+        }
         if minutes == 0 {
             return false;
         }

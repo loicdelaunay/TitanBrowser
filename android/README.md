@@ -45,7 +45,7 @@ cd android && ./gradlew :app:assembleDebug
 
 Un seul ABI, pour aller plus vite : `-Ptitanfox.abis=arm64-v8a`.
 
-Captures d'écran (téléphone, pliable déplié, modes table et livre) dans
+Captures d'écran (téléphone, pliable déplié, modes table et livre, livre à deux pages) dans
 `app/src/test/snapshots/` :
 
 ```bash

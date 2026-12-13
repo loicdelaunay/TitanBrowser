@@ -24,6 +24,31 @@ enum class TabsLayout {
     @SerialName("side") SIDE,
 }
 
+/** Quand le navigateur passe en mode livre (pliable tenu comme un livre). */
+@Serializable
+enum class BookTrigger {
+    @SerialName("never") NEVER,
+
+    /** Pliable à moitié ouvert, charnière verticale (tenu comme un livre). */
+    @SerialName("half_opened") HALF_OPENED,
+
+    /** Pliable déplié, à plat ou à moitié ouvert (charnière verticale). */
+    @SerialName("unfolded") UNFOLDED,
+
+    /** Tout écran large : pliable déplié, ou tablette (coupée au milieu). */
+    @SerialName("wide") WIDE,
+}
+
+/** Ce que montre le mode livre. */
+@Serializable
+enum class BookStyle {
+    /** Les onglets d'un côté de la charnière, la page de l'autre. */
+    @SerialName("tabs") TABS,
+
+    /** Deux onglets côte à côte, un de chaque côté de la charnière. */
+    @SerialName("split") SPLIT,
+}
+
 /** Disposition d'un type d'écran : barre d'adresse et onglets. */
 @Serializable
 data class LayoutPrefs(
@@ -120,8 +145,12 @@ data class AppSettings(
     val wide: LayoutPrefs = LayoutPrefs(tabs = TabsLayout.STRIP),
     /** Pliable à moitié ouvert, à plat sur une table : page en haut, commandes en bas. */
     val tabletop: Boolean = true,
-    /** Pliable ouvert comme un livre : ne rien poser sous la charnière. */
-    val avoidHinge: Boolean = true,
+    /** Mode livre : quand il se déclenche ; rien n'est posé sous la charnière. */
+    val bookTrigger: BookTrigger = BookTrigger.HALF_OPENED,
+    /** Mode livre : onglets et page, ou deux pages côte à côte. */
+    val bookStyle: BookStyle = BookStyle.TABS,
+    /** Économie de mémoire automatique quand Android est en économie d'énergie. */
+    val memorySaverAuto: Boolean = true,
     /** Masquer les barres en faisant défiler la page vers le bas. */
     val hideBarsOnScroll: Boolean = true,
     val restoreSession: Boolean = true,

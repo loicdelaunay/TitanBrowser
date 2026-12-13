@@ -94,6 +94,8 @@ data class Posture(
     val book: Boolean = false,
     /** Charnière, en pixels de la fenêtre. */
     val hinge: Rect? = null,
+    /** Charnière verticale, à plat (déplié) ou à moitié ouverte. */
+    val verticalFold: Boolean = book,
 )
 
 @Composable

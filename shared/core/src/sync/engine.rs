@@ -105,6 +105,8 @@ pub enum Effect {
     SettingsChanged,
     /// Les applications installées ont changé.
     AppsChanged,
+    /// Des extensions ont été installées, retirées ou réglées : le moteur doit les recharger.
+    ExtensionsChanged,
     /// Ouvrir un onglet (envoyé depuis un autre appareil).
     Open(String),
     /// Fermer l'onglet ouvert sur cette adresse (demandé à distance).
@@ -119,6 +121,8 @@ pub struct Input {
     pub database: PathBuf,
     /// Réglages partagés de l'application (lus et écrits par la collection `settings`).
     pub shared_settings: Arc<dyn SharedSettings>,
+    /// Extensions du navigateur (absentes sur Android).
+    pub extensions: Option<Arc<dyn data::ExtensionHost>>,
     pub credentials: Credentials,
     pub settings: SyncSettings,
     pub device_name: String,
@@ -308,10 +312,38 @@ fn apply(
                 },
             );
         },
+        data::EXTENSIONS => {
+            let Some(host) = input.extensions.as_ref().filter(|_| input.settings.extensions) else { return Ok(()) };
+            match plain {
+                Some(json) => {
+                    let mut item: data::ExtensionItem = serde_json::from_str(&json)?;
+                    if !input.settings.extension_settings {
+                        item.settings = None;
+                    }
+                    let local = extension_for_push(host.apply(&item)?, &input.settings);
+                    store.set_sync_state(collection, &record.id, &local.id, &data::hash(&serde_json::to_string(&local)?))?;
+                },
+                None => {
+                    if let Some((id, _)) = store.sync_state(collection, &record.id)? {
+                        host.remove(&id)?;
+                        store.remove_sync_state(collection, &record.id)?;
+                    }
+                },
+            }
+            push_once(&mut output.effects, Effect::ExtensionsChanged);
+        },
         // Collection désactivée ici, ou inconnue de cette version.
         _ => {},
     }
     Ok(())
+}
+
+/// Extension telle qu'envoyée : sans ses réglages s'ils ne sont pas synchronisés.
+fn extension_for_push(mut item: data::ExtensionItem, settings: &SyncSettings) -> data::ExtensionItem {
+    if !settings.extension_settings {
+        item.settings = None;
+    }
+    item
 }
 
 fn push_once(effects: &mut Vec<Effect>, effect: Effect) {
@@ -368,6 +400,28 @@ fn collect(store: &Store, input: &Input, keys: &RecordKeys, output: &mut Output)
         for (id, (natural, _)) in states {
             if !present.contains(&id) {
                 writes.push(Outgoing { collection: collection.into(), id, natural, json: None });
+            }
+        }
+    }
+
+    // Extensions : installées, désinstallées, activées, réglées ici.
+    if settings.extensions
+        && let Some(host) = &input.extensions
+    {
+        let states = store.sync_states(data::EXTENSIONS)?;
+        let mut present = HashSet::new();
+        for item in host.list()? {
+            let item = extension_for_push(item, settings);
+            let id = record_id(keys, data::EXTENSIONS, &item.id);
+            let json = serde_json::to_string(&item)?;
+            if states.get(&id).is_none_or(|(_, known)| *known != data::hash(&json)) {
+                writes.push(Outgoing { collection: data::EXTENSIONS.into(), id: id.clone(), natural: item.id.clone(), json: Some(json) });
+            }
+            present.insert(id);
+        }
+        for (id, (natural, _)) in states {
+            if !present.contains(&id) {
+                writes.push(Outgoing { collection: data::EXTENSIONS.into(), id, natural, json: None });
             }
         }
     }

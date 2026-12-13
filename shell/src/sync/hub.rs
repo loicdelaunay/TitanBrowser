@@ -233,6 +233,7 @@ impl SyncHub {
         let input = engine::Input {
             database: self.profile.database.clone(),
             shared_settings: std::sync::Arc::new(super::DesktopSettings::new(self.profile.data_dir.clone())),
+            extensions: Some(std::sync::Arc::new(super::extensions_bridge::DesktopExtensions::new(self.profile.data_dir.clone()))),
             credentials,
             settings: self.settings.clone(),
             device_name: self.device_name(),

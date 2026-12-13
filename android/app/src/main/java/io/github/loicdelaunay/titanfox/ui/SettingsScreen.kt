@@ -27,6 +27,8 @@ import androidx.compose.ui.unit.dp
 import io.github.loicdelaunay.titanfox.AppModel
 import io.github.loicdelaunay.titanfox.AppSettings
 import io.github.loicdelaunay.titanfox.BarPosition
+import io.github.loicdelaunay.titanfox.BookStyle
+import io.github.loicdelaunay.titanfox.BookTrigger
 import io.github.loicdelaunay.titanfox.LayoutPrefs
 import io.github.loicdelaunay.titanfox.R
 import io.github.loicdelaunay.titanfox.SEARCH_ENGINES
@@ -45,6 +47,7 @@ private val SECTIONS = listOf(
     Section("layout", R.drawable.ic_dock_to_bottom, "Disposition et pliables", "Barre d'adresse, onglets, écran déplié"),
     Section("search", R.drawable.ic_search, "Recherche", "Moteur, suggestions"),
     Section("privacy", R.drawable.ic_shield, "Confidentialité", "Cookies, données des sites, navigateur par défaut"),
+    Section("performance", R.drawable.ic_memory, "Performances", "Économie de mémoire"),
     Section("updates", R.drawable.ic_update, "Mises à jour", "Vérification automatique"),
     Section("about", R.drawable.ic_info, "À propos", "Version, licence"),
 )
@@ -120,6 +123,7 @@ private fun SectionContent(model: AppModel, id: String) {
             "layout" -> LayoutSection(settings, update)
             "search" -> SearchSection(settings, update)
             "privacy" -> PrivacySection(model, settings, update)
+            "performance" -> PerformanceSection(model, settings, update)
             "updates" -> UpdatesSection(model, settings, update)
             "about" -> AboutSection(model)
         }
@@ -315,8 +319,27 @@ private fun LayoutSection(s: AppSettings, update: ((AppSettings) -> AppSettings)
     }
     Group("Téléphone pliable") {
         SwitchRow("Mode table", "À moitié plié et posé : la page en haut, la barre et les onglets en bas", s.tabletop) { v -> update { it.copy(tabletop = v) } }
-        SwitchRow("Mode livre", "À moitié plié et tenu comme un livre : les onglets à gauche, la page à droite, rien sous la charnière", s.avoidHinge) { v ->
-            update { it.copy(avoidHinge = v) }
+        ChoiceRow(
+            "Mode livre : quand l'activer",
+            listOf(
+                BookTrigger.NEVER to "Jamais",
+                BookTrigger.HALF_OPENED to "À moitié plié, tenu comme un livre",
+                BookTrigger.UNFOLDED to "Déplié, à plat ou à moitié plié",
+                BookTrigger.WIDE to "Sur tout écran large (tablette comprise)",
+            ),
+            s.bookTrigger,
+        ) { v -> update { it.copy(bookTrigger = v) } }
+        if (s.bookTrigger != BookTrigger.NEVER) {
+            SegmentRow(
+                "Mode livre : affichage",
+                if (s.bookStyle == BookStyle.SPLIT) {
+                    "Deux onglets côte à côte, un de chaque côté de la charnière ; touchez une page pour lui donner la barre d'adresse"
+                } else {
+                    "Les onglets d'un côté, la page de l'autre, rien sous la charnière"
+                },
+                listOf(BookStyle.TABS to "Onglets et page", BookStyle.SPLIT to "Deux pages"),
+                s.bookStyle,
+            ) { v -> update { it.copy(bookStyle = v) } }
         }
     }
     Group("Défilement") {
@@ -376,6 +399,21 @@ private fun PrivacySection(model: AppModel, s: AppSettings, update: ((AppSetting
             },
             dismissButton = { TextButton(onClick = { confirm = false }) { Text("Annuler") } },
         )
+    }
+}
+
+@Composable
+private fun PerformanceSection(model: AppModel, s: AppSettings, update: ((AppSettings) -> AppSettings) -> Unit) {
+    Group(null) {
+        SwitchRow(
+            "Économie de mémoire automatique",
+            if (model.browser.memorySaver) {
+                "Active maintenant (économie d'énergie) : 2 pages gardées en mémoire au lieu de 6, les autres onglets dorment."
+            } else {
+                "Quand Android est en économie d'énergie : 2 pages gardées en mémoire au lieu de 6, les autres onglets dorment."
+            },
+            s.memorySaverAuto,
+        ) { v -> update { it.copy(memorySaverAuto = v) } }
     }
 }
 

@@ -207,6 +207,7 @@ Le contenu ci-dessous est le JSON chiffré ; le serveur ne le connaît pas.
 | `apps` | HMAC de l'adresse de départ | `{ "name", "startUrl", "icon", "themeColor", "gpu" }` |
 | `snapshots` | `<appareil>-<date>` | Instantané automatique : `{ "deviceId", "device", "created", "tabs", "groups" }` |
 | `sessions` | aléatoire | Session nommée : `{ "name", "created", "updated", "tabs", "groups" }` |
+| `extensions` | HMAC de l'identifiant | Extension du Chrome Web Store (ordinateur) : `{ "id", "name", "enabled", "settings" }` ; `settings` : ses réglages synchronisés (`chrome.storage.sync`), absent s'ils ne sont pas connus ou pas synchronisés. Supprimée : désinstallée sur les autres ordinateurs. Les appareils sans extensions (Android) l'ignorent. |
 
 En cas d'écritures concurrentes, la dernière révision l'emporte, sauf pour
 `mirror`, que le navigateur fusionne puis réécrit avec `ifRevision`.

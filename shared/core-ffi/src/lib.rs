@@ -269,6 +269,8 @@ impl Core {
         let output = engine::run(engine::Input {
             database: self.database.clone(),
             shared_settings: self.shared_settings.clone(),
+            // Pas d'extensions sur Android.
+            extensions: None,
             credentials,
             settings: request.settings,
             device_name: request.device_name,
@@ -412,6 +414,8 @@ impl From<Effect> for EffectDto {
             Effect::DataChanged => Self::DataChanged,
             Effect::SettingsChanged => Self::SettingsChanged,
             Effect::AppsChanged => Self::AppsChanged,
+            // Pas d'extensions sur Android : sans effet.
+            Effect::ExtensionsChanged => Self::DataChanged,
             Effect::Open(url) => Self::Open { url },
             Effect::Close(url) => Self::Close { url },
             Effect::MirrorOpen { key, url } => Self::MirrorOpen { key, url },

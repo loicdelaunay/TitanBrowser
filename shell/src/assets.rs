@@ -93,6 +93,7 @@ icons! {
     Maximize => "crop_square",
     Memory => "memory",
     Mic => "mic",
+    MoreVert => "more_vert",
     Minimize => "remove",
     NewReleases => "new_releases",
     NoEncryption => "no_encryption",

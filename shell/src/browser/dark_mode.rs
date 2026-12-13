@@ -34,7 +34,10 @@ impl Browser {
     }
 
     pub(super) fn send_performance_settings(&self) {
-        self.send(ShellMsg::SetPerformance(self.settings().performance.clone()));
+        let mut performance = self.settings().performance.clone();
+        // Économie de mémoire automatique : sur batterie ou en économie d'énergie.
+        performance.low_memory_mode |= self.memory_saver_active();
+        self.send(ShellMsg::SetPerformance(performance));
     }
 
     pub(super) fn send_dark_mode_settings(&mut self) {

@@ -16,7 +16,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -342,6 +344,15 @@ class ScreenshotTest {
 
     @Test
     @Config(qualifiers = "w841dp-h701dp-xhdpi")
+    fun unfolded_settings_foldable() {
+        show(model(AppSettings(bookStyle = BookStyle.SPLIT)), ui = UiState().apply { screen = Screen.SETTINGS; settingsSection = "layout" })
+        compose.onNodeWithText("Masquer les barres en défilant").performScrollTo()
+        compose.waitForIdle()
+        shot("unfolded_settings_foldable")
+    }
+
+    @Test
+    @Config(qualifiers = "w841dp-h701dp-xhdpi")
     fun unfolded_tabletop() {
         // Charnière horizontale au milieu (pixels : densité 2).
         show(model(), Posture(tabletop = true, hinge = Rect(0f, 690f, 1682f, 712f)))
@@ -353,5 +364,26 @@ class ScreenshotTest {
     fun unfolded_book() {
         show(model(), Posture(book = true, hinge = Rect(830f, 0f, 852f, 1402f)))
         shot("unfolded_book")
+    }
+
+    @Test
+    @Config(qualifiers = "w841dp-h701dp-xhdpi")
+    fun unfolded_book_split() {
+        // Deux pages : YouTube à côté de l'onglet actif (Compose).
+        val m = model(AppSettings(bookStyle = BookStyle.SPLIT))
+        m.browser.showBeside(m.browser.tabs.first { it.title == "YouTube" })
+        show(m, Posture(book = true, hinge = Rect(830f, 0f, 852f, 1402f)))
+        shot("unfolded_book_split")
+    }
+
+    @Test
+    @Config(qualifiers = "w841dp-h701dp-xhdpi")
+    fun unfolded_book_split_pick() {
+        // Déplié à plat, rien à côté encore : choix de l'onglet.
+        show(
+            model(AppSettings(bookTrigger = BookTrigger.UNFOLDED, bookStyle = BookStyle.SPLIT)),
+            Posture(hinge = Rect(841f, 0f, 841f, 1402f), verticalFold = true),
+        )
+        shot("unfolded_book_split_pick")
     }
 }

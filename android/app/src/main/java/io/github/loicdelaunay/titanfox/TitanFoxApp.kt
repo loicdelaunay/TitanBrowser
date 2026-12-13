@@ -87,6 +87,18 @@ class TitanFoxApp : Application() {
         }
         updater.start()
 
+        // Économie de mémoire automatique : suit l'économiseur d'énergie d'Android.
+        val power = getSystemService(android.os.PowerManager::class.java)
+        fun applyPowerState() = browser.enableMemorySaver(settings.current.memorySaverAuto && power.isPowerSaveMode)
+        applyPowerState()
+        registerReceiver(
+            object : android.content.BroadcastReceiver() {
+                override fun onReceive(context: android.content.Context, intent: android.content.Intent) = applyPowerState()
+            },
+            android.content.IntentFilter(android.os.PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
+        )
+        scope.launch { settings.settings.drop(1).collect { applyPowerState() } }
+
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) = sync.onForeground()
             override fun onStop(owner: LifecycleOwner) = sync.onBackground()

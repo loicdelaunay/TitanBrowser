@@ -241,7 +241,8 @@ jobs:
             . -> target
             engine -> ../target
 
-      # Interface GPUI et moteur Servo (le moteur WebView2 n'existe que sous Windows).
+      # Interface GPUI avec le moteur WebKit intégré (celui de Safari), et le
+      # moteur Servo en option (le moteur WebView2 n'existe que sous Windows).
       - name: Build
         run: |
           cargo build --release -p titanfox
@@ -249,29 +250,7 @@ jobs:
 
       - name: Application TitanFox.app
         run: |
-          version='${{ needs.prepare.outputs.version }}'
-          contents=dist/TitanFox.app/Contents
-          mkdir -p "$contents/MacOS"
-          cp target/release/titanfox target/release/titanfox-engine "$contents/MacOS/"
-          cat > "$contents/Info.plist" <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>CFBundleName</key><string>TitanFox</string>
-            <key>CFBundleDisplayName</key><string>TitanFox</string>
-            <key>CFBundleIdentifier</key><string>io.github.loicdelaunay.titanfox</string>
-            <key>CFBundleExecutable</key><string>titanfox</string>
-            <key>CFBundlePackageType</key><string>APPL</string>
-            <key>CFBundleShortVersionString</key><string>$version</string>
-            <key>CFBundleVersion</key><string>$version</string>
-            <key>LSMinimumSystemVersion</key><string>12.0</string>
-            <key>NSHighResolutionCapable</key><true/>
-          </dict>
-          </plist>
-          EOF
-          # Signature locale (ad hoc) : macOS lance l'application après « Ouvrir quand même ».
-          codesign --force --deep --sign - dist/TitanFox.app
+          bash .github/scripts/macos_app.sh '${{ needs.prepare.outputs.version }}' dist target/release/titanfox target/release/titanfox-engine
           (cd dist && ditto -c -k --keepParent TitanFox.app ../TitanFox-macos-arm64.zip)
 
       - uses: actions/upload-artifact@v4
@@ -329,7 +308,8 @@ jobs:
             echo "::error::Secrets ANDROID_KEYSTORE et ANDROID_KEYSTORE_PASSWORD absents : voir android/README.md, section Signature."
             exit 1
           fi
-          echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/titanfox.jks"
+          # Retours à la ligne et espaces ignorés (secret copié depuis Windows).
+          printf '%s' "$KEYSTORE" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/titanfox.jks"
           {
             echo "TITANFOX_KEYSTORE=$RUNNER_TEMP/titanfox.jks"
             echo "TITANFOX_KEY_ALIAS=titanfox"

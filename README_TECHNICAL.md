@@ -217,6 +217,30 @@ Le travail courant se fait sur `develop` (testée et compilée par le workflow `
 
 ---
 
+### macOS : moteur WebKit (`shell/src/webkit.rs`)
+
+- Une vue WebKit (WKWebView, par `wry`) par onglet, dans la fenêtre de
+  TitanFox et dans le même processus : macOS ne permet pas d'afficher la
+  vue d'un autre processus. Le moteur reçoit les mêmes `ShellMsg` et envoie
+  les mêmes `EngineMsg` que les moteurs à part (`engine.rs`, `Inner::WebKit`).
+- Chaque page est confiée à GPUI (`gpui::NativeView`, `Engine::adopt_native_pages`
+  à chaque rendu) puis affichée comme un élément dans la zone de contenu
+  (`Browser::active_native_page`). GPUI la dessine sous son interface (menus,
+  suggestions et bulles la recouvrent d'eux-mêmes, `SetOcclusion` est
+  ignoré), lui donne les clics qui lui reviennent, et le clavier seulement
+  quand son `FocusHandle` a le focus : `focus_content` le lui donne, un clic
+  dans la page aussi. wry crée la page dans une vue masquée, d'où elle est
+  retirée pour GPUI.
+- Barre de titre : les boutons de la fenêtre sont centrés sur la barre qui
+  en tient lieu (`place_mac_window_buttons`) et le contenu de cette barre
+  commence après eux (`title_bar_start`), sauf en plein écran.
+- Script des pages de `titanfox-pages` (mode sombre, confidentialité,
+  couleur de thème) ; raccourcis ⌘ renvoyés au shell par la page ; menu
+  Édition natif pour copier-coller. Pas encore : bloqueur (WebKit
+  n'intercepte pas les requêtes ; il faudra des `WKContentRuleList`),
+  extensions (`WKWebExtensionController`, macOS 15.4+), panneaux latéraux.
+- `gpui_platform` avec `font-kit` : sans lui, GPUI n'affiche aucun texte sur macOS.
+
 ### Application Android (`android/`, `shared/core-ffi/`)
 
 - Application native Kotlin + Jetpack Compose (Material 3), une seule

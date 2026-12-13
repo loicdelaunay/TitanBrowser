@@ -70,7 +70,7 @@ pub struct ExtensionInfo {
 }
 
 /// Vrai pour un identifiant du Chrome Web Store : exactement 32 lettres de `a` à `p`.
-fn is_store_id(id: &str) -> bool {
+pub(crate) fn is_store_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| (b'a'..=b'p').contains(&b))
 }
 

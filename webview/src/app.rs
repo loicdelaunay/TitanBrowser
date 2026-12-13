@@ -78,7 +78,26 @@ pub enum UserEvent {
     ClosePopupWindow { id: TabId },
     /// Le popup d'extension a demandé sa fermeture (`window.close`).
     CloseExtensionPopup,
+    /// Page invisible des réglages d'extension chargée.
+    SettingsPageLoaded,
+    /// Relire le résultat de la page des réglages d'extension.
+    SettingsPoll,
+    /// Résultat lu (JSON d'une chaîne, ou `null` si pas encore prêt).
+    SettingsResult(String),
 }
+
+/// Lecture ou écriture des réglages synchronisés d'une extension.
+struct SettingsJob {
+    folder: String,
+    runtime_id: String,
+    write: Option<String>,
+}
+
+/// Page vide déposée dans le dossier de chaque extension : ouverte
+/// (invisible) pour lire et écrire `chrome.storage.sync` avec les droits de l'extension.
+const SETTINGS_PAGE: &str = "titanfox-settings.html";
+/// Délai maximal d'une lecture ou écriture de réglages d'extension.
+const SETTINGS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub fn run() -> Result<(), String> {
     let config = Config::from_env()
@@ -912,6 +931,9 @@ struct Engine {
     default_user_agent: Option<String>,
     /// Popup flottant d'une extension Chrome (ex. Bitwarden), posé au-dessus de la page.
     extension_popup: Option<WebView>,
+    /// Réglages d'extensions à lire ou écrire, et page invisible en cours.
+    settings_jobs: std::collections::VecDeque<SettingsJob>,
+    settings_view: Option<(WebView, SettingsJob, std::time::Instant)>,
     /// Fenêtres popup ouvertes par les pages (connexions OAuth…).
     popup_windows: HashMap<TabId, PopupWindow>,
     /// Onglets ouverts par une page (`window.open`, `target=_blank`) et
@@ -995,6 +1017,8 @@ impl Engine {
             shell_holes: Vec::new(),
             default_user_agent: None,
             extension_popup: None,
+            settings_jobs: std::collections::VecDeque::new(),
+            settings_view: None,
             popup_windows: HashMap::new(),
             openers: HashMap::new(),
             extensions_synced: false,
@@ -1847,6 +1871,120 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// Lance la prochaine lecture ou écriture de réglages d'extension : une
+    /// page vide de l'extension, invisible, avec ses droits (`chrome.storage`).
+    fn next_settings_job(&mut self) {
+        if self.settings_view.is_some() || !self.config.extensions || self.config.private {
+            return;
+        }
+        let Some(job) = self.settings_jobs.pop_front() else { return };
+        let page = self.config.profile_dir.join("extensions").join(&job.folder).join(SETTINGS_PAGE);
+        if !page.is_file()
+            && let Err(error) = std::fs::write(&page, "<!doctype html><meta charset=\"utf-8\"><title>TitanFox</title>")
+        {
+            eprintln!("titanfox-webview : page des réglages de {} : {error}", job.folder);
+            self.shared.send(&EngineMsg::ExtensionSettings { folder: job.folder, json: None });
+            return self.next_settings_job();
+        }
+        if self.context.is_none() {
+            let mut name = data_folder(&self.config.gpu, self.smooth_scrolling);
+            if self.config.private {
+                name.push_str("-private");
+            }
+            self.context = Some(WebContext::new(Some(self.config.profile_dir.join(name))));
+        }
+        let args = browser_args(&self.config.gpu, self.smooth_scrolling, &self.config.engine_flags);
+        let url = format!("chrome-extension://{}/{SETTINGS_PAGE}", job.runtime_id);
+        let proxy = self.proxy.clone();
+        let Some(context) = self.context.as_mut() else { return };
+        let built = WebViewBuilder::new_with_web_context(context)
+            .with_url(&url)
+            .with_bounds(wry::Rect {
+                position: PhysicalPosition::new(0, 0).into(),
+                size: PhysicalSize::new(1, 1).into(),
+            })
+            .with_visible(false)
+            .with_focused(false)
+            .with_browser_extensions_enabled(true)
+            .with_additional_browser_args(args)
+            .with_on_page_load_handler(move |event, _| {
+                if matches!(event, PageLoadEvent::Finished) {
+                    let _ = proxy.send_event(UserEvent::SettingsPageLoaded);
+                }
+            })
+            .build_as_child(&*self.window);
+        match built {
+            Ok(view) => self.settings_view = Some((view, job, std::time::Instant::now())),
+            Err(error) => {
+                eprintln!("titanfox-webview : réglages de {} : {error}", job.folder);
+                self.shared.send(&EngineMsg::ExtensionSettings { folder: job.folder, json: None });
+                self.next_settings_job();
+            },
+        }
+    }
+
+    /// Écrit (le cas échéant) puis lit `chrome.storage.sync` ; le résultat est
+    /// rangé dans `window.__tfSettings`, relu ensuite (les appels sont asynchrones).
+    fn run_settings_script(&mut self) {
+        let Some((view, job, _)) = &self.settings_view else { return };
+        let write = job.write.as_deref().filter(|w| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(w).is_ok());
+        let script = format!(
+            r#"(() => {{
+  const fail = () => {{ window.__tfSettings = 'ERROR'; }};
+  const area = globalThis.chrome && chrome.storage && chrome.storage.sync;
+  if (!area) return fail();
+  const read = () => area.get(null, (items) => {{
+    if (chrome.runtime.lastError) return fail();
+    window.__tfSettings = JSON.stringify(items || {{}});
+  }});
+  const next = {next};
+  if (next) area.clear(() => chrome.runtime.lastError ? fail() : area.set(next, () => chrome.runtime.lastError ? fail() : read()));
+  else read();
+}})();"#,
+            next = write.unwrap_or("null"),
+        );
+        let _ = view.evaluate_script(&script);
+        self.schedule_settings_poll();
+    }
+
+    fn schedule_settings_poll(&self) {
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            let _ = proxy.send_event(UserEvent::SettingsPoll);
+        });
+    }
+
+    fn poll_settings(&mut self) {
+        let Some((view, _, started)) = &self.settings_view else { return };
+        if started.elapsed() > SETTINGS_TIMEOUT {
+            return self.finish_settings_job(None);
+        }
+        let proxy = self.proxy.clone();
+        let result = view.evaluate_script_with_callback("window.__tfSettings === undefined ? null : window.__tfSettings", move |result| {
+            let _ = proxy.send_event(UserEvent::SettingsResult(result));
+        });
+        if result.is_err() {
+            self.finish_settings_job(None);
+        }
+    }
+
+    fn on_settings_result(&mut self, result: &str) {
+        match serde_json::from_str::<Option<String>>(result) {
+            Ok(Some(text)) if text == "ERROR" => self.finish_settings_job(None),
+            Ok(Some(text)) => self.finish_settings_job(Some(text)),
+            // Pas encore prêt : on relira.
+            _ => self.schedule_settings_poll(),
+        }
+    }
+
+    fn finish_settings_job(&mut self, json: Option<String>) {
+        if let Some((_, job, _)) = self.settings_view.take() {
+            self.shared.send(&EngineMsg::ExtensionSettings { folder: job.folder, json });
+        }
+        self.next_settings_job();
     }
 
     /// Ouvre le popup d'une extension Chrome (ex. Bitwarden) en surimpression
@@ -2705,6 +2843,10 @@ impl Engine {
             | ShellMsg::FilesResult { .. } => {},
             ShellMsg::OpenExtensionPopup { url, right_x } => self.open_extension_popup(&url, right_x),
             ShellMsg::CloseExtensionPopup => self.extension_popup = None,
+            ShellMsg::ExtensionSettings { folder, runtime_id, write } => {
+                self.settings_jobs.push_back(SettingsJob { folder, runtime_id, write });
+                self.next_settings_job();
+            },
             ShellMsg::OpenSidePanel { id, url, mobile, background } => {
                 if let Err(error) = self.open_side_panel(id, &url, mobile, background) {
                     eprintln!("titanfox-webview : panneau latéral {id} : {error}");
@@ -2834,6 +2976,9 @@ impl Engine {
                 self.shared.send(&EngineMsg::EvalResult { request, result: Ok(result) });
             },
             UserEvent::CloseExtensionPopup => self.extension_popup = None,
+            UserEvent::SettingsPageLoaded => self.run_settings_script(),
+            UserEvent::SettingsPoll => self.poll_settings(),
+            UserEvent::SettingsResult(result) => self.on_settings_result(&result),
             UserEvent::NewWindows | UserEvent::Shell(_) | UserEvent::ShellGone => {},
         }
     }
