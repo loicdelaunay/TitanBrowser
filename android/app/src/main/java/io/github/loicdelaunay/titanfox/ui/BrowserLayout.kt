@@ -30,8 +30,13 @@ import io.github.loicdelaunay.titanfox.BookStyle
 import io.github.loicdelaunay.titanfox.BookTrigger
 import io.github.loicdelaunay.titanfox.LayoutPrefs
 import io.github.loicdelaunay.titanfox.R
+import io.github.loicdelaunay.titanfox.Side
+import io.github.loicdelaunay.titanfox.TabletopStyle
 import io.github.loicdelaunay.titanfox.TabsLayout
+import io.github.loicdelaunay.titanfox.browser.MediaRemote
+import io.github.loicdelaunay.titanfox.browser.MediaState
 import io.github.loicdelaunay.titanfox.browser.Tab
+import kotlinx.coroutines.delay
 
 /** Largeur à partir de laquelle l'écran est « large » (pliable déplié, tablette). */
 val WIDE_SCREEN: Dp = 600.dp
@@ -52,15 +57,17 @@ fun BrowserLayout(model: AppModel, ui: UiState, posture: Posture, modifier: Modi
         val density = LocalDensity.current
         val hinge = posture.hinge
         val book = bookSplit(settings.bookTrigger, posture, wide, maxWidth, density)
+        // Onglet affiché à côté (« Afficher à côté ») : deux pages, si l'écran le permet.
+        val beside = wide && settings.splitView && model.browser.splitTab != null
         when {
             posture.tabletop && settings.tabletop && hinge != null -> {
                 val top = with(density) { hinge.top.toDp() }
                 val gap = with(density) { hinge.height.toDp() }
                 TabletopLayout(model, ui, colors, top, gap)
             }
-            book != null && settings.bookStyle == BookStyle.SPLIT -> SplitLayout(model, ui, layout, book.left, book.gap)
+            book != null && (settings.bookStyle == BookStyle.SPLIT || beside) -> SplitLayout(model, ui, layout, book.left, book.gap)
             book != null -> BookLayout(model, ui, colors, layout, book.left, book.gap)
-            else -> StandardLayout(model, ui, colors, layout, wide)
+            else -> StandardLayout(model, ui, colors, layout, wide, beside)
         }
     }
 }
@@ -89,46 +96,136 @@ private val bottomInsets: WindowInsets
     @Composable get() = WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom)
 
 @Composable
-private fun StandardLayout(model: AppModel, ui: UiState, colors: FrameColors, layout: LayoutPrefs, wide: Boolean) {
+private fun StandardLayout(model: AppModel, ui: UiState, colors: FrameColors, layout: LayoutPrefs, wide: Boolean, beside: Boolean) {
     val browser = model.browser
     val tab = browser.active
-    val barTop = layout.bar == BarPosition.TOP
-    val strip = layout.tabs == TabsLayout.STRIP
+    // Écran large, tout en bas : onglets d'un côté, barre d'adresse de l'autre.
+    val thumbs = wide && layout.thumbBar
+    val barTop = layout.bar == BarPosition.TOP && !thumbs
+    val strip = layout.tabs == TabsLayout.STRIP && !thumbs
     val stripTop = strip && layout.tabsPosition == BarPosition.TOP
+    val side = layout.tabs == TabsLayout.SIDE && !thumbs
+    val railLeft = layout.tabsSide == Side.LEFT
     val visible = !browser.barsHidden || ui.editing
     Column(Modifier.fillMaxSize().windowInsetsPadding(topInsets).windowInsetsPadding(bottomInsets)) {
         AnimatedVisibility(visible, enter = expandVertically(), exit = shrinkVertically()) {
             Column {
-                if (stripTop) TabStrip(model, colors, BarPosition.TOP)
+                if (stripTop) TabStrip(model, ui, colors, BarPosition.TOP)
                 if (barTop) Toolbar(model, ui, tab, colors, wide, layout.tabs == TabsLayout.GRID, BarPosition.TOP)
             }
         }
         Row(Modifier.weight(1f)) {
-            if (layout.tabs == TabsLayout.SIDE) TabRail(model, colors)
-            Box(Modifier.weight(1f).fillMaxHeight()) {
-                PageArea(model, ui, tab)
-                if (ui.editing) Suggestions(model, ui, tab, reverse = !barTop)
-            }
+            if (side && railLeft) TabRail(model, colors, ui = ui)
+            PageZone(model, ui, tab, beside, reverseSuggestions = !barTop, Modifier.weight(1f).fillMaxHeight())
+            if (side && !railLeft) TabRail(model, colors, ui = ui)
         }
         AnimatedVisibility(visible, enter = expandVertically(expandFrom = Alignment.Top), exit = shrinkVertically(shrinkTowards = Alignment.Top)) {
-            Column {
-                // Sous la page : rattachée à la page si la barre d'adresse est en haut,
-                // sinon à la barre d'adresse juste dessous.
-                if (strip && !stripTop) TabStrip(model, colors, if (barTop) BarPosition.BOTTOM else BarPosition.TOP)
-                if (!barTop) Toolbar(model, ui, tab, colors, wide, layout.tabs == TabsLayout.GRID, BarPosition.BOTTOM)
+            if (thumbs) {
+                ThumbBar(model, ui, tab, colors, layout.tabsSide)
+            } else {
+                Column {
+                    // Sous la page : rattachée à la page si la barre d'adresse est en haut,
+                    // sinon à la barre d'adresse juste dessous.
+                    if (strip && !stripTop) TabStrip(model, ui, colors, if (barTop) BarPosition.BOTTOM else BarPosition.TOP)
+                    if (!barTop) Toolbar(model, ui, tab, colors, wide, layout.tabs == TabsLayout.GRID, BarPosition.BOTTOM)
+                }
             }
         }
     }
 }
 
 /**
+ * Barre « à portée de pouce » (écran large) : une seule ligne en bas, les
+ * onglets d'un côté et la barre d'adresse de l'autre.
+ */
+@Composable
+private fun ThumbBar(model: AppModel, ui: UiState, tab: Tab?, colors: FrameColors, tabsSide: Side) {
+    Row(Modifier.fillMaxWidth().height(56.dp).background(colors.frame), verticalAlignment = Alignment.CenterVertically) {
+        if (tabsSide == Side.LEFT) TabStrip(model, ui, colors, BarPosition.BOTTOM, Modifier.weight(0.55f), attached = false)
+        Toolbar(model, ui, tab, colors, wide = false, showTabsButton = false, position = BarPosition.BOTTOM, modifier = Modifier.weight(0.45f))
+        if (tabsSide == Side.RIGHT) TabStrip(model, ui, colors, BarPosition.BOTTOM, Modifier.weight(0.55f), attached = false)
+    }
+}
+
+/**
+ * Zone de la page : la page de l'onglet actif, ou deux pages côte à côte
+ * (écran large, « Afficher à côté »). La barre d'adresse sert à la page
+ * active, signalée par un filet ; toucher l'autre page lui donne la main.
+ */
+@Composable
+private fun PageZone(model: AppModel, ui: UiState, tab: Tab?, beside: Boolean, reverseSuggestions: Boolean, modifier: Modifier) {
+    val browser = model.browser
+    val other = browser.splitTab
+    if (!beside || other == null || tab == null) {
+        Box(modifier) {
+            PageArea(model, ui, tab)
+            if (ui.editing) Suggestions(model, ui, tab, reverse = reverseSuggestions)
+        }
+        return
+    }
+    val activeLeft = ui.splitActiveLeft
+    val focus: (Tab) -> Unit = { target ->
+        ui.editing = false
+        browser.select(target)
+        ui.splitActiveLeft = !ui.splitActiveLeft
+    }
+    Row(modifier) {
+        SidePane(model, ui, if (activeLeft) tab else other, activeLeft, reverseSuggestions, focus, Modifier.weight(1f).fillMaxHeight())
+        Spacer(Modifier.width(4.dp))
+        SidePane(model, ui, if (activeLeft) other else tab, !activeLeft, reverseSuggestions, focus, Modifier.weight(1f).fillMaxHeight())
+    }
+}
+
+/** Une des deux pages côte à côte : en-tête fin (titre ; ✕ sur la page d'à côté). */
+@Composable
+private fun SidePane(model: AppModel, ui: UiState, tab: Tab, isActive: Boolean, reverseSuggestions: Boolean, focus: (Tab) -> Unit, modifier: Modifier) {
+    val cs = MaterialTheme.colorScheme
+    Column(modifier.clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))) {
+        Row(
+            Modifier.fillMaxWidth().height(36.dp).background(if (isActive) cs.primaryContainer else cs.surfaceContainerHigh)
+                .then(if (isActive) Modifier else Modifier.clickable { focus(tab) })
+                .padding(start = 12.dp, end = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CompositionLocalProvider(LocalContentColor provides if (isActive) cs.onPrimaryContainer else cs.onSurfaceVariant) {
+                SiteIcon(tab.favicon, tab.host, size = 16.dp)
+                Spacer(Modifier.width(8.dp))
+                Text(tab.displayTitle, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
+                if (!isActive) {
+                    IconButton(onClick = { model.browser.showBeside(null) }, modifier = Modifier.size(32.dp)) {
+                        TfIcon(R.drawable.ic_close, "Ne plus afficher à côté", size = 16.dp)
+                    }
+                }
+            }
+        }
+        val takeFocus = if (!isActive) {
+            Modifier.pointerInput(tab.id) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    focus(tab)
+                }
+            }
+        } else {
+            Modifier
+        }
+        Box(Modifier.weight(1f).fillMaxWidth().then(takeFocus)) {
+            PageArea(model, ui, tab)
+            if (isActive && ui.editing) Suggestions(model, ui, tab, reverse = reverseSuggestions)
+        }
+    }
+}
+
+/**
  * Pliable à moitié ouvert, posé sur une table (charnière horizontale) :
- * la page au-dessus de la charnière, les commandes et les onglets dessous.
+ * la page au-dessus de la charnière ; dessous, la barre d'adresse et les
+ * onglets, et en mode pupitre les commandes du média de la page et des actions.
  */
 @Composable
 private fun TabletopLayout(model: AppModel, ui: UiState, colors: FrameColors, hingeTop: Dp, hingeHeight: Dp) {
     val browser = model.browser
+    val settings by model.settings.settings.collectAsState()
     val tab = browser.active
+    val remote = settings.tabletopStyle == TabletopStyle.REMOTE
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxWidth().height(hingeTop).windowInsetsPadding(topInsets)) {
             PageArea(model, ui, tab)
@@ -136,16 +233,34 @@ private fun TabletopLayout(model: AppModel, ui: UiState, colors: FrameColors, hi
         }
         Spacer(Modifier.height(hingeHeight))
         Column(Modifier.fillMaxWidth().weight(1f).windowInsetsPadding(bottomInsets)) {
-            Toolbar(model, ui, tab, colors, wide = true, showTabsButton = true, position = BarPosition.BOTTOM)
-            CompositionLocalProvider(LocalContentColor provides colors.onFrame) {
-                LazyRow(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(browser.tabs.filter { it.incognito == (tab?.incognito == true) }, key = { it.id }) { t ->
-                        val selected = t.id == tab?.id
-                        Column(
-                            Modifier.width(160.dp).fillMaxHeight().clip(RoundedCornerShape(16.dp))
-                                .background(if (selected) colors.field else colors.strip)
-                                .clickable { browser.select(t) }.padding(12.dp),
-                        ) {
+            // Pupitre avec actions : précédente, suivante et recharger y sont déjà.
+            Toolbar(model, ui, tab, colors, wide = !(remote && settings.tabletopActions), showTabsButton = true, position = BarPosition.BOTTOM)
+            if (remote && tab != null) RemotePanel(model, tab, colors, settings.tabletopMedia, settings.tabletopActions)
+            TabCarousel(model, ui, colors, Modifier.fillMaxWidth().weight(1f))
+        }
+    }
+}
+
+/** Onglets en cartes défilant à l'horizontale (moitié basse du mode table). */
+@Composable
+private fun TabCarousel(model: AppModel, ui: UiState, colors: FrameColors, modifier: Modifier) {
+    val browser = model.browser
+    val tab = browser.active
+    val longPress = longPressEnabled(model)
+    CompositionLocalProvider(LocalContentColor provides colors.onFrame) {
+        LazyRow(modifier, contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(browser.tabs.filter { it.incognito == (tab?.incognito == true) }, key = { it.id }) { t ->
+                val selected = t.id == tab?.id
+                val group = browser.group(t.groupId)
+                var menu by remember { mutableStateOf(false) }
+                Box {
+                    Column(
+                        Modifier.width(160.dp).fillMaxHeight().clip(RoundedCornerShape(16.dp))
+                            .background(if (selected) colors.field else colors.strip)
+                            .tabClicks({ browser.select(t) }, if (longPress) ({ menu = true }) else null),
+                    ) {
+                        if (group != null) Box(Modifier.fillMaxWidth().height(4.dp).background(groupSwatch(group.color)))
+                        Column(Modifier.padding(12.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 SiteIcon(t.favicon, t.host, size = 20.dp)
                                 Spacer(Modifier.weight(1f))
@@ -163,17 +278,116 @@ private fun TabletopLayout(model: AppModel, ui: UiState, colors: FrameColors, hi
                             }
                         }
                     }
-                    item(key = "new") {
-                        Box(
-                            Modifier.width(80.dp).fillMaxHeight().clip(RoundedCornerShape(16.dp)).background(colors.strip)
-                                .clickable { browser.newTab(incognito = tab?.incognito == true) },
-                            contentAlignment = Alignment.Center,
-                        ) { TfIcon(R.drawable.ic_add, "Nouvel onglet") }
+                    TabMenu(model, ui, t, menu) { menu = false }
+                }
+            }
+            item(key = "new") {
+                Box(
+                    Modifier.width(80.dp).fillMaxHeight().clip(RoundedCornerShape(16.dp)).background(colors.strip)
+                        .clickable { browser.newTab(incognito = tab?.incognito == true) },
+                    contentAlignment = Alignment.Center,
+                ) { TfIcon(R.drawable.ic_add, "Nouvel onglet") }
+            }
+        }
+    }
+}
+
+/**
+ * Pupitre du mode table : commandes du média de la page (lecture, ±10 s,
+ * position, son, vitesse) quand elle en a un, et actions sur la page.
+ */
+@Composable
+private fun RemotePanel(model: AppModel, tab: Tab, colors: FrameColors, media: Boolean, actions: Boolean) {
+    val browser = model.browser
+    var state by remember(tab.id) { mutableStateOf<MediaState?>(null) }
+    // Position en cours de glissement (sinon celle du média).
+    var dragging by remember(tab.id) { mutableStateOf<Float?>(null) }
+    var refresh by remember { mutableIntStateOf(0) }
+    val preview = LocalMediaPreview.current
+    if (media) {
+        LaunchedEffect(tab.id, refresh) {
+            while (true) {
+                state = tab.webView?.let { MediaRemote.probe(it) } ?: preview
+                delay(700)
+            }
+        }
+    }
+    fun command(action: (android.webkit.WebView) -> Unit) {
+        tab.webView?.let(action)
+        refresh++
+    }
+    CompositionLocalProvider(LocalContentColor provides colors.onFrame) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+            val current = state
+            if (media && current != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { command { MediaRemote.seekBy(it, -10) } }) { Text("−10 s", color = colors.onFrame) }
+                    FilledIconButton(onClick = { command(MediaRemote::togglePlay) }, modifier = Modifier.size(48.dp)) {
+                        TfIcon(if (current.paused) R.drawable.ic_play_arrow else R.drawable.ic_pause, if (current.paused) "Lire" else "Pause")
                     }
+                    TextButton(onClick = { command { MediaRemote.seekBy(it, 10) } }) { Text("+10 s", color = colors.onFrame) }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = {
+                        val next = when {
+                            current.rate < 1.24 -> 1.25
+                            current.rate < 1.49 -> 1.5
+                            current.rate < 1.99 -> 2.0
+                            else -> 1.0
+                        }
+                        command { MediaRemote.setRate(it, next) }
+                    }) { Text(rateLabel(current.rate), color = colors.onFrame) }
+                    TfIconButton(
+                        if (current.muted) R.drawable.ic_volume_off else R.drawable.ic_volume_up,
+                        if (current.muted) "Rétablir le son" else "Couper le son",
+                        { command(MediaRemote::toggleMute) },
+                    )
+                }
+                if (current.duration > 0) {
+                    val position = dragging ?: (current.time / current.duration).toFloat().coerceIn(0f, 1f)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(clock(position * current.duration), style = MaterialTheme.typography.labelMedium, color = colors.onFrameVariant)
+                        Slider(
+                            value = position,
+                            onValueChange = { dragging = it },
+                            onValueChangeFinished = {
+                                dragging?.let { value -> command { MediaRemote.seekTo(it, value * current.duration) } }
+                                dragging = null
+                            },
+                            modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                        )
+                        Text(clock(current.duration), style = MaterialTheme.typography.labelMedium, color = colors.onFrameVariant)
+                    }
+                }
+            }
+            if (actions) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    TfIconButton(R.drawable.ic_arrow_back, "Précédente", { browser.back() }, enabled = tab.canGoBack || tab.openerId != null)
+                    TfIconButton(R.drawable.ic_arrow_forward, "Suivante", { browser.forward() }, enabled = tab.canGoForward)
+                    TfIconButton(R.drawable.ic_refresh, "Recharger", { browser.reload() })
+                    TfIconButton(R.drawable.ic_keyboard_arrow_up, "Remonter", { tab.webView?.let { MediaRemote.scroll(it, -0.8) } })
+                    TfIconButton(R.drawable.ic_keyboard_arrow_down, "Descendre", { tab.webView?.let { MediaRemote.scroll(it, 0.8) } })
+                    TfIconButton(R.drawable.ic_search, "Rechercher dans la page", { browser.openFind() })
                 }
             }
         }
     }
+}
+
+/** Média affiché par le pupitre sans page réelle (captures d'écran des tests). */
+val LocalMediaPreview = staticCompositionLocalOf<MediaState?> { null }
+
+/** Durée lisible : 4:05, 1:02:03. */
+private fun clock(seconds: Double): String {
+    val total = seconds.toLong().coerceAtLeast(0)
+    val (h, m, s) = Triple(total / 3600, total % 3600 / 60, total % 60)
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+}
+
+private fun rateLabel(rate: Double): String = when {
+    rate < 1.01 -> "1×"
+    rate < 1.26 -> "1,25×"
+    rate < 1.51 -> "1,5×"
+    else -> "2×"
 }
 
 /**
@@ -184,17 +398,27 @@ private fun TabletopLayout(model: AppModel, ui: UiState, colors: FrameColors, hi
 private fun BookLayout(model: AppModel, ui: UiState, colors: FrameColors, layout: LayoutPrefs, hingeLeft: Dp, hingeWidth: Dp) {
     val browser = model.browser
     val tab = browser.active
-    Row(Modifier.fillMaxSize().windowInsetsPadding(topInsets).windowInsetsPadding(bottomInsets)) {
-        TabRail(model, colors, Modifier.width(hingeLeft).fillMaxHeight())
-        Spacer(Modifier.width(hingeWidth))
-        Column(Modifier.weight(1f)) {
-            val barTop = layout.bar == BarPosition.TOP
+    val barTop = layout.bar == BarPosition.TOP
+    val page: @Composable (Modifier) -> Unit = { modifier ->
+        Column(modifier) {
             if (barTop) Toolbar(model, ui, tab, colors, wide = true, showTabsButton = false, position = BarPosition.TOP)
             Box(Modifier.weight(1f)) {
                 PageArea(model, ui, tab)
                 if (ui.editing) Suggestions(model, ui, tab, reverse = !barTop)
             }
             if (!barTop) Toolbar(model, ui, tab, colors, wide = true, showTabsButton = false, position = BarPosition.BOTTOM)
+        }
+    }
+    Row(Modifier.fillMaxSize().windowInsetsPadding(topInsets).windowInsetsPadding(bottomInsets)) {
+        // Onglets sur la page de gauche, ou de droite (réglage « côté des onglets »).
+        if (layout.tabsSide == Side.LEFT) {
+            TabRail(model, colors, Modifier.width(hingeLeft).fillMaxHeight(), ui = ui)
+            Spacer(Modifier.width(hingeWidth))
+            page(Modifier.weight(1f))
+        } else {
+            page(Modifier.width(hingeLeft).fillMaxHeight())
+            Spacer(Modifier.width(hingeWidth))
+            TabRail(model, colors, Modifier.weight(1f).fillMaxHeight(), ui = ui)
         }
     }
 }

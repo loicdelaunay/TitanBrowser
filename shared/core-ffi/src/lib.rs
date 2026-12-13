@@ -203,6 +203,16 @@ impl Core {
         Ok(self.store().save_session(&tabs, &groups)?)
     }
 
+    /// Groupes d'onglets de la session enregistrée.
+    pub fn load_session_groups(&self) -> Result<Vec<SessionGroupRecord>> {
+        Ok(self
+            .store()
+            .load_session_groups()?
+            .into_iter()
+            .map(|g| SessionGroupRecord { id: g.id, title: g.title, color: g.color, collapsed: g.collapsed })
+            .collect())
+    }
+
     pub fn load_session(&self) -> Result<Vec<SessionTabRecord>> {
         Ok(self
             .store()

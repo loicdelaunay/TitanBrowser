@@ -18,6 +18,7 @@ import io.github.loicdelaunay.titanfox.AppSettings
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import uniffi.titanfox_core_ffi.SessionGroupRecord
 import uniffi.titanfox_core_ffi.SessionTabRecord
 
 /** Profil WebView des onglets privés (cookies et stockage à part, effacés à la fin). */
@@ -43,6 +44,13 @@ class Browser(
     val tabs = mutableStateListOf<Tab>()
     var activeId by mutableStateOf<Long?>(null)
         private set
+
+    /** Groupes d'onglets ; leurs onglets se suivent dans [tabs]. */
+    val groups = mutableStateListOf<TabGroup>()
+    private var nextGroupId = 1L
+
+    /** Nouvel onglet vide ouvert et affiché (l'interface y met le clavier). */
+    val newTabOpened = MutableSharedFlow<Long>(extraBufferCapacity = 4)
 
     /** Barres masquées pendant le défilement de la page. */
     var barsHidden by mutableStateOf(false)
@@ -113,6 +121,8 @@ class Browser(
         title: String = "",
     ): Tab {
         val tab = Tab(nextId++, url, title, incognito, openerId)
+        // Ouvert depuis un onglet groupé : il rejoint le groupe, comme Chrome.
+        if (settings().groupNewTabs) tab.groupId = openerId?.let { id -> tabs.firstOrNull { it.id == id }?.groupId }
         // Ouvert depuis un onglet : juste après lui (et après ses autres enfants), comme Chrome.
         val opener = openerId?.let { id -> tabs.indexOfFirst { it.id == id } } ?: -1
         val index = if (opener >= 0) {
@@ -124,8 +134,83 @@ class Browser(
         }
         tabs.add(index, tab)
         if (select || activeId == null) select(tab)
+        if (select && url == NEW_TAB_URL) newTabOpened.tryEmit(tab.id)
         changed()
         return tab
+    }
+
+    // --- Groupes d'onglets -------------------------------------------------------
+
+    fun group(id: Long?): TabGroup? = id?.let { gid -> groups.firstOrNull { it.id == gid } }
+
+    fun tabsIn(group: TabGroup): List<Tab> = tabs.filter { it.groupId == group.id }
+
+    /** Nouveau groupe avec cet onglet, d'une couleur pas encore prise. */
+    fun newGroup(tab: Tab, title: String = ""): TabGroup {
+        val used = groups.map { it.color }.toSet()
+        val color = GroupColor.ORDER.firstOrNull { it !in used } ?: GroupColor.ORDER[groups.size % GroupColor.ORDER.size]
+        val group = TabGroup(nextGroupId++, title, color)
+        groups.add(group)
+        moveIntoGroup(tab, group)
+        return group
+    }
+
+    /** Met l'onglet dans le groupe, à la suite de ses onglets. */
+    fun moveIntoGroup(tab: Tab, group: TabGroup) {
+        val members = tabs.filter { it.groupId == group.id && it.id != tab.id }
+        tab.groupId = group.id
+        if (members.isNotEmpty()) {
+            tabs.remove(tab)
+            tabs.add(tabs.indexOf(members.last()) + 1, tab)
+        }
+        group.collapsed = false
+        pruneGroups()
+        changed()
+    }
+
+    /** Sort l'onglet de son groupe ; il se place juste après le groupe. */
+    fun removeFromGroup(tab: Tab) {
+        val id = tab.groupId ?: return
+        tab.groupId = null
+        val members = tabs.filter { it.groupId == id }
+        if (members.isNotEmpty()) {
+            tabs.remove(tab)
+            tabs.add(tabs.indexOf(members.last()) + 1, tab)
+        }
+        pruneGroups()
+        changed()
+    }
+
+    fun editGroup(group: TabGroup, title: String, color: GroupColor) {
+        group.title = title.trim()
+        group.color = color
+        changed()
+    }
+
+    fun toggleCollapsed(group: TabGroup) {
+        group.collapsed = !group.collapsed
+        changed()
+    }
+
+    /** Dissocie le groupe : ses onglets restent ouverts. */
+    fun ungroup(group: TabGroup) {
+        tabs.filter { it.groupId == group.id }.forEach { it.groupId = null }
+        groups.remove(group)
+        changed()
+    }
+
+    /** Ferme le groupe et tous ses onglets. */
+    fun closeGroup(group: TabGroup) {
+        val incognito = tabs.firstOrNull { it.groupId == group.id }?.incognito == true
+        tabs.filter { it.groupId == group.id }.forEach { close(it) }
+        groups.remove(group)
+        if (tabs.none { it.incognito == incognito }) newTab(incognito = incognito)
+        changed()
+    }
+
+    /** Un groupe sans onglet disparaît. */
+    private fun pruneGroups() {
+        groups.removeAll { group -> tabs.none { it.groupId == group.id } }
     }
 
     fun select(tab: Tab) {
@@ -153,6 +238,7 @@ class Browser(
         }
         tabs.removeAt(index)
         destroyPage(tab)
+        pruneGroups()
         if (splitId == tab.id) splitId = null
         if (activeId == tab.id) {
             activeId = null
@@ -460,17 +546,29 @@ class Browser(
 
     /** Onglets à garder (les onglets privés ne le sont jamais). */
     fun sessionTabs(): List<SessionTabRecord> = tabs.filter { !it.incognito }.map {
-        SessionTabRecord(url = it.url, title = it.title, active = it.id == activeId, groupId = null)
+        SessionTabRecord(url = it.url, title = it.title, active = it.id == activeId, groupId = it.groupId?.toULong())
     }
+
+    /** Groupes des onglets enregistrés dans la session (hors navigation privée). */
+    fun sessionGroups(): List<SessionGroupRecord> = groups
+        .filter { group -> tabs.any { it.groupId == group.id && !it.incognito } }
+        .map { SessionGroupRecord(id = it.id.toULong(), title = it.title, color = it.color.key, collapsed = it.collapsed) }
 
     private var restored = false
 
     /** Rouvre les onglets de la dernière fois (avant ceux déjà ouverts par un lien reçu). */
-    fun restore(saved: List<SessionTabRecord>) {
+    fun restore(saved: List<SessionTabRecord>, savedGroups: List<SessionGroupRecord> = emptyList()) {
         if (restored) return
         restored = true
-        val previous = saved.map { Tab(nextId++, it.url, it.title) }
+        savedGroups.forEach { g ->
+            groups.add(TabGroup(g.id.toLong(), g.title, GroupColor.parse(g.color), g.collapsed))
+            nextGroupId = maxOf(nextGroupId, g.id.toLong() + 1)
+        }
+        val previous = saved.map { record ->
+            Tab(nextId++, record.url, record.title).also { tab -> tab.groupId = record.groupId?.toLong()?.takeIf { id -> groups.any { it.id == id } } }
+        }
         tabs.addAll(0, previous)
+        pruneGroups()
         if (activeId == null) activeId = previous.getOrNull(saved.indexOfFirst { it.active })?.id
         if (tabs.isEmpty()) newTab()
         if (activeId == null) activeId = tabs.last().id

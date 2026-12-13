@@ -75,3 +75,34 @@ class AddressTest {
         assertTrue(compareVersions("0.5.0", "0.5.0") == 0)
     }
 }
+
+/** Groupes d'onglets enregistrés par le cœur Rust et retrouvés au démarrage suivant. */
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk = [36], application = android.app.Application::class)
+class TabGroupSessionTest {
+    private object NoStorage : io.github.loicdelaunay.titanfox.browser.BrowserStorage {
+        override fun recordVisit(url: String, title: String) {}
+        override fun setTitle(url: String, title: String) {}
+    }
+
+    @Test
+    fun tab_groups_survive_a_restart() {
+        val dir = Files.createTempDirectory("titanfox-groups").toFile()
+        val first = io.github.loicdelaunay.titanfox.browser.Browser({ AppSettings() }, NoStorage)
+        val tab = first.newTab("https://exemple.fr/", title = "Exemple")
+        first.newTab("https://autre.fr/", title = "Autre")
+        val group = first.newGroup(tab, "Travail")
+        first.toggleCollapsed(group)
+        val core = Core(dir.path)
+        core.saveSession(first.sessionTabs(), first.sessionGroups())
+
+        val second = io.github.loicdelaunay.titanfox.browser.Browser({ AppSettings() }, NoStorage)
+        second.restore(core.loadSession(), core.loadSessionGroups())
+        val restored = second.groups.single()
+        assertEquals("Travail", restored.title)
+        assertEquals(group.color, restored.color)
+        assertTrue(restored.collapsed)
+        assertEquals(listOf("Exemple"), second.tabsIn(restored).map { it.title })
+        dir.deleteRecursively()
+    }
+}

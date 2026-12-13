@@ -24,6 +24,20 @@ enum class TabsLayout {
     @SerialName("side") SIDE,
 }
 
+/** Côté de l'écran. */
+@Serializable
+enum class Side { @SerialName("left") LEFT, @SerialName("right") RIGHT }
+
+/** Mode table (pliable posé, à moitié plié) : ce que montre la moitié basse. */
+@Serializable
+enum class TabletopStyle {
+    /** Barre d'adresse et onglets. */
+    @SerialName("classic") CLASSIC,
+
+    /** Pupitre : barre d'adresse, commandes du média de la page, actions et onglets. */
+    @SerialName("remote") REMOTE,
+}
+
 /** Quand le navigateur passe en mode livre (pliable tenu comme un livre). */
 @Serializable
 enum class BookTrigger {
@@ -56,6 +70,10 @@ data class LayoutPrefs(
     val tabs: TabsLayout = TabsLayout.GRID,
     /** Barre d'onglets (STRIP) : au-dessus ou en dessous de la page. */
     val tabsPosition: BarPosition = BarPosition.TOP,
+    /** Onglets sur le côté (SIDE), ou dans la barre à portée de pouce : à gauche ou à droite. */
+    val tabsSide: Side = Side.LEFT,
+    /** Écran large : onglets et barre d'adresse sur une seule ligne en bas, à portée de pouce. */
+    val thumbBar: Boolean = false,
 )
 
 /** Réglages de la synchronisation (mêmes clés que `SyncSettings` du cœur Rust). */
@@ -145,6 +163,19 @@ data class AppSettings(
     val wide: LayoutPrefs = LayoutPrefs(tabs = TabsLayout.STRIP),
     /** Pliable à moitié ouvert, à plat sur une table : page en haut, commandes en bas. */
     val tabletop: Boolean = true,
+    val tabletopStyle: TabletopStyle = TabletopStyle.REMOTE,
+    /** Mode table en pupitre : commandes du média de la page (lecture, position, son, vitesse). */
+    val tabletopMedia: Boolean = true,
+    /** Mode table en pupitre : boutons d'action (précédente, suivante, haut et bas de la page…). */
+    val tabletopActions: Boolean = true,
+    /** Nouvel onglet ouvert : le clavier va directement à la barre d'adresse. */
+    val focusAddressOnNewTab: Boolean = true,
+    /** Écran large : deux onglets côte à côte (« Afficher à côté »). */
+    val splitView: Boolean = true,
+    /** Appui long sur un onglet : menu (afficher à côté, grouper, fermer). */
+    val tabLongPress: Boolean = true,
+    /** Un onglet ouvert depuis un onglet groupé rejoint son groupe, comme Chrome. */
+    val groupNewTabs: Boolean = true,
     /** Mode livre : quand il se déclenche ; rien n'est posé sous la charnière. */
     val bookTrigger: BookTrigger = BookTrigger.HALF_OPENED,
     /** Mode livre : onglets et page, ou deux pages côte à côte. */

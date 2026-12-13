@@ -18,7 +18,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -34,6 +37,8 @@ import io.github.loicdelaunay.titanfox.sync.TabEntryJson
 import io.github.loicdelaunay.titanfox.sync.TabSetJson
 import io.github.loicdelaunay.titanfox.theme.TitanFoxTheme
 import io.github.loicdelaunay.titanfox.ui.BrowserApp
+import io.github.loicdelaunay.titanfox.browser.MediaState
+import io.github.loicdelaunay.titanfox.ui.LocalMediaPreview
 import io.github.loicdelaunay.titanfox.ui.LocalPagePlaceholder
 import io.github.loicdelaunay.titanfox.ui.Posture
 import io.github.loicdelaunay.titanfox.ui.Screen
@@ -144,10 +149,10 @@ class ScreenshotTest {
         return AppModel(store, browser, library, sync, updater, content)
     }
 
-    private fun show(model: AppModel, posture: Posture = Posture(), ui: UiState = UiState()) {
+    private fun show(model: AppModel, posture: Posture = Posture(), ui: UiState = UiState(), media: MediaState? = null) {
         compose.setContent {
             val settings = model.settings.current
-            CompositionLocalProvider(LocalPagePlaceholder provides { tab -> FakePage(tab) }) {
+            CompositionLocalProvider(LocalPagePlaceholder provides { tab -> FakePage(tab) }, LocalMediaPreview provides media) {
                 TitanFoxTheme(settings) { BrowserApp(model, posture, onExit = {}, ui = ui) }
             }
         }
@@ -385,5 +390,112 @@ class ScreenshotTest {
             Posture(hinge = Rect(841f, 0f, 841f, 1402f), verticalFold = true),
         )
         shot("unfolded_book_split_pick")
+    }
+
+    // --- Groupes, appui long, dispositions à portée de pouce, pupitre ----------------
+
+    /** Groupe « Travail » (Compose + GitHub) et groupe replié (Le Monde). */
+    private fun grouped(settings: AppSettings = AppSettings()): AppModel {
+        val m = model(settings)
+        val b = m.browser
+        val work = b.newGroup(b.tabs.first { it.title.startsWith("Jetpack") }, "Travail")
+        b.moveIntoGroup(b.tabs.first { it.title.startsWith("loicdelaunay") }, work)
+        val news = b.newGroup(b.tabs.first { it.title.startsWith("Le Monde") }, "Actu")
+        b.toggleCollapsed(news)
+        return m
+    }
+
+    @Test
+    @Config(qualifiers = "w841dp-h701dp-xhdpi")
+    fun unfolded_groups_strip() {
+        show(grouped())
+        shot("unfolded_groups_strip")
+    }
+
+    @Test
+    @Config(qualifiers = "w841dp-h701dp-xhdpi")
+    fun unfolded_side_right() {
+        show(grouped(AppSettings(wide = LayoutPrefs(tabs = TabsLayout.SIDE, tabsSide = Side.RIGHT))))
+        shot("unfolded_side_right")
+    }
+
+    @Test
+    @Config(qualifiers = "w841dp-h701dp-xhdpi")
+    fun unfolded_thumbs() {
+        show(grouped(AppSettings(wide = LayoutPrefs(thumbBar = true))))
+        shot("unfolded_thumbs")
+    }
+
+    @Test
+    @Config(qualifiers = "w841dp-h701dp-xhdpi")
+    fun unfolded_side_by_side() {
+        val m = model()
+        m.browser.showBeside(m.browser.tabs.first { it.title == "YouTube" })
+        show(m)
+        shot("unfolded_side_by_side")
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-xxhdpi")
+    fun phone_tabs_groups() {
+        show(grouped(), ui = UiState().apply { screen = Screen.TABS })
+        shot("phone_tabs_groups")
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-xxhdpi")
+    fun phone_tabs_group_open() {
+        val m = grouped()
+        show(m, ui = UiState().apply { screen = Screen.TABS; openGroupId = m.browser.groups.first().id })
+        shot("phone_tabs_group_open")
+    }
+
+    @Test
+    @Config(qualifiers = "w841dp-h701dp-xhdpi")
+    fun unfolded_tab_menu() {
+        show(grouped())
+        compose.onNodeWithText("YouTube").performTouchInput { longClick() }
+        compose.waitForIdle()
+        screen("unfolded_tab_menu")
+    }
+
+    @Test
+    @Config(qualifiers = "w841dp-h701dp-xhdpi")
+    fun unfolded_tabletop_remote() {
+        // Vidéo de la page : 1 min 23 sur 4 min 5, en lecture.
+        val media = MediaState(paused = false, time = 83.0, duration = 245.0, muted = false, rate = 1.0, video = true)
+        show(grouped(), Posture(tabletop = true, hinge = Rect(0f, 690f, 1682f, 712f)), media = media)
+        compose.mainClock.advanceTimeBy(1_000)
+        shot("unfolded_tabletop_remote")
+    }
+
+    @Test
+    @Config(qualifiers = "w841dp-h701dp-xhdpi")
+    fun unfolded_settings_advanced() {
+        show(model(), ui = UiState().apply { screen = Screen.SETTINGS; settingsSection = "layout" })
+        compose.onNodeWithText("Avancé").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Mode table : boutons d'action").performScrollTo()
+        compose.waitForIdle()
+        shot("unfolded_settings_advanced")
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-xxhdpi")
+    fun phone_new_tab_focus() {
+        val m = model()
+        val ui = UiState()
+        show(m, ui = ui)
+        compose.runOnIdle { m.browser.newTab() }
+        compose.waitForIdle()
+        // Le nouvel onglet met le clavier dans la barre d'adresse.
+        org.junit.Assert.assertTrue("barre d'adresse en saisie", ui.editing)
+        compose.runOnIdle {
+            m.settings.update { it.copy(focusAddressOnNewTab = false) }
+            ui.editing = false
+            m.browser.newTab()
+        }
+        compose.waitForIdle()
+        org.junit.Assert.assertFalse("réglage désactivé : pas de saisie", ui.editing)
     }
 }

@@ -27,6 +27,10 @@ class UiState {
     var siteSheet by mutableStateOf(false)
     /** Mode livre à deux pages : l'onglet actif est dans la page de gauche. */
     var splitActiveLeft by mutableStateOf(false)
+    /** Groupe d'onglets dont on modifie le nom et la couleur. */
+    var editGroupId by mutableStateOf<Long?>(null)
+    /** Grille des onglets : groupe ouvert (ses onglets seulement). */
+    var openGroupId by mutableStateOf<Long?>(null)
 
     fun startEditing(tab: Tab?) {
         val text = tab?.displayUrl.orEmpty()

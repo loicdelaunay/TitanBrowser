@@ -72,16 +72,21 @@ class TitanFoxApp : Application() {
 
         // Onglets de la dernière fois, puis session enregistrée à chaque changement.
         scope.launch {
-            val saved = if (settings.current.restoreSession) {
-                withContext(Dispatchers.IO) { runCatching { core?.loadSession() }.getOrNull() }.orEmpty()
+            val (saved, savedGroups) = if (settings.current.restoreSession) {
+                withContext(Dispatchers.IO) {
+                    val tabs = runCatching { core?.loadSession() }.getOrNull().orEmpty()
+                    val groups = runCatching { core?.loadSessionGroups() }.getOrNull().orEmpty()
+                    tabs to groups
+                }
             } else {
-                emptyList()
+                emptyList<uniffi.titanfox_core_ffi.SessionTabRecord>() to emptyList()
             }
-            browser.restore(saved)
+            browser.restore(saved, savedGroups)
             sync.start()
             browser.revision.drop(1).debounce(1_000).collect {
                 val tabs = browser.sessionTabs()
-                withContext(Dispatchers.IO) { runCatching { core?.saveSession(tabs, emptyList()) } }
+                val groups = browser.sessionGroups()
+                withContext(Dispatchers.IO) { runCatching { core?.saveSession(tabs, groups) } }
                 sync.schedule()
             }
         }

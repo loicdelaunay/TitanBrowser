@@ -19,6 +19,7 @@ import io.github.loicdelaunay.titanfox.browser.LinkMenu
 /** Dialogues du navigateur : liens, autorisations, envoi à un appareil, session. */
 @Composable
 fun Dialogs(model: AppModel, ui: UiState) {
+    GroupEditDialog(model, ui)
     val browser = model.browser
     browser.linkMenu?.let { LinkMenuSheet(model, it) { browser.linkMenu = null } }
     if (ui.siteSheet) browser.active?.let { SiteSheet(model, ui, it) } ?: run { ui.siteSheet = false }

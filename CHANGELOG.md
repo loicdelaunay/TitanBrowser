@@ -5,8 +5,19 @@ page des mises à jour, suivi du détail par sections.
 
 ## 0.5.2 — 2026-12-13
 
-Correctif Android : se connecter avec un compte Google (ou sur tout site qui
-propose une clé d'accès) ne fait plus planter l'application.
+TitanFox pour Android gagne les groupes d'onglets et l'appui long comme
+Chrome, deux onglets côte à côte, un pupitre pour piloter la vidéo quand le
+pliable est posé, et des dispositions à portée de pouce. La connexion avec
+un compte Google ne fait plus planter l'application.
+
+### Nouveautés
+- Appui long sur un onglet (grille, barre, colonne, mode table) : afficher à côté, ajouter à un nouveau groupe ou à un groupe existant, retirer du groupe, fermer.
+- Groupes d'onglets : nom et couleur (les mêmes que sur ordinateur), repliables, une carte par groupe dans la grille, une étiquette dans la barre et la colonne ; gardés d'un lancement à l'autre ; un lien ouvert depuis un onglet groupé rejoint son groupe.
+- Écran large : deux onglets côte à côte (« Afficher à côté ») ; la barre d'adresse sert à la page active, toucher l'autre lui donne la main.
+- Mode table en pupitre : sous la page, la barre d'adresse, les commandes de la vidéo ou du son de la page (lecture, ±10 s, position, vitesse, son), des actions (précédente, suivante, recharger, défiler, rechercher) et les onglets.
+- Écran large : colonne d'onglets à gauche ou à droite, et barre « à portée de pouce » : tout en bas, les onglets d'un côté, la barre d'adresse de l'autre. Le mode livre suit le même côté.
+- Un nouvel onglet met directement le clavier dans la barre d'adresse.
+- Réglages « Avancé » repliables pour activer chaque nouveauté séparément.
 
 ### Corrections
 - Android 14 et plus : la page de connexion Google demandait une clé d'accès (passkey) et Android refusait la demande, faute de permission déclarée ; l'application plantait. TitanFox déclare désormais cette permission, et laisse les clés de côté si Android ne l'accorde pas.
