@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/TitanFoxSync/TitanFoxSync.csproj" />
+  <Project Path="tests/TitanFoxSync.Tests/TitanFoxSync.Tests.csproj" />
+</Solution>

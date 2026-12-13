@@ -13,6 +13,9 @@ name: Release
 # Sans section, les notes sont la liste des commits depuis la version
 # précédente (voir .github/scripts/release_info.py).
 #
+# La même Release contient le serveur de synchronisation (server/), pour
+# Windows et Linux, avec le même numéro de version.
+#
 # Pousser sans publier : ajouter [skip ci] au message du commit.
 
 on:
@@ -118,6 +121,66 @@ jobs:
           Copy-Item target/release/titanfox.exe, target/release/titanfox-engine.exe, target/release/titanfox-webview.exe, README.md, README_TECHNICAL.md, CHANGELOG.md dist/TitanFox/
           Compress-Archive -Path dist/TitanFox -DestinationPath TitanFox-windows-x64.zip
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: titanfox-windows
+          path: TitanFox-windows-x64.zip
+          if-no-files-found: error
+
+  server:
+    name: Serveur de synchronisation
+    needs: prepare
+    if: needs.prepare.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Tests
+        run: dotnet test server/TitanFoxSync.slnx
+
+      # Un exécutable autonome par système, à la version de TitanFox.
+      - name: Publication ${{ needs.prepare.outputs.version }}
+        run: |
+          version='${{ needs.prepare.outputs.version }}'
+          dotnet publish server/src/TitanFoxSync -c Release -r win-x64 -p:Version="$version" -o publish/win-x64
+          dotnet publish server/src/TitanFoxSync -c Release -r linux-x64 -p:Version="$version" -o publish/linux-x64
+          test "$(publish/linux-x64/titanfox-sync version)" = "titanfox-sync $version"
+          mkdir -p dist
+          cp publish/win-x64/titanfox-sync.exe dist/titanfox-sync-windows-x64.exe
+          cp publish/linux-x64/titanfox-sync dist/titanfox-sync-linux-x64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: titanfox-sync
+          path: dist
+          if-no-files-found: error
+
+  publish:
+    name: Publication
+    needs: [prepare, windows, server]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-info
+          path: release
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: titanfox-windows
+          path: dist
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: titanfox-sync
+          path: dist
+
+      # TitanFox retrouve TitanFox-windows-x64.zip par son nom pour se mettre à jour.
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
@@ -125,5 +188,8 @@ jobs:
           name: TitanFox ${{ needs.prepare.outputs.tag }}
           body_path: release/notes.md
           prerelease: ${{ needs.prepare.outputs.prerelease }}
-          files: TitanFox-windows-x64.zip
+          files: |
+            dist/TitanFox-windows-x64.zip
+            dist/titanfox-sync-windows-x64.exe
+            dist/titanfox-sync-linux-x64
           fail_on_unmatched_files: true
