@@ -36,9 +36,60 @@ pub(super) struct ExtensionsState {
     pub message: Option<(bool, String)>,
 }
 
+/// Période de relecture des réglages synchronisés des extensions.
+const EXTENSION_SETTINGS_PERIOD: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
 impl Browser {
     fn extensions_profile(&self) -> PathBuf {
         self.profile.data_dir.clone()
+    }
+
+    /// Les réglages des extensions sont-ils synchronisés ici (compte, réglage) ?
+    fn syncs_extension_settings(&self, cx: &Context<Self>) -> bool {
+        let sync = &self.settings().sync;
+        self.mode == super::Mode::Main
+            && sync.extensions
+            && sync.extension_settings
+            && crate::sync::hub::hub(cx).is_some_and(|hub| hub.read(cx).signed_in())
+    }
+
+    /// Demande au moteur les réglages synchronisés d'une extension chargée
+    /// (et y écrit d'abord ceux reçus d'un autre appareil).
+    pub(super) fn request_extension_settings(&mut self, folder: &str, cx: &Context<Self>) {
+        if !extensions::is_store_id(folder) || !self.syncs_extension_settings(cx) {
+            return;
+        }
+        let Some(runtime_id) = self.extensions.runtime_ids.get(folder).cloned() else { return };
+        let write = crate::sync::extensions_bridge::pending(&self.extensions_profile(), folder).map(|v| v.to_string());
+        self.send(ShellMsg::ExtensionSettings { folder: folder.to_owned(), runtime_id, write });
+    }
+
+    /// Relit régulièrement les réglages des extensions chargées.
+    pub(super) fn refresh_extension_settings(&mut self, cx: &Context<Self>) {
+        let due = self.extension_settings_read.is_none_or(|at| at.elapsed() >= EXTENSION_SETTINGS_PERIOD);
+        if !due || !self.syncs_extension_settings(cx) {
+            return;
+        }
+        self.extension_settings_read = Some(std::time::Instant::now());
+        let folders: Vec<String> = self.extensions.runtime_ids.keys().cloned().collect();
+        for folder in folders {
+            self.request_extension_settings(&folder, cx);
+        }
+    }
+
+    /// Réglages lus dans le moteur : gardés, et envoyés s'ils ont changé.
+    pub(super) fn on_extension_settings(&mut self, folder: String, json: Option<String>, cx: &mut Context<Self>) {
+        let Some(value) = json.and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()) else {
+            log::warn!("réglages de l'extension {folder} illisibles");
+            return;
+        };
+        let profile = self.extensions_profile();
+        crate::sync::extensions_bridge::clear_pending(&profile, &folder);
+        if crate::sync::extensions_bridge::store_settings(&profile, &folder, &value)
+            && let Some(hub) = crate::sync::hub::hub(cx)
+        {
+            hub.update(cx, |hub, cx| hub.schedule(cx));
+        }
     }
 
     /// Relit les extensions installées.

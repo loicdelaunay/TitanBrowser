@@ -28,7 +28,7 @@ pub enum GpuPreference {
 }
 
 /// Version du schéma, dans `PRAGMA user_version`.
-const SCHEMA_VERSION: i32 = 6;
+const SCHEMA_VERSION: i32 = 7;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct HistoryEntry {
@@ -73,7 +73,7 @@ pub struct NewBookmark {
 }
 
 /// Onglet de la session, conservé entre deux lancements.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct SessionTab {
     pub url: String,
     pub title: String,
@@ -88,12 +88,53 @@ pub struct SessionTab {
 }
 
 /// Groupe d'onglets de la session, conservé entre deux lancements.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct SessionGroup {
     pub id: u64,
     pub title: String,
     pub color: String,
     pub collapsed: bool,
+}
+
+/// Onglets d'une fenêtre du navigateur, gardés entre deux lancements (une
+/// fenêtre fermée parmi d'autres reste quelque temps, pour être rouverte).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WindowSession {
+    pub key: String,
+    /// Ordre d'ouverture des fenêtres.
+    pub position: i64,
+    /// Ouverte (ou ouverte à la sortie de TitanFox).
+    pub open: bool,
+    /// Fermée à cette date (secondes Unix), parmi d'autres fenêtres encore ouvertes.
+    pub closed_at: Option<i64>,
+    pub tabs: Vec<SessionTab>,
+    pub groups: Vec<SessionGroup>,
+}
+
+/// Fenêtres fermées gardées pour être rouvertes.
+pub const MAX_CLOSED_WINDOWS: usize = 10;
+
+/// Fenêtres fermées juste avant la sortie (« tout fermer », une à une) : rouvertes au lancement suivant.
+pub const CLOSE_ALL_WINDOW_SECS: i64 = 10 * 60;
+
+/// Fenêtres à rouvrir au lancement : celles ouvertes à la sortie, et celles
+/// fermées une à une juste avant (`exit_at` : sortie, secondes Unix).
+pub fn windows_to_restore(sessions: &[WindowSession], exit_at: Option<i64>) -> Vec<WindowSession> {
+    let mut list: Vec<WindowSession> = sessions
+        .iter()
+        .filter(|w| !w.tabs.is_empty())
+        .filter(|w| {
+            w.open || matches!((w.closed_at, exit_at), (Some(closed), Some(exit)) if exit - closed <= CLOSE_ALL_WINDOW_SECS && closed <= exit)
+        })
+        .cloned()
+        .collect();
+    list.sort_by_key(|w| w.position);
+    list
+}
+
+/// Dernière fenêtre fermée parmi d'autres, à rouvrir.
+pub fn last_closed_window(sessions: &[WindowSession]) -> Option<WindowSession> {
+    sessions.iter().filter(|w| !w.open && !w.tabs.is_empty()).max_by_key(|w| w.closed_at.unwrap_or(0)).cloned()
 }
 
 /// Application web installée (PWA).
@@ -274,7 +315,88 @@ impl Store {
                  COMMIT;",
             )?;
         }
+        if version < 7 {
+            // Sessions par fenêtre (comme Firefox) ; l'ancienne session unique
+            // devient la première fenêtre.
+            conn.execute_batch(
+                "BEGIN;
+                 CREATE TABLE session_windows (
+                     key TEXT PRIMARY KEY,
+                     position INTEGER NOT NULL,
+                     open INTEGER NOT NULL,
+                     closed_at INTEGER,
+                     tabs TEXT NOT NULL,
+                     groups TEXT NOT NULL
+                 ) WITHOUT ROWID;
+                 PRAGMA user_version = 7;
+                 COMMIT;",
+            )?;
+            let mut store = Self { conn };
+            let (tabs, groups) = (store.load_session()?, store.load_session_groups()?);
+            if !tabs.is_empty() {
+                store.save_window_session("main", 0, &tabs, &groups)?;
+            }
+            return Ok(store);
+        }
         Ok(Self { conn })
+    }
+
+    // --- Sessions par fenêtre ------------------------------------------------
+
+    /// Enregistre les onglets d'une fenêtre ouverte.
+    pub fn save_window_session(&mut self, key: &str, position: i64, tabs: &[SessionTab], groups: &[SessionGroup]) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO session_windows (key, position, open, closed_at, tabs, groups) VALUES (?1, ?2, 1, NULL, ?3, ?4)
+             ON CONFLICT(key) DO UPDATE SET position = ?2, open = 1, closed_at = NULL, tabs = ?3, groups = ?4",
+            params![key, position, serde_json::to_string(tabs)?, serde_json::to_string(groups)?],
+        )?;
+        Ok(())
+    }
+
+    /// Fenêtre fermée parmi d'autres : gardée pour être rouverte (les plus anciennes sont oubliées).
+    pub fn close_window_session(&mut self, key: &str, now: i64) -> Result<()> {
+        self.conn.execute("UPDATE session_windows SET open = 0, closed_at = ?2 WHERE key = ?1", params![key, now])?;
+        self.conn.execute(
+            "DELETE FROM session_windows WHERE open = 0 AND key NOT IN
+                 (SELECT key FROM session_windows WHERE open = 0 ORDER BY closed_at DESC LIMIT ?1)",
+            params![MAX_CLOSED_WINDOWS as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Fenêtre dont les onglets sont partis ailleurs (fusion) : rien à garder.
+    pub fn forget_window_session(&mut self, key: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM session_windows WHERE key = ?1", params![key])?;
+        Ok(())
+    }
+
+    pub fn window_sessions(&self) -> Result<Vec<WindowSession>> {
+        let mut statement = self
+            .conn
+            .prepare_cached("SELECT key, position, open, closed_at, tabs, groups FROM session_windows ORDER BY position")?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, bool>(2)?,
+                row.get::<_, Option<i64>>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+            ))
+        })?;
+        let mut sessions = Vec::new();
+        for row in rows {
+            let (key, position, open, closed_at, tabs, groups) = row?;
+            sessions.push(WindowSession {
+                key,
+                position,
+                open,
+                closed_at,
+                tabs: serde_json::from_str(&tabs).unwrap_or_default(),
+                groups: serde_json::from_str(&groups).unwrap_or_default(),
+            });
+        }
+        Ok(sessions)
     }
 
     // --- Session ---------------------------------------------------------
@@ -1134,6 +1256,23 @@ mod tests {
         ];
         s.save_session(&tabs, &groups).unwrap();
         assert_eq!(s.load_session().unwrap(), tabs);
+        // Sessions par fenêtre.
+        s.save_window_session("a", 1, &tabs, &groups).unwrap();
+        s.save_window_session("b", 2, &tabs[..1], &[]).unwrap();
+        s.close_window_session("b", 1_000).unwrap();
+        let windows = s.window_sessions().unwrap();
+        assert_eq!(windows.len(), 2);
+        assert_eq!(windows[0].tabs, tabs);
+        assert_eq!(windows[0].groups, groups);
+        assert!(!windows[1].open);
+        assert_eq!(last_closed_window(&windows).unwrap().key, "b");
+        // « Tout fermer » : b fermée 2 minutes avant la sortie revient ; 1 heure avant, non.
+        assert_eq!(windows_to_restore(&windows, Some(1_120)).len(), 2);
+        assert_eq!(windows_to_restore(&windows, Some(4_600)).len(), 1);
+        s.save_window_session("b", 2, &tabs[..1], &[]).unwrap();
+        assert!(s.window_sessions().unwrap().iter().all(|w| w.open));
+        s.forget_window_session("b").unwrap();
+        assert_eq!(s.window_sessions().unwrap().len(), 1);
         assert_eq!(s.load_session_groups().unwrap(), groups);
         s.save_session(&tabs[..1], &[]).unwrap();
         assert_eq!(s.load_session().unwrap().len(), 1);

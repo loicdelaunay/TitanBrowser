@@ -56,6 +56,10 @@ impl Browser {
                 .icon(Icon::Incognito)
                 .shortcut("Ctrl+Maj+N")
                 .into(),
+            MenuItem::new("Rouvrir la fenêtre fermée", |_, _, cx| crate::reopen_closed_window(cx))
+                .icon(Icon::Restore)
+                .enabled(self.has_closed_window())
+                .into(),
             MenuEntry::Separator,
             MenuItem::new("Historique", |this, window, cx| this.show_page(InternalPage::History, window, cx))
                 .icon(Icon::History)

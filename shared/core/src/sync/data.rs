@@ -19,6 +19,7 @@ pub const SITE_PERMISSIONS: &str = "site-permissions";
 pub const APPS: &str = "apps";
 pub const SNAPSHOTS: &str = "snapshots";
 pub const SESSIONS: &str = "sessions";
+pub const EXTENSIONS: &str = "extensions";
 
 /// Réglages partagés entre appareils (thème, recherche, confidentialité…),
 /// sous forme d'objet JSON. Chaque application décide lesquels : ceux
@@ -207,6 +208,31 @@ struct AppItem {
 
 fn json<T: Serialize>(value: &T) -> String {
     serde_json::to_string(value).expect("sérialisation JSON")
+}
+
+/// Extension du navigateur synchronisée : installée depuis le Chrome Web
+/// Store, avec ses réglages synchronisés (`chrome.storage.sync`) s'ils sont connus.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ExtensionItem {
+    /// Identifiant du Chrome Web Store (32 lettres a-p).
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings: Option<serde_json::Value>,
+}
+
+/// Extensions du navigateur, pour la synchronisation (ordinateur ; absent
+/// là où il n'y a pas d'extensions, comme Android). Appelé hors du fil
+/// principal : les installations peuvent télécharger.
+pub trait ExtensionHost: Send + Sync {
+    /// Extensions du Chrome Web Store installées ici.
+    fn list(&self) -> Result<Vec<ExtensionItem>>;
+    /// Installe, active ou règle une extension reçue ; renvoie son état ici.
+    fn apply(&self, item: &ExtensionItem) -> Result<ExtensionItem>;
+    /// Désinstalle une extension supprimée sur un autre appareil.
+    fn remove(&self, id: &str) -> Result<()>;
 }
 
 /// Les collections à état que gère [`local_items`] et [`apply`].

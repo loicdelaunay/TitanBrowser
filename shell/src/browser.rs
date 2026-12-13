@@ -158,6 +158,21 @@ const ZOOM_LEVELS: [f32; 13] =
 /// Nombre d'onglets fermés qu'on peut rouvrir.
 const MAX_CLOSED_TABS: usize = 25;
 
+/// Clé (valeurs de la base) : dernière sortie de TitanFox, en secondes Unix.
+pub(crate) const SESSION_EXIT_AT: &str = "session.exit_at";
+
+/// Secondes Unix.
+pub(crate) fn now_secs() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Clé unique de la session d'une fenêtre.
+fn new_session_key() -> String {
+    static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    format!("w{nanos:x}{:x}", COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+}
+
 /// Nouvelle place de l'onglet qui était à `index` quand l'onglet `from` est
 /// déplacé en `to`.
 fn moved_index(index: usize, from: usize, to: usize) -> usize {
@@ -515,6 +530,12 @@ pub struct Browser {
 
     /// Session telle qu'enregistrée la dernière fois.
     saved_session: (Vec<SessionTab>, Vec<SessionGroup>),
+    /// Fenêtre du navigateur (principale ou autre) : clé de sa session et
+    /// ordre d'ouverture. Absente pour les fenêtres privées, d'application…
+    pub(super) session_key: Option<String>,
+    pub(super) session_position: i64,
+    /// Les onglets viennent d'une session rouverte.
+    session_restored: bool,
     /// Tâche périodique : enregistrement de la session, mise en veille.
     _tick: Option<Task<()>>,
 
@@ -599,6 +620,8 @@ pub struct Browser {
     extension_input: Entity<TextInput>,
     /// Une extension vient d'être installée : le moteur doit redémarrer.
     pending_extensions_restart: bool,
+    /// Dernière relecture des réglages synchronisés des extensions.
+    extension_settings_read: Option<std::time::Instant>,
     /// Onglets initiaux en attente de la première mesure non nulle de `content_rect`
     /// (évite un premier chargement WebView2 dans une taille provisoire au démarrage à froid).
     pending_engine_tabs: bool,
@@ -628,7 +651,37 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::init(mode, initial, None, visible, profile, window, cx)
+        Self::init(mode, initial, None, None, visible, profile, window, cx)
+    }
+
+    /// Rouvre une fenêtre avec les onglets de sa session (lancement, fenêtre fermée).
+    pub fn new_restored(
+        mode: Mode,
+        session: crate::store::WindowSession,
+        visible: bool,
+        profile: Profile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::init(mode, Vec::new(), None, Some(session), visible, profile, window, cx)
+    }
+
+    /// Clé de la session de cette fenêtre.
+    pub fn session_key(&self) -> Option<&str> {
+        self.session_key.as_deref()
+    }
+
+    /// Une fenêtre fermée peut-elle être rouverte ?
+    pub(super) fn has_closed_window(&self) -> bool {
+        self.store
+            .as_ref()
+            .and_then(|store| store.window_sessions().ok())
+            .is_some_and(|sessions| crate::store::last_closed_window(&sessions).is_some())
+    }
+
+    /// Les fenêtres de la dernière fois sont-elles rouvertes (réglage) ?
+    pub fn restores_sessions(&self) -> bool {
+        self.settings().restore_session
     }
 
     /// Ouvre une fenêtre déjà peuplée d'onglets et de groupes transférés.
@@ -640,13 +693,15 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::init(mode, Vec::new(), Some(transfer), visible, profile, window, cx)
+        Self::init(mode, Vec::new(), Some(transfer), None, visible, profile, window, cx)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn init(
         mode: Mode,
         initial: Vec<String>,
         initial_transfer: Option<TabTransfer>,
+        restored: Option<crate::store::WindowSession>,
         visible: bool,
         profile: Profile,
         window: &mut Window,
@@ -770,6 +825,9 @@ impl Browser {
             gpu_names: platform::gpu_names(),
             notice: None,
             saved_session: (Vec::new(), Vec::new()),
+            session_key: None,
+            session_position: 0,
+            session_restored: false,
             _tick: None,
             pending: HashMap::new(),
             next_request: 1,
@@ -820,6 +878,7 @@ impl Browser {
             extensions: extensions_page::ExtensionsState::default(),
             extension_input,
             pending_extensions_restart: false,
+            extension_settings_read: None,
             pending_engine_tabs: false,
             side_panel,
             home,
@@ -838,6 +897,14 @@ impl Browser {
         }
         this.refresh_bar(cx);
         this.apply_theme(window, cx);
+        // Chaque fenêtre du navigateur a sa session (comme Firefox) : celle
+        // qu'on rouvre, ou au lancement celles de la dernière fois.
+        let mut others = Vec::new();
+        match restored {
+            Some(session) if matches!(this.mode, Mode::Main | Mode::Window) => this.load_window_session(session),
+            _ if this.mode == Mode::Main && initial_transfer.is_none() => others = this.restore_windows_at_launch(),
+            _ => {},
+        }
         if let Some(transfer) = initial_transfer {
             this.load_initial_transfer(transfer);
         } else {
@@ -862,7 +929,22 @@ impl Browser {
                 Mode::Window | Mode::Private | Mode::Viewer { .. } => this.open_initial_tabs(initial),
             }
         }
+        if matches!(this.mode, Mode::Main | Mode::Window) && this.session_key.is_none() {
+            this.session_key = Some(new_session_key());
+            this.session_position = now_secs();
+        }
         this.saved_session = this.session_snapshot();
+        // Une fenêtre rouverte redevient « ouverte » dans la base.
+        if matches!(this.mode, Mode::Main | Mode::Window) {
+            this.save_session(true);
+        }
+        if !others.is_empty() {
+            cx.defer(move |cx| {
+                for session in others {
+                    crate::open_restored_window(session, cx);
+                }
+            });
+        }
         this.refresh_extensions();
         this.spawn_engine(window, cx);
         this.start_tick(window, cx);
@@ -895,60 +977,89 @@ impl Browser {
         }));
     }
 
-    /// Onglets de départ : ceux demandés, sinon la session précédente.
+    /// Onglets de départ : ceux de la session de la fenêtre (déjà chargés),
+    /// puis les adresses demandées.
     fn open_initial_tabs(&mut self, initial: Vec<String>) {
         let engine = self.settings().search_engine;
-        let mut tabs: Vec<Tab> = Vec::new();
-        let mut active = 0;
-        if self.mode == Mode::Main
-            && self.settings().restore_session
-            && let Some(saved) = self.store.as_ref().and_then(|s| s.load_session().ok())
-        {
-            if let Some(saved_groups) = self.store.as_ref().and_then(|s| s.load_session_groups().ok()) {
-                let mut max_gid = 0u64;
-                for g in saved_groups {
-                    max_gid = max_gid.max(g.id);
-                    self.groups.push(groups::TabGroup {
-                        id: g.id,
-                        title: g.title,
-                        color: groups::GroupColor::parse(&g.color),
-                        collapsed: g.collapsed,
-                    });
-                }
-                self.next_group_id = max_gid + 1;
-            }
-            let valid_groups: HashSet<groups::GroupId> = self.groups.iter().map(|g| g.id).collect();
-            for (index, entry) in saved.iter().enumerate() {
-                let id = self.allocate_tab_id();
-                let mut tab = Tab::restored(id, entry);
-                if tab.is_web() {
-                    tab.favicon = self.favicon_for(&tab.url);
-                }
-                if tab.group.is_some_and(|gid| !valid_groups.contains(&gid)) {
-                    tab.group = None;
-                }
-                tabs.push(tab);
-                if entry.active {
-                    active = index;
-                }
-            }
-        }
+        let mut added: Vec<Tab> = Vec::new();
         for input in &initial {
             if let Some(destination) = omnibox::resolve(input, engine) {
                 let id = self.allocate_tab_id();
-                tabs.push(match destination {
+                added.push(match destination {
                     Destination::Url(url) => Tab::web(id, url),
                     Destination::Internal(page) => Tab::page(id, page),
                 });
-                active = tabs.len() - 1;
             }
         }
-        if !tabs.is_empty() {
-            self.tabs = tabs;
-            self.active = active;
-            self.ensure_groups_contiguous();
-            self.prune_empty_groups();
+        if added.is_empty() {
+            return;
         }
+        if self.session_restored {
+            self.tabs.extend(added);
+        } else {
+            self.tabs = added;
+        }
+        self.active = self.tabs.len() - 1;
+        self.ensure_groups_contiguous();
+        self.prune_empty_groups();
+    }
+
+    /// Charge les onglets et groupes d'une session de fenêtre.
+    fn load_window_session(&mut self, session: crate::store::WindowSession) {
+        self.session_key = Some(session.key);
+        self.session_position = session.position;
+        if session.tabs.is_empty() {
+            return;
+        }
+        let mut max_gid = 0u64;
+        for g in session.groups {
+            max_gid = max_gid.max(g.id);
+            self.groups.push(groups::TabGroup {
+                id: g.id,
+                title: g.title,
+                color: groups::GroupColor::parse(&g.color),
+                collapsed: g.collapsed,
+            });
+        }
+        self.next_group_id = max_gid + 1;
+        let valid_groups: HashSet<groups::GroupId> = self.groups.iter().map(|g| g.id).collect();
+        let mut tabs = Vec::with_capacity(session.tabs.len());
+        let mut active = 0;
+        for (index, entry) in session.tabs.iter().enumerate() {
+            let id = self.allocate_tab_id();
+            let mut tab = Tab::restored(id, entry);
+            if tab.is_web() {
+                tab.favicon = self.favicon_for(&tab.url);
+            }
+            if tab.group.is_some_and(|gid| !valid_groups.contains(&gid)) {
+                tab.group = None;
+            }
+            tabs.push(tab);
+            if entry.active {
+                active = index;
+            }
+        }
+        self.tabs = tabs;
+        self.active = active;
+        self.session_restored = true;
+        self.ensure_groups_contiguous();
+        self.prune_empty_groups();
+    }
+
+    /// Au lancement : cette fenêtre prend la première session à rouvrir ;
+    /// les autres fenêtres de la dernière fois sont renvoyées pour être ouvertes.
+    fn restore_windows_at_launch(&mut self) -> Vec<crate::store::WindowSession> {
+        if !self.settings().restore_session {
+            return Vec::new();
+        }
+        let Some(store) = self.store.as_ref() else { return Vec::new() };
+        let sessions = store.window_sessions().unwrap_or_default();
+        let exit_at = store.get_value(SESSION_EXIT_AT).ok().flatten().and_then(|v| v.parse().ok());
+        let mut list = crate::store::windows_to_restore(&sessions, exit_at).into_iter();
+        if let Some(first) = list.next() {
+            self.load_window_session(first);
+        }
+        list.collect()
     }
 
     /// Peuple la fenêtre à partir d'un transfert d'onglets/groupes avant démarrage du moteur.
@@ -1033,10 +1144,58 @@ impl Browser {
 
     // --- Fenêtre ---------------------------------------------------------
 
+    /// Onglets partis dans une autre fenêtre (fusion) : sa session n'a plus lieu d'être.
+    pub(super) fn forget_session(&mut self) {
+        if let (Some(store), Some(key)) = (self.store.as_mut(), self.session_key.as_deref()) {
+            let _ = store.forget_window_session(key);
+        }
+    }
+
+    /// Une fenêtre du navigateur se ferme : sa session est enregistrée. Parmi
+    /// d'autres fenêtres, elle est gardée comme « fermée récemment » (rouverte
+    /// par un nouveau lancement, ou au prochain démarrage si tout est fermé
+    /// dans la foulée) et le résultat est vrai ; dernière fenêtre : la date de
+    /// sortie est notée et le résultat est faux.
+    pub(super) fn record_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.save_session(true);
+        let me = window.window_handle().window_id();
+        let others: Vec<gpui::WindowHandle<Browser>> = cx
+            .windows()
+            .into_iter()
+            .filter(|w| w.window_id() != me)
+            .filter_map(|w| w.downcast::<Browser>())
+            .filter(|w| w.read(cx).is_ok_and(|b| b.visible && matches!(b.mode, Mode::Main | Mode::Window)))
+            .collect();
+        if others.is_empty() {
+            if let Some(store) = self.store.as_mut() {
+                let _ = store.set_value(SESSION_EXIT_AT, &now_secs().to_string());
+            }
+            return false;
+        }
+        if let (Some(store), Some(key)) = (self.store.as_mut(), self.session_key.as_deref()) {
+            let _ = store.close_window_session(key, now_secs());
+        }
+        if self.mode == Mode::Main {
+            // Une autre fenêtre devient la fenêtre principale.
+            let next = others[0];
+            cx.defer(move |cx| {
+                let _ = next.update(cx, |browser, window, cx| browser.promote_to_main(window, cx));
+            });
+        }
+        true
+    }
+
     /// Appelé quand l'utilisateur ferme la fenêtre. `false` : elle reste
     /// ouverte (masquée, en mode arrière-plan).
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.closing_for_merge || self.mode != Mode::Main {
+        if self.closing_for_merge {
+            self.forget_session();
+            return true;
+        }
+        if !matches!(self.mode, Mode::Main | Mode::Window) || self.record_window_close(window, cx) {
+            return true;
+        }
+        if self.mode != Mode::Main {
             return true;
         }
         if self.settings().clear_cache_on_exit {
@@ -1084,6 +1243,9 @@ impl Browser {
             self.send(ShellMsg::ClearCache);
         }
         self.save_session(true);
+        if let Some(store) = self.store.as_mut() {
+            let _ = store.set_value(SESSION_EXIT_AT, &now_secs().to_string());
+        }
         cx.quit();
     }
 
@@ -1655,8 +1817,11 @@ impl Browser {
                 crate::open_viewer_window(url, false, cx);
             },
             EngineMsg::ExtensionLoaded { folder, runtime_id } => {
-                self.extensions.runtime_ids.insert(folder, runtime_id);
+                self.extensions.runtime_ids.insert(folder.clone(), runtime_id);
+                // Réglages synchronisés : ceux reçus sont écrits, sinon relus.
+                self.request_extension_settings(&folder, cx);
             },
+            EngineMsg::ExtensionSettings { folder, json } => self.on_extension_settings(folder, json, cx),
             EngineMsg::SidePanelState { id, url, title, loading, can_go_back } => {
                 self.on_side_panel_state(id, url, title, loading, can_go_back);
             },
@@ -2445,6 +2610,7 @@ impl Browser {
                 }
             });
             if emptying {
+                self.forget_session();
                 self.closing_for_merge = true;
                 for tab in &self.tabs {
                     if tab.in_engine {
@@ -2494,6 +2660,7 @@ impl Browser {
         self.clear_tab_selection();
         if self.tabs.is_empty() {
             if matches!(self.mode, Mode::App(_) | Mode::Window | Mode::Private) {
+                self.forget_session();
                 self.closing_for_merge = true;
                 window.remove_window();
                 return;
@@ -2577,6 +2744,9 @@ impl Browser {
         }
         let count_to_close = self.tabs.iter().filter(|t| id_set.contains(&t.id)).count();
         if matches!(self.mode, Mode::App(_) | Mode::Window) && count_to_close >= self.tabs.len() {
+            if self.mode == Mode::Window {
+                self.record_window_close(window, cx);
+            }
             window.remove_window();
             return;
         }
@@ -2752,6 +2922,9 @@ impl Browser {
         }
         if matches!(self.mode, Mode::App(_) | Mode::Window) && self.tabs.len() == 1 {
             // Fermer le dernier onglet d'une application ou d'une fenêtre détachée ferme sa fenêtre.
+            if self.mode == Mode::Window {
+                self.record_window_close(window, cx);
+            }
             window.remove_window();
             return;
         }

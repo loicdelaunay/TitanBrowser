@@ -50,18 +50,21 @@ impl Browser {
         (tabs, groups)
     }
 
-    /// Enregistre la session si elle a changé (ou toujours avec `force`).
-    /// Les fenêtres d'applications web n'ont pas de session.
+    /// Enregistre la session de la fenêtre si elle a changé (ou toujours
+    /// avec `force`). Chaque fenêtre du navigateur a la sienne ; les fenêtres
+    /// privées et d'applications web n'en ont pas.
     pub(super) fn save_session(&mut self, force: bool) {
-        if self.mode != Mode::Main {
+        if !matches!(self.mode, Mode::Main | Mode::Window) || self.closing_for_merge {
             return;
         }
+        let Some(key) = self.session_key.clone() else { return };
         let snapshot = self.session_snapshot();
         if !force && snapshot == self.saved_session {
             return;
         }
+        let position = self.session_position;
         if let Some(store) = self.store.as_mut() {
-            match store.save_session(&snapshot.0, &snapshot.1) {
+            match store.save_window_session(&key, position, &snapshot.0, &snapshot.1) {
                 Ok(()) => self.saved_session = snapshot,
                 Err(error) => log::error!("session non enregistrée : {error:#}"),
             }
@@ -74,6 +77,7 @@ impl Browser {
                 cx.background_executor().timer(TICK).await;
                 let alive = this.update(cx, |this, cx| {
                     this.save_session(false);
+                    this.refresh_extension_settings(cx);
                     this.report_tabs_to_sync(cx);
                     let on_home = this
                         .tabs

@@ -10,6 +10,7 @@ pub mod account {
     pub use titanfox_core::sync::account::*;
 }
 
+pub mod extensions_bridge;
 pub mod hub;
 mod settings_bridge;
 mod vault;

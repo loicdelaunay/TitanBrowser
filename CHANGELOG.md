@@ -3,6 +3,17 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.1 — 2026-12-13
+
+Chaque fenêtre garde ses onglets, comme dans Firefox, et la
+synchronisation emporte aussi vos extensions et leurs réglages.
+
+### Nouveautés
+- Sessions par fenêtre : chaque fenêtre du navigateur retrouve ses propres onglets. Relancer TitanFox quand il est ouvert rouvre la dernière fenêtre fermée (sinon une fenêtre vide) ; après avoir tout fermé, toutes les fenêtres reviennent, y compris celles fermées une à une juste avant. Menu : « Rouvrir la fenêtre fermée ».
+- Synchronisation des extensions du Chrome Web Store entre ordinateurs (installation, désinstallation, activation) et de leurs réglages synchronisés (`chrome.storage.sync`), comme Chrome ; deux réglages dans *Synchronisation*.
+- Applications web : menu « ⋮ » à côté de « Ouvrir dans TitanFox », avec « Désinstaller ».
+- Économie de mémoire automatique : sur batterie ou en économie d'énergie, mémoire réduite et onglets inactifs mis en veille plus tôt (*Performances*). Sur Android, quand l'économie d'énergie est active.
+
 ## 0.5.0 — 2026-12-13
 
 TitanFox arrive sur **Android** : une application native aux couleurs de

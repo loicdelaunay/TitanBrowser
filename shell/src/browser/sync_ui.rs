@@ -144,6 +144,24 @@ impl Browser {
                 self.refresh_bar(cx);
                 self.refresh_page_data(cx);
             },
+            Effect::ExtensionsChanged if main => {
+                let before: Vec<String> = self.extensions.list.iter().map(|e| format!("{}:{}", e.id, e.enabled)).collect();
+                self.refresh_extensions();
+                let after: Vec<String> = self.extensions.list.iter().map(|e| format!("{}:{}", e.id, e.enabled)).collect();
+                if before != after {
+                    // Installées, retirées, activées ailleurs : chargées au redémarrage du moteur.
+                    self.pending_extensions_restart = true;
+                    self.extensions.message =
+                        Some((true, "Extensions synchronisées depuis un autre appareil : redémarrez le moteur pour les charger.".into()));
+                }
+                // Réglages reçus : écrits tout de suite dans les extensions chargées.
+                let folders: Vec<String> = self.extensions.runtime_ids.keys().cloned().collect();
+                for folder in folders {
+                    if crate::sync::extensions_bridge::pending(&self.profile.data_dir, &folder).is_some() {
+                        self.request_extension_settings(&folder, cx);
+                    }
+                }
+            },
             Effect::SettingsChanged => {
                 self.settings = SettingsFile::load(&self.profile.data_dir);
                 self.apply_theme(window, cx);
@@ -680,10 +698,26 @@ impl Browser {
             Row::new("Applications installées", "Les applications web (PWA), avec leur icône.")
                 .keywords("applications pwa")
                 .control(toggle("sync-apps", sync.apps, |s| s.apps = !s.apps, cx)),
+            Row::new(
+                "Extensions",
+                "Celles du Chrome Web Store, activées ou non : installées et retirées sur vos autres ordinateurs.",
+            )
+            .keywords("extensions chrome web store")
+            .control(toggle("sync-extensions", sync.extensions, |s| s.extensions = !s.extensions, cx)),
             Row::new("Instantanés des onglets", "Copie régulière de vos onglets, à rouvrir sur n'importe quel appareil.")
                 .keywords("sauvegarde instantane onglets")
                 .control(toggle("sync-snapshots", sync.snapshots, |s| s.snapshots = !s.snapshots, cx)),
         ]);
+        if sync.extensions {
+            rows.push(
+                Row::new(
+                    "Réglages des extensions",
+                    "Leurs réglages synchronisés (chrome.storage.sync), comme dans Chrome : thème de Dark Reader, listes de uBlock… Jamais les mots de passe ni les données propres à l'appareil.",
+                )
+                .keywords("extensions reglages configuration storage")
+                .control(toggle("sync-extension-settings", sync.extension_settings, |s| s.extension_settings = !s.extension_settings, cx)),
+            );
+        }
         if sync.snapshots {
             rows.push(Row::new("Fréquence des instantanés", "Seulement si les onglets ont changé.").keywords("instantane frequence").control(
                 segmented(
