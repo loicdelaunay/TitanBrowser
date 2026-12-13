@@ -14,7 +14,7 @@ affiche enfin les pages, avec WebKit, le moteur de Safari.
 - Synchronisation des extensions du Chrome Web Store entre ordinateurs (installation, désinstallation, activation) et de leurs réglages synchronisés (`chrome.storage.sync`), comme Chrome ; deux réglages dans *Synchronisation*.
 - macOS : les pages s'affichent avec WebKit, le moteur de Safari, intégré dans la fenêtre (à la place de Servo) ; menu Édition pour copier-coller dans les pages ; raccourcis ⌘ de TitanFox aussi quand la page a le clavier.
 - Applications web : menu « ⋮ » à côté de « Ouvrir dans TitanFox », avec « Désinstaller ».
-- macOS : le texte de l'interface s'affiche (il manquait entièrement).
+- macOS : le texte de l'interface s'affiche (il manquait entièrement), on peut taper dans la barre d'adresse, les champs de TitanFox et les pages, et les boutons de la fenêtre ne recouvrent plus les onglets.
 - Économie de mémoire automatique : sur batterie ou en économie d'énergie, mémoire réduite et onglets inactifs mis en veille plus tôt (*Performances*). Sur Android, quand l'économie d'énergie est active.
 
 ## 0.5.0 — 2026-12-13

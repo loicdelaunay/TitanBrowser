@@ -3,24 +3,21 @@
 //! même processus. Il parle la même langue que les autres moteurs
 //! (`ShellMsg` reçus, `EngineMsg` envoyés), sans passer par le réseau local.
 //!
-//! Les pages vivent dans un conteneur posé sur la vue de GPUI : là où un menu,
-//! une suggestion ou une bulle de TitanFox recouvre la page (« occlusion »),
-//! le conteneur est découpé (masque) et laisse passer les clics vers GPUI,
-//! comme les régions de fenêtre du moteur WebView2 sous Windows.
+//! Chaque page est confiée à GPUI (`gpui::NativeView`) : le shell la place
+//! dans la zone de contenu comme n'importe quel élément. GPUI la dessine sous
+//! son interface (les menus et bulles de TitanFox la recouvrent d'eux-mêmes),
+//! lui donne les clics qui lui reviennent et le clavier quand elle a le focus.
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
+use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use objc2::rc::Retained;
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
-use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_core_graphics::CGMutablePath;
-use objc2_foundation::NSPoint;
-use objc2_quartz_core::{CAShapeLayer, kCAFillRuleEvenOdd};
+use objc2::{MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::NSView;
 use raw_window_handle::{AppKitWindowHandle, HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
 use titanfox_ipc::{
     DarkModeConfig, ENGINE_TAB_ID_BASE, EngineMsg, LoadState, PerformanceConfig, PrivacyConfig, Rect, ShellMsg,
@@ -93,89 +90,10 @@ fn shortcut(name: &str) -> Option<Shortcut> {
     })
 }
 
-// --- Conteneur des pages -------------------------------------------------------
+// --- Conteneur d'attente ------------------------------------------------------
 
-/// Zones recouvertes par l'interface de TitanFox, en points, origine en haut à gauche.
-#[derive(Default)]
-struct ContainerIvars {
-    holes: RefCell<Vec<CGRect>>,
-}
-
-define_class!(
-    /// Vue qui porte les pages : transparente aux clics dans les zones
-    /// recouvertes par l'interface (menus, suggestions, bulles).
-    #[unsafe(super(NSView))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "TitanFoxPageContainer"]
-    #[ivars = ContainerIvars]
-    struct PageContainer;
-
-    impl PageContainer {
-        /// Repère en haut à gauche, comme celui du shell.
-        #[unsafe(method(isFlipped))]
-        fn is_flipped(&self) -> bool {
-            true
-        }
-
-        #[unsafe(method(hitTest:))]
-        fn hit_test(&self, point: NSPoint) -> *mut NSView {
-            // `point` est dans le repère de la vue parente.
-            let superview = unsafe { self.superview() };
-            let local = self.convertPoint_fromView(point, superview.as_deref());
-            let inside_hole = self.ivars().holes.borrow().iter().any(|r| {
-                local.x >= r.origin.x
-                    && local.x < r.origin.x + r.size.width
-                    && local.y >= r.origin.y
-                    && local.y < r.origin.y + r.size.height
-            });
-            if inside_hole {
-                // Le clic va à la vue de GPUI, en dessous.
-                return std::ptr::null_mut();
-            }
-            let hit: *mut NSView = unsafe { msg_send![super(self), hitTest: point] };
-            // Le conteneur lui-même ne prend aucun clic : seulement ses pages.
-            let me: *const NSView = &**self;
-            if std::ptr::eq(hit, me) { std::ptr::null_mut() } else { hit }
-        }
-    }
-);
-
-impl PageContainer {
-    fn new(mtm: MainThreadMarker, frame: CGRect) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(ContainerIvars::default());
-        unsafe { msg_send![super(this), initWithFrame: frame] }
-    }
-
-    /// Découpe le conteneur là où l'interface recouvre les pages (`holes` en points).
-    fn set_holes(&self, holes: Vec<CGRect>) {
-        self.setWantsLayer(true);
-        let Some(layer) = self.layer() else { return };
-        if holes.is_empty() {
-            unsafe { layer.setMask(None) };
-        } else {
-            let bounds = layer.bounds();
-            let flipped = layer.isGeometryFlipped();
-            let path = CGMutablePath::new();
-            unsafe {
-                CGMutablePath::add_rect(Some(&path), std::ptr::null(), bounds);
-                for hole in &holes {
-                    // Calque non retourné : origine en bas à gauche.
-                    let y = if flipped { hole.origin.y } else { bounds.size.height - hole.origin.y - hole.size.height };
-                    CGMutablePath::add_rect(Some(&path), std::ptr::null(), CGRect::new(CGPoint::new(hole.origin.x, y), hole.size));
-                }
-            }
-            let mask = CAShapeLayer::new();
-            mask.setFrame(bounds);
-            mask.setPath(Some(&path));
-            mask.setFillRule(unsafe { kCAFillRuleEvenOdd });
-            unsafe { layer.setMask(Some(&mask)) };
-        }
-        *self.ivars().holes.borrow_mut() = holes;
-    }
-}
-
-/// Le conteneur, vu par wry comme une fenêtre parente.
-struct Parent(Retained<PageContainer>);
+/// Vue masquée où wry crée les pages, avant que le shell ne les confie à GPUI.
+struct Parent(Retained<NSView>);
 
 impl HasWindowHandle for Parent {
     fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
@@ -195,11 +113,10 @@ struct State {
     parent: Parent,
     emit: Emit,
     pages: HashMap<TabId, Page>,
-    active: Option<TabId>,
-    /// Zone des pages (pixels physiques) et visibilité demandée par le shell.
+    /// Pages créées que le shell n'a pas encore confiées à GPUI.
+    new_pages: Vec<TabId>,
+    /// Zone des pages (pixels physiques), pour leur taille à la création.
     bounds: Rect,
-    visible: bool,
-    scale: f64,
     next_id: TabId,
     private: bool,
     privacy: PrivacyConfig,
@@ -214,24 +131,24 @@ pub struct WebKitEngine {
 }
 
 impl WebKitEngine {
-    /// `window` : la fenêtre de TitanFox (vue de GPUI) ; `scale` : son facteur d'échelle.
-    pub fn new(window: RawWindowHandle, scale: f64, private: bool, emit: Emit) -> anyhow::Result<Self> {
+    /// `window` : la fenêtre de TitanFox (vue de GPUI).
+    pub fn new(window: RawWindowHandle, private: bool, emit: Emit) -> anyhow::Result<Self> {
         let RawWindowHandle::AppKit(handle) = window else { anyhow::bail!("fenêtre macOS attendue") };
         let mtm = MainThreadMarker::new().ok_or_else(|| anyhow::anyhow!("moteur WebKit hors du fil principal"))?;
         // SAFETY: GPUI donne la vue de sa fenêtre, vivante tant que la fenêtre l'est.
         let gpui_view: &NSView = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
-        let container = PageContainer::new(mtm, gpui_view.bounds());
-        container.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+        // wry veut une vue parente dans la fenêtre ; les pages n'y restent
+        // que le temps que le shell les confie à GPUI.
+        let container = NSView::initWithFrame(NSView::alloc(mtm), gpui_view.bounds());
+        container.setHidden(true);
         gpui_view.addSubview(&container);
         let state = Rc::new_cyclic(|me| {
             RefCell::new(State {
                 parent: Parent(container),
                 emit: emit.clone(),
                 pages: HashMap::new(),
-                active: None,
+                new_pages: Vec::new(),
                 bounds: Rect { x: 0, y: 0, width: 0, height: 0 },
-                visible: false,
-                scale: scale.max(1.0),
                 next_id: ENGINE_TAB_ID_BASE,
                 private,
                 privacy: PrivacyConfig::default(),
@@ -253,6 +170,30 @@ impl WebKitEngine {
         };
         state.handle(msg);
     }
+
+    /// Confie à GPUI les pages créées depuis le dernier appel : le shell les
+    /// affiche ensuite comme des éléments (`gpui::NativeView`).
+    pub fn adopt_pages(&self, window: &mut gpui::Window, cx: &mut gpui::App) -> Vec<(TabId, gpui::NativeView)> {
+        let Ok(mut state) = self.state.try_borrow_mut() else { return Vec::new() };
+        let ids = std::mem::take(&mut state.new_pages);
+        let mut adopted = Vec::new();
+        for id in ids {
+            let Some(page) = state.pages.get(&id) else { continue };
+            let webview = page.view.webview();
+            let view: &NSView = &webview;
+            // GPUI veut une vue hors de toute hiérarchie.
+            view.removeFromSuperview();
+            let pointer: NonNull<c_void> = NonNull::from(view).cast();
+            // SAFETY: vue AppKit vivante (gardée par wry et retenue par GPUI),
+            // sortie de sa vue parente juste au-dessus ; GPUI décide ensuite
+            // seul de son cadre, de son affichage et de son ordre.
+            match unsafe { gpui::NativeView::new(pointer, window, cx) } {
+                Ok(native) => adopted.push((id, native)),
+                Err(error) => log::warn!("page WebKit {id} non affichable : {error:#}"),
+            }
+        }
+        adopted
+    }
 }
 
 impl Drop for WebKitEngine {
@@ -267,19 +208,13 @@ impl Drop for WebKitEngine {
 impl State {
     fn handle(&mut self, msg: ShellMsg) {
         match msg {
-            ShellMsg::CreateTab { id, url, background } => {
-                self.create(id, &url);
-                if !background {
-                    self.activate(id);
-                }
-            },
+            ShellMsg::CreateTab { id, url, .. } => self.create(id, &url),
             ShellMsg::CloseTab { id } => {
                 self.pages.remove(&id);
-                if self.active == Some(id) {
-                    self.active = None;
-                }
+                self.new_pages.retain(|page| *page != id);
             },
-            ShellMsg::ActivateTab { id } => self.activate(id),
+            // Le shell n'affiche que la page de l'onglet actif : GPUI cache les autres.
+            ShellMsg::ActivateTab { .. } => {},
             ShellMsg::Navigate { id, url } => {
                 if let Some(page) = self.pages.get(&id) {
                     let _ = page.view.load_url(&url);
@@ -288,21 +223,17 @@ impl State {
             ShellMsg::GoBack { id } => self.native(id, |wk| unsafe { drop(wk.goBack()) }),
             ShellMsg::GoForward { id } => self.native(id, |wk| unsafe { drop(wk.goForward()) }),
             ShellMsg::Reload { id } => self.native(id, |wk| unsafe { drop(wk.reload()) }),
-            ShellMsg::SetBounds { rect, visible } => {
-                self.bounds = rect;
-                self.visible = visible;
-                self.layout();
-            },
+            // GPUI place et montre les pages (élément de la zone de contenu) ;
+            // la taille ne sert qu'à créer les suivantes aux bonnes dimensions.
+            ShellMsg::SetBounds { rect, .. } => self.bounds = rect,
             ShellMsg::SetZoom { id, zoom } => {
                 if let Some(page) = self.pages.get(&id) {
                     let _ = page.view.zoom(f64::from(zoom));
                 }
             },
-            ShellMsg::FocusContent => {
-                if let Some(page) = self.active.and_then(|id| self.pages.get(&id)) {
-                    let _ = page.view.focus();
-                }
-            },
+            // Le clavier suit le focus de GPUI, que le shell donne à la page
+            // (`Browser::focus_content`) : la page ne le prend pas d'elle-même.
+            ShellMsg::FocusContent => {},
             ShellMsg::EvalJs { id, request, script } => {
                 let emit = self.emit.clone();
                 let started = self.pages.get(&id).map(|page| {
@@ -314,7 +245,8 @@ impl State {
                     (self.emit)(EngineMsg::EvalResult { request, result: Err(format!("onglet {id} absent du moteur")) });
                 }
             },
-            ShellMsg::SetOcclusion { rects } => self.set_occlusion(&rects),
+            // GPUI dessine son interface par-dessus les pages : rien à découper.
+            ShellMsg::SetOcclusion { .. } => {},
             ShellMsg::SetPrivacy(privacy) => {
                 self.privacy = privacy;
                 self.update_scripts();
@@ -332,7 +264,10 @@ impl State {
                     let _ = page.view.print();
                 }
             },
-            ShellMsg::Shutdown => self.pages.clear(),
+            ShellMsg::Shutdown => {
+                self.pages.clear();
+                self.new_pages.clear();
+            },
             // Pas encore pris en charge par WebKit (bloqueur, extensions, panneaux…).
             _ => {},
         }
@@ -374,7 +309,10 @@ impl State {
         let built = WebViewBuilder::new()
             .with_url(url)
             .with_bounds(self.wry_bounds())
-            .with_visible(false)
+            // Visible dans son conteneur ; c'est GPUI qui la montre ou la cache.
+            .with_visible(true)
+            // Le clavier suit le focus de GPUI : la page ne le prend pas seule.
+            .with_focused(false)
             .with_incognito(self.private)
             .with_back_forward_navigation_gestures(true)
             .with_initialization_script(self.page_script())
@@ -408,7 +346,6 @@ impl State {
                     state.create(child, &url);
                     (state.emit)(EngineMsg::TabOpened { id: child, opener: id, background: false });
                     (state.emit)(EngineMsg::UrlChanged { id: child, url });
-                    state.activate(child);
                 }
                 NewWindowResponse::Deny
             })
@@ -430,23 +367,9 @@ impl State {
             Ok(view) => {
                 let _ = native.set(view.webview());
                 self.pages.insert(id, Page { view });
+                self.new_pages.push(id);
             },
             Err(error) => (self.emit)(EngineMsg::Crashed { id, reason: format!("WebKit : {error}") }),
-        }
-    }
-
-    fn activate(&mut self, id: TabId) {
-        self.active = Some(id);
-        self.layout();
-    }
-
-    /// Place les pages : seule celle de l'onglet affiché est visible.
-    fn layout(&self) {
-        let bounds = self.wry_bounds();
-        for (id, page) in &self.pages {
-            let shown = self.visible && Some(*id) == self.active && self.bounds.width > 0 && self.bounds.height > 0;
-            let _ = page.view.set_bounds(bounds);
-            let _ = page.view.set_visible(shown);
         }
     }
 
@@ -455,21 +378,6 @@ impl State {
             position: PhysicalPosition::new(self.bounds.x, self.bounds.y).into(),
             size: PhysicalSize::new(self.bounds.width.max(1), self.bounds.height.max(1)).into(),
         }
-    }
-
-    /// Zones de l'interface posées sur les pages (pixels physiques).
-    fn set_occlusion(&self, rects: &[Rect]) {
-        let scale = self.scale;
-        let holes = rects
-            .iter()
-            .map(|r| {
-                CGRect::new(
-                    CGPoint::new(f64::from(r.x) / scale, f64::from(r.y) / scale),
-                    CGSize::new(f64::from(r.width) / scale, f64::from(r.height) / scale),
-                )
-            })
-            .collect();
-        self.parent.0.set_holes(holes);
     }
 }
 

@@ -180,6 +180,13 @@ fn tab_bottom_ear(right_side: bool, fill: Hsla, stroke: Option<Hsla>) -> AnyElem
 /// Barre d'onglets du haut : l'onglet relié (36 de haut) garde cet espace
 /// sous son contenu…
 const STRIP_TAB_GAP: f32 = 2.;
+/// macOS : bord gauche du premier bouton de la fenêtre (fermer), en points.
+const MAC_WINDOW_BUTTONS_LEFT: f32 = 14.;
+/// macOS : taille d'un bouton de la fenêtre, en points.
+#[cfg(target_os = "macos")]
+const MAC_WINDOW_BUTTON_SIZE: f32 = 14.;
+/// macOS : fin des trois boutons de la fenêtre, plus une marge, en points.
+const MAC_WINDOW_BUTTONS_END: f32 = MAC_WINDOW_BUTTONS_LEFT + 3. * 14. + 2. * 6. + 4.;
 /// … et les autres onglets (30 de haut) celui-ci sous leur pastille : les
 /// titres sont ainsi exactement à la même hauteur, actif ou non.
 const STRIP_PILL_GAP: f32 = (36. - 30.) / 2. + STRIP_TAB_GAP / 2.;
@@ -964,7 +971,7 @@ impl Browser {
                     .flex()
                     .items_end()
                     .gap(sp(6.))
-                    .pl(sp(10.))
+                    .pl(Self::title_bar_start(window, sp(10.)))
                     .on_drag_move(cx.listener(Self::tab_area_drag_move))
                     .on_drop(cx.listener(|this, dragged: &DraggedTab, _, cx| {
                         this.drop_payload(dragged.payload.clone(), cx);
@@ -974,7 +981,7 @@ impl Browser {
             )
             // Toujours un peu de place pour attraper la fenêtre.
             .child(div().w(sp(40.)).flex_none())
-            .child(Self::window_controls(&theme, window))
+            .child(self.window_controls(&theme, window, sp(42.)))
     }
 
     /// Onglets d'une application web, quand elle en ouvre plusieurs.
@@ -1011,7 +1018,7 @@ impl Browser {
             .flex()
             .items_center()
             .gap(sp(4.))
-            .pl(sp(10.))
+            .pl(Self::title_bar_start(window, sp(10.)))
             .window_control_area(WindowControlArea::Drag)
             .child(match icon_image {
                 Some(image) => img(image).size(ic(20.)).flex_none().into_any_element(),
@@ -1050,7 +1057,7 @@ impl Browser {
                     })),
             )
             .child(div().w(sp(24.)).flex_none())
-            .child(Self::window_controls(&theme, window))
+            .child(self.window_controls(&theme, window, sp(40.)))
     }
 
     fn render_rail(&mut self, cx: &mut Context<Self>) -> Div {
@@ -1125,7 +1132,7 @@ impl Browser {
             .flex()
             .items_center()
             .gap(sp(2.))
-            .pl(sp(8.))
+            .pl(if is_title_bar { Self::title_bar_start(window, sp(8.)) } else { sp(8.) })
             .bg(self.frame_color(cx));
         if is_title_bar {
             bar = bar.window_control_area(WindowControlArea::Drag).child(
@@ -1297,7 +1304,7 @@ impl Browser {
             );
 
         if is_title_bar {
-            bar.child(div().w(sp(40.)).flex_none()).child(Self::window_controls(&theme, window))
+            bar.child(div().w(sp(40.)).flex_none()).child(self.window_controls(&theme, window, sp(48.)))
         } else {
             bar.pr(sp(8.))
         }
@@ -1554,7 +1561,20 @@ impl Browser {
     /// Réduire, agrandir, fermer. Le système traite les clics lui-même grâce
     /// aux zones déclarées (ce qui donne aussi les dispositions d'ancrage de
     /// Windows 11 au survol du bouton « Agrandir »).
-    fn window_controls(theme: &Theme, window: &Window) -> Div {
+    /// Début du contenu d'une barre qui sert de barre de titre (`base` :
+    /// marge habituelle). Sur macOS, les boutons de la fenêtre (fermer,
+    /// réduire, agrandir) sont posés à gauche : la barre commence après eux,
+    /// sauf en plein écran où ils disparaissent.
+    fn title_bar_start(window: &Window, base: Pixels) -> Pixels {
+        if cfg!(target_os = "macos") && !window.is_fullscreen() { px(MAC_WINDOW_BUTTONS_END) + base } else { base }
+    }
+
+    /// Boutons de la fenêtre au bout d'une barre de titre haute de `row_height`.
+    fn window_controls(&self, theme: &Theme, window: &Window, row_height: Pixels) -> Div {
+        #[cfg(target_os = "macos")]
+        self.place_mac_window_buttons(window, row_height);
+        #[cfg(not(target_os = "macos"))]
+        let _ = row_height;
         if !cfg!(windows) {
             // Ailleurs, la barre de titre native garde ses propres boutons.
             return div();
@@ -1599,6 +1619,17 @@ impl Browser {
     }
 
     // --- Zone de page ----------------------------------------------------
+
+    /// macOS : centre les boutons de la fenêtre sur la barre qui tient lieu
+    /// de barre de titre (sa hauteur change avec la disposition des onglets).
+    #[cfg(target_os = "macos")]
+    fn place_mac_window_buttons(&self, window: &Window, row_height: Pixels) {
+        // Boutons de 14 points : même marge au-dessus et en dessous.
+        let top = ((row_height - px(MAC_WINDOW_BUTTON_SIZE)) / 2.).max(px(0.)).round();
+        if self.mac_window_buttons_top.replace(Some(top)) != Some(top) {
+            window.set_traffic_light_position(point(px(MAC_WINDOW_BUTTONS_LEFT), top));
+        }
+    }
 
     fn render_content(&mut self, beside_rail: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let theme = Theme::get(cx);
@@ -1659,6 +1690,11 @@ impl Browser {
             (TabContent::Web, EngineState::Starting) => panel.flex().items_center().justify_center().child(
                 div().body_medium().text_color(theme.on_surface_variant).child("Démarrage du moteur…"),
             ),
+            // macOS : la page WebKit est un élément ; ailleurs, le moteur la
+            // pose lui-même sur la fenêtre, à la place mesurée ci-dessus.
+            #[cfg(target_os = "macos")]
+            (TabContent::Web, EngineState::Ready) => panel.children(self.active_native_page()),
+            #[cfg(not(target_os = "macos"))]
             (TabContent::Web, EngineState::Ready) => panel,
         };
 

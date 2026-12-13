@@ -127,8 +127,22 @@ impl Engine {
         let emit: crate::webkit::Emit = std::sync::Arc::new(move |msg| {
             let _ = events_tx.unbounded_send(EngineEvent::Msg(msg));
         });
-        let engine = crate::webkit::WebKitEngine::new(handle, f64::from(window.scale_factor()), private, emit)?;
+        let engine = crate::webkit::WebKitEngine::new(handle, private, emit)?;
         Ok((Self { inner: Inner::WebKit(engine) }, events_rx))
+    }
+
+    /// Pages WebKit créées depuis le dernier appel, confiées à GPUI pour que
+    /// le shell les affiche (macOS ; aucune avec les autres moteurs).
+    #[cfg(target_os = "macos")]
+    pub fn adopt_native_pages(
+        &self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) -> Vec<(titanfox_ipc::TabId, gpui::NativeView)> {
+        match &self.inner {
+            Inner::WebKit(engine) => engine.adopt_pages(window, cx),
+            Inner::Process { .. } => Vec::new(),
+        }
     }
 
     /// Les messages envoyés avant la connexion du moteur sont mis en attente.

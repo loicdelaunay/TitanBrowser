@@ -478,6 +478,18 @@ pub struct Browser {
 
     engine: Option<Engine>,
     engine_state: EngineState,
+    /// Pages du moteur WebKit (macOS), confiées à GPUI et affichées comme
+    /// éléments dans la zone de contenu.
+    #[cfg(target_os = "macos")]
+    native_pages: HashMap<TabId, gpui::NativeView>,
+    /// macOS : hauteur donnée aux boutons de la fenêtre, pour ne la changer
+    /// qu'avec la disposition des barres.
+    #[cfg(target_os = "macos")]
+    mac_window_buttons_top: std::cell::Cell<Option<Pixels>>,
+    /// macOS : la page active doit prendre le clavier dès que GPUI l'a
+    /// (une page tout juste créée ne lui est confiée qu'à l'image suivante).
+    #[cfg(target_os = "macos")]
+    focus_native_page: bool,
     /// GPU qui dessine les pages, d'après le moteur.
     engine_gpu: Option<String>,
     /// Nom et version du moteur démarré (« Servo 0.9.0 », « WebView2 … »).
@@ -794,6 +806,12 @@ impl Browser {
             store,
             engine: None,
             engine_state: EngineState::Starting,
+            #[cfg(target_os = "macos")]
+            native_pages: HashMap::new(),
+            #[cfg(target_os = "macos")]
+            mac_window_buttons_top: std::cell::Cell::new(None),
+            #[cfg(target_os = "macos")]
+            focus_native_page: false,
             engine_gpu: None,
             engine_name: None,
             servo_gpu_fallback: false,
@@ -1374,6 +1392,8 @@ impl Browser {
     ) {
         self.engine = Some(engine);
         self.engine_state = EngineState::Starting;
+        #[cfg(target_os = "macos")]
+        self.native_pages.clear();
         self.engine_task = Some(cx.spawn_in(window, async move |this, cx| {
             while let Some(event) = events.next().await {
                 let alive = this.update_in(cx, |this, window, cx| this.on_engine_event(event, window, cx));
@@ -3163,8 +3183,49 @@ impl Browser {
     fn focus_content(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
         if self.shows_web_content() {
+            // macOS : GPUI ne donne le clavier qu'à la page qui a son focus.
+            #[cfg(target_os = "macos")]
+            match self.active_native_page() {
+                Some(page) => window.focus(&page.focus_handle(cx), cx),
+                None => self.focus_native_page = true,
+            }
             self.send(ShellMsg::FocusContent);
         }
+    }
+
+    /// macOS : confie à GPUI les pages que le moteur WebKit vient de créer, et
+    /// rend celles des onglets fermés ou endormis.
+    #[cfg(target_os = "macos")]
+    fn adopt_native_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(engine) = &self.engine else {
+            self.native_pages.clear();
+            return;
+        };
+        let adopted = engine.adopt_native_pages(window, cx);
+        if !adopted.is_empty() {
+            let background = Theme::get(cx).surface;
+            for (id, page) in adopted {
+                // Couleur montrée le temps que la page suive un redimensionnement.
+                page.set_background(background, cx);
+                self.native_pages.insert(id, page);
+            }
+        }
+        let tabs = &self.tabs;
+        self.native_pages.retain(|id, _| tabs.iter().any(|tab| tab.id == *id && tab.in_engine));
+        if std::mem::take(&mut self.focus_native_page)
+            && self.shows_web_content()
+            && let Some(page) = self.active_native_page()
+        {
+            // Pas de changement de focus pendant le dessin : juste après.
+            let handle = page.focus_handle(cx);
+            window.defer(cx, move |window, cx| window.focus(&handle, cx));
+        }
+    }
+
+    /// macOS : la page de l'onglet actif, telle que GPUI l'affiche.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn active_native_page(&self) -> Option<gpui::NativeView> {
+        self.native_pages.get(&self.tabs.get(self.active)?.id).cloned()
     }
 
     /// Remet l'adresse de l'onglet actif dans la barre, sauf si l'utilisateur
@@ -3245,6 +3306,8 @@ impl Focusable for Browser {
 
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_os = "macos")]
+        self.adopt_native_pages(window, cx);
         self.render_window(window, cx)
             .key_context("Browser")
             .track_focus(&self.focus_handle)

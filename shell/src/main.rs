@@ -327,7 +327,9 @@ fn window_options(title: &str, visible: bool, origin: Option<gpui::Point<gpui::P
             title: Some(title.to_owned().into()),
             // La barre d'onglets tient lieu de barre de titre.
             appears_transparent: true,
-            traffic_light_position: None,
+            // macOS : boutons de la fenêtre centrés sur la barre d'onglets ;
+            // le navigateur les replace selon la barre qui sert de titre.
+            traffic_light_position: Some(gpui::point(px(14.), px(14.))),
         }),
         window_min_size: Some(size(px(520.), px(360.))),
         focus: activate,
