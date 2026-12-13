@@ -5,6 +5,8 @@ import android.annotation.SuppressLint
 import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
@@ -96,7 +98,7 @@ internal object Pages {
         }
         // Clés d'accès (passkeys) des sites, par le gestionnaire choisi dans Android
         // (Google, Bitwarden…) ; certains gestionnaires n'acceptent que les navigateurs qu'ils ont validés.
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_AUTHENTICATION)) {
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_AUTHENTICATION) && canRequestPasskeysForSites(view.context)) {
             WebSettingsCompat.setWebAuthenticationSupport(view.settings, WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_FOR_BROWSER)
         }
         browser.content?.let { installScript(view, tab, it) }
@@ -407,3 +409,14 @@ private class ChromeClient(private val tab: Tab, private val browser: Browser) :
         ) { ok -> callback.invoke(origin, ok, false) }
     }
 }
+
+/**
+ * Android 14+ : la WebView demande les clés d'accès au gestionnaire d'identifiants
+ * au nom du site, ce qui exige `CREDENTIAL_MANAGER_SET_ORIGIN` (déclarée dans le
+ * manifeste). Sans elle, Android refuse et la WebView plante l'application dès
+ * qu'une page demande une clé (page de connexion Google) : les clés sont alors
+ * laissées de côté, les sites proposent le mot de passe.
+ */
+internal fun canRequestPasskeysForSites(context: Context): Boolean =
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
+        context.checkSelfPermission("android.permission.CREDENTIAL_MANAGER_SET_ORIGIN") == PackageManager.PERMISSION_GRANTED

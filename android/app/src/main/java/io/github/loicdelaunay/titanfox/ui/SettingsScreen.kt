@@ -33,6 +33,8 @@ import io.github.loicdelaunay.titanfox.LayoutPrefs
 import io.github.loicdelaunay.titanfox.R
 import io.github.loicdelaunay.titanfox.SEARCH_ENGINES
 import io.github.loicdelaunay.titanfox.SEED_PRESETS
+import io.github.loicdelaunay.titanfox.Side
+import io.github.loicdelaunay.titanfox.TabletopStyle
 import io.github.loicdelaunay.titanfox.TabsLayout
 import io.github.loicdelaunay.titanfox.update.Updater
 
@@ -265,17 +267,34 @@ private fun Swatch(seed: Int?, name: String, selected: Boolean, onClick: () -> U
 
 @Composable
 private fun LayoutEditor(prefs: LayoutPrefs, wide: Boolean, onChange: (LayoutPrefs) -> Unit) {
+    val thumbs = wide && prefs.thumbBar
     Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.Center) { LayoutPreview(prefs, wide) }
-    SegmentRow("Barre d'adresse", options = listOf(BarPosition.TOP to "En haut", BarPosition.BOTTOM to "En bas"), selected = prefs.bar) { onChange(prefs.copy(bar = it)) }
-    SegmentRow(
-        "Onglets",
-        options = listOf(TabsLayout.GRID to "Grille", TabsLayout.STRIP to "Barre", TabsLayout.SIDE to "Côté"),
-        selected = prefs.tabs,
-    ) { onChange(prefs.copy(tabs = it)) }
-    if (prefs.tabs == TabsLayout.STRIP) {
-        SegmentRow("Barre d'onglets", options = listOf(BarPosition.TOP to "En haut", BarPosition.BOTTOM to "En bas"), selected = prefs.tabsPosition) {
-            onChange(prefs.copy(tabsPosition = it))
+    if (wide) {
+        SwitchRow(
+            "À portée de pouce",
+            "Tout en bas, sur une seule ligne : les onglets d'un côté, la barre d'adresse de l'autre",
+            prefs.thumbBar,
+        ) { onChange(prefs.copy(thumbBar = it)) }
+    }
+    if (!thumbs) {
+        SegmentRow("Barre d'adresse", options = listOf(BarPosition.TOP to "En haut", BarPosition.BOTTOM to "En bas"), selected = prefs.bar) { onChange(prefs.copy(bar = it)) }
+        SegmentRow(
+            "Onglets",
+            options = listOf(TabsLayout.GRID to "Grille", TabsLayout.STRIP to "Barre", TabsLayout.SIDE to "Côté"),
+            selected = prefs.tabs,
+        ) { onChange(prefs.copy(tabs = it)) }
+        if (prefs.tabs == TabsLayout.STRIP) {
+            SegmentRow("Barre d'onglets", options = listOf(BarPosition.TOP to "En haut", BarPosition.BOTTOM to "En bas"), selected = prefs.tabsPosition) {
+                onChange(prefs.copy(tabsPosition = it))
+            }
         }
+    }
+    if (thumbs || prefs.tabs == TabsLayout.SIDE) {
+        SegmentRow(
+            if (thumbs) "Onglets dans la barre du bas" else "Colonne d'onglets",
+            options = listOf(Side.LEFT to "À gauche", Side.RIGHT to "À droite"),
+            selected = prefs.tabsSide,
+        ) { onChange(prefs.copy(tabsSide = it)) }
     }
 }
 
@@ -289,17 +308,29 @@ private fun LayoutPreview(prefs: LayoutPrefs, wide: Boolean) {
     fun bar(h: Int, color: Color) = Box(Modifier.fillMaxWidth().height(h.dp).background(color))
     Box(Modifier.size(width, height).clip(RoundedCornerShape(14.dp)).border(2.dp, cs.outline, RoundedCornerShape(14.dp)).padding(4.dp)) {
         Column(Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp))) {
-            val strip = prefs.tabs == TabsLayout.STRIP
+            val thumbs = wide && prefs.thumbBar
+            val strip = prefs.tabs == TabsLayout.STRIP && !thumbs
+            val side = prefs.tabs == TabsLayout.SIDE && !thumbs
+            val rail = @Composable { Box(Modifier.fillMaxHeight().width(if (wide) 44.dp else 26.dp).background(cs.surfaceContainerHighest)) }
             if (strip && prefs.tabsPosition == BarPosition.TOP) bar(10, cs.surfaceContainerHighest)
-            if (prefs.bar == BarPosition.TOP) bar(18, cs.primaryContainer)
+            if (prefs.bar == BarPosition.TOP && !thumbs) bar(18, cs.primaryContainer)
             Row(Modifier.weight(1f)) {
-                if (prefs.tabs == TabsLayout.SIDE) Box(Modifier.fillMaxHeight().width(if (wide) 44.dp else 26.dp).background(cs.surfaceContainerHighest))
-                Box(Modifier.fillMaxSize().background(cs.surfaceContainerLow), contentAlignment = Alignment.Center) {
+                if (side && prefs.tabsSide == Side.LEFT) rail()
+                Box(Modifier.weight(1f).fillMaxHeight().background(cs.surfaceContainerLow), contentAlignment = Alignment.Center) {
                     Text("Page", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
                 }
+                if (side && prefs.tabsSide == Side.RIGHT) rail()
             }
             if (strip && prefs.tabsPosition == BarPosition.BOTTOM) bar(10, cs.surfaceContainerHighest)
-            if (prefs.bar == BarPosition.BOTTOM) bar(18, cs.primaryContainer)
+            if (prefs.bar == BarPosition.BOTTOM && !thumbs) bar(18, cs.primaryContainer)
+            if (thumbs) {
+                Row(Modifier.fillMaxWidth().height(18.dp)) {
+                    val tabs = @Composable { Box(Modifier.fillMaxHeight().fillMaxWidth(0.55f).background(cs.surfaceContainerHighest)) }
+                    if (prefs.tabsSide == Side.LEFT) tabs()
+                    Box(Modifier.weight(1f).fillMaxHeight().background(cs.primaryContainer))
+                    if (prefs.tabsSide == Side.RIGHT) tabs()
+                }
+            }
         }
     }
 }
@@ -318,7 +349,19 @@ private fun LayoutSection(s: AppSettings, update: ((AppSettings) -> AppSettings)
         if (s.wideOwnLayout) LayoutEditor(s.wide, wide = true) { v -> update { it.copy(wide = v) } }
     }
     Group("Téléphone pliable") {
-        SwitchRow("Mode table", "À moitié plié et posé : la page en haut, la barre et les onglets en bas", s.tabletop) { v -> update { it.copy(tabletop = v) } }
+        SwitchRow("Mode table", "À moitié plié et posé : la page en haut, les commandes en bas", s.tabletop) { v -> update { it.copy(tabletop = v) } }
+        if (s.tabletop) {
+            SegmentRow(
+                "Mode table : moitié basse",
+                if (s.tabletopStyle == TabletopStyle.REMOTE) {
+                    "Pupitre : barre d'adresse, commandes de la vidéo ou du son de la page, actions et onglets"
+                } else {
+                    "Barre d'adresse et onglets"
+                },
+                listOf(TabletopStyle.CLASSIC to "Classique", TabletopStyle.REMOTE to "Pupitre"),
+                s.tabletopStyle,
+            ) { v -> update { it.copy(tabletopStyle = v) } }
+        }
         ChoiceRow(
             "Mode livre : quand l'activer",
             listOf(
@@ -340,10 +383,73 @@ private fun LayoutSection(s: AppSettings, update: ((AppSettings) -> AppSettings)
                 listOf(BookStyle.TABS to "Onglets et page", BookStyle.SPLIT to "Deux pages"),
                 s.bookStyle,
             ) { v -> update { it.copy(bookStyle = v) } }
+            if (s.bookStyle == BookStyle.TABS) {
+                // Même réglage que la colonne d'onglets de l'écran déplié.
+                val prefs = s.layout(wide = true)
+                SegmentRow("Mode livre : onglets", options = listOf(Side.LEFT to "À gauche", Side.RIGHT to "À droite"), selected = prefs.tabsSide) { v ->
+                    update { if (it.wideOwnLayout) it.copy(wide = it.wide.copy(tabsSide = v)) else it.copy(narrow = it.narrow.copy(tabsSide = v)) }
+                }
+            }
         }
     }
     Group("Défilement") {
         SwitchRow("Masquer les barres en défilant", "Plus de place pour la page ; elles reviennent en remontant", s.hideBarsOnScroll) { v -> update { it.copy(hideBarsOnScroll = v) } }
+    }
+    AdvancedGroup {
+        SwitchRow(
+            "Clavier sur la barre d'adresse",
+            "Un nouvel onglet ouvert met directement le clavier dans la barre d'adresse",
+            s.focusAddressOnNewTab,
+        ) { v -> update { it.copy(focusAddressOnNewTab = v) } }
+        SwitchRow(
+            "Appui long sur les onglets",
+            "Menu de l'onglet : afficher à côté, grouper, fermer ; et menu des groupes",
+            s.tabLongPress,
+        ) { v -> update { it.copy(tabLongPress = v) } }
+        SwitchRow(
+            "Deux onglets côte à côte",
+            "Écran large : « Afficher à côté » partage la page entre deux onglets",
+            s.splitView,
+        ) { v -> update { it.copy(splitView = v) } }
+        SwitchRow(
+            "Les onglets ouverts depuis un groupe y entrent",
+            "Un lien ouvert depuis un onglet groupé rejoint son groupe",
+            s.groupNewTabs,
+        ) { v -> update { it.copy(groupNewTabs = v) } }
+        SwitchRow(
+            "Mode table : commandes du média",
+            "Lecture, ±10 secondes, position, vitesse et son de la vidéo ou de la musique de la page",
+            s.tabletopMedia,
+            enabled = s.tabletop && s.tabletopStyle == TabletopStyle.REMOTE,
+        ) { v -> update { it.copy(tabletopMedia = v) } }
+        SwitchRow(
+            "Mode table : boutons d'action",
+            "Précédente, suivante, recharger, faire défiler la page, rechercher dans la page",
+            s.tabletopActions,
+            enabled = s.tabletop && s.tabletopStyle == TabletopStyle.REMOTE,
+        ) { v -> update { it.copy(tabletopActions = v) } }
+    }
+}
+
+/** Réglages avancés, repliés par défaut. */
+@Composable
+fun AdvancedGroup(title: String = "Avancé", content: @Composable ColumnScope.() -> Unit) {
+    var open by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    Surface(Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp).fillMaxWidth(), shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Column {
+            Row(
+                Modifier.fillMaxWidth().clickable { open = !open }.padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TfIcon(R.drawable.ic_tune, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.width(16.dp))
+                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                TfIcon(if (open) R.drawable.ic_expand_less else R.drawable.ic_expand_more, if (open) "Replier" else "Déplier", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            androidx.compose.animation.AnimatedVisibility(open) {
+                Column(Modifier.padding(bottom = 4.dp), content = content)
+            }
+        }
     }
 }
 

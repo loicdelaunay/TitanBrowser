@@ -25,12 +25,23 @@ fun BrowserApp(model: AppModel, posture: Posture, onExit: () -> Unit, ui: UiStat
     val snackbar = remember { SnackbarHostState() }
     val settings by model.settings.settings.collectAsState()
     LaunchedEffect(Unit) { browser.messages.collect { snackbar.showSnackbar(it, withDismissAction = true) } }
+    // Nouvel onglet : le clavier va directement à la barre d'adresse (réglable).
+    LaunchedEffect(Unit) {
+        browser.newTabOpened.collect {
+            if (model.settings.current.focusAddressOnNewTab) {
+                ui.screen = null
+                ui.menuOpen = false
+                ui.startEditing(browser.active)
+            }
+        }
+    }
 
     BackHandler {
         when {
             ui.menuOpen -> ui.menuOpen = false
             ui.editing -> ui.editing = false
             ui.screen == Screen.SETTINGS && ui.settingsSection != null -> ui.settingsSection = null
+            ui.screen == Screen.TABS && ui.openGroupId != null -> ui.openGroupId = null
             ui.screen != null -> ui.screen = null
             !browser.back() -> onExit()
         }

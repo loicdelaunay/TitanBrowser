@@ -101,7 +101,12 @@ d'adresse en haut ou en bas.
   mode table (page en haut, commandes en bas quand le téléphone est posé à
   moitié plié) et le mode livre : les onglets d'un côté de la charnière et
   la page de l'autre, ou deux onglets côte à côte ; il se déclenche à
-  moitié plié, déplié, ou sur tout écran large, au choix.
+  moitié plié, déplié, ou sur tout écran large, au choix. Posé à moitié
+  plié, le bas de l'écran devient un pupitre : commandes de la vidéo de la
+  page, actions et onglets.
+- **Groupes d'onglets et appui long** comme Chrome (afficher à côté,
+  grouper, fermer) ; deux onglets côte à côte sur écran large ; onglets à
+  gauche ou à droite, ou barre « à portée de pouce » tout en bas.
 - **Bloqueur de publicités et mode sombre des pages** identiques à
   l'ordinateur (même code, mêmes listes, mêmes cinq algorithmes), réglables
   site par site depuis le bouclier de la barre d'adresse.

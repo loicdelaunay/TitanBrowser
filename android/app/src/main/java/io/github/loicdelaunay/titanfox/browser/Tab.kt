@@ -39,6 +39,8 @@ class Tab internal constructor(
     var crashed by mutableStateOf(false)
     /** Avertissement de sécurité (certificat refusé…). */
     var error by mutableStateOf<String?>(null)
+    /** Groupe d'onglets ([TabGroup.id]) ; null : hors groupe. */
+    var groupId by mutableStateOf<Long?>(null)
     var lastActive: Long = System.currentTimeMillis()
 
     /** Publicités et traqueurs bloqués sur la page affichée. */
