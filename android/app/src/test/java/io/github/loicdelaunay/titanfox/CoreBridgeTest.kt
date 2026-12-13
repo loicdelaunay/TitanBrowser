@@ -1,0 +1,77 @@
+package io.github.loicdelaunay.titanfox
+
+import io.github.loicdelaunay.titanfox.sync.CycleResponseJson
+import java.nio.file.Files
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import io.github.loicdelaunay.titanfox.browser.Address
+import io.github.loicdelaunay.titanfox.update.compareVersions
+import uniffi.titanfox_core_ffi.Core
+import uniffi.titanfox_core_ffi.CoreException
+import uniffi.titanfox_core_ffi.SessionTabRecord
+import uniffi.titanfox_core_ffi.accountLogin
+import uniffi.titanfox_core_ffi.palette
+
+/**
+ * Le cœur Rust appelé par les mêmes liaisons Kotlin que l'application
+ * (bibliothèque compilée pour la machine de test, chargée par JNA).
+ */
+class CoreBridgeTest {
+    @Test
+    fun palette_comes_from_rust() {
+        val light = palette(0x6750A4u, false, "tonal", "standard")
+        val dark = palette(0x6750A4u, true, "tonal", "standard")
+        assertEquals(0xFFu, light.primary shr 24)
+        assertNotEquals(light.surface, dark.surface)
+    }
+
+    @Test
+    fun local_database_round_trip() {
+        val dir = Files.createTempDirectory("titanfox-core").toFile()
+        val core = Core(dir.path)
+        core.recordVisit("https://exemple.fr/", "Exemple", 1_700_000_000)
+        assertEquals("Exemple", core.history("", 10u).first().title)
+        core.addBookmark("https://exemple.fr/", "Exemple", "", 1)
+        assertTrue(core.isBookmarked("https://exemple.fr/"))
+        core.saveSession(listOf(SessionTabRecord("https://exemple.fr/", "Exemple", true, null)), emptyList())
+        assertEquals(1, core.loadSession().size)
+        core.updateSharedSettings("""{"theme_mode":"dark"}""")
+        assertTrue(core.sharedSettings().contains("dark"))
+        dir.deleteRecursively()
+    }
+
+    @Test
+    fun errors_carry_code_and_french_detail() {
+        // Aucun serveur sur ce port : erreur lisible, pas d'exception brute.
+        val error = runCatching { accountLogin("http://127.0.0.1:9", "a", "b", "test") }.exceptionOrNull()
+        assertTrue(error is CoreException.Failed)
+        assertTrue((error as CoreException.Failed).detail.isNotBlank())
+    }
+
+    @Test
+    fun cycle_response_parses() {
+        val json = """{"effects":[{"type":"mirrorNavigate","tabId":3,"url":"https://a/"},{"type":"dataChanged"}],"mirror":{"revision":4,"base":[],"keys":{"k":3}},"again":false,"pulled":2,"pushed":1}"""
+        val response = JSON.decodeFromString<CycleResponseJson>(json)
+        assertEquals(3L, response.effects.first().tabId)
+        assertEquals(mapOf("k" to 3L), response.mirror.keys)
+    }
+}
+
+/** Barre d'adresse et versions (android.net.Uri : Robolectric). */
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk = [36], application = android.app.Application::class)
+class AddressTest {
+    @Test
+    fun addresses_and_versions() {
+        val search = "https://duckduckgo.com/?q="
+        assertEquals("https://exemple.fr", Address.resolve("exemple.fr", search))
+        assertEquals("http://192.168.1.10:8787", Address.resolve("192.168.1.10:8787", search))
+        assertEquals("http://localhost:3000/a", Address.resolve("localhost:3000/a", search))
+        assertEquals(search + "renard%20roux", Address.resolve("renard roux", search))
+        assertEquals("exemple.fr/a", Address.pretty("https://www.exemple.fr/a/"))
+        assertTrue(compareVersions("0.5.0", "0.4.12") > 0)
+        assertTrue(compareVersions("0.5.0", "0.5.0") == 0)
+    }
+}
