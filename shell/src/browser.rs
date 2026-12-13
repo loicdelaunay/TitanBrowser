@@ -842,6 +842,11 @@ impl Browser {
                 Mode::App(app) => {
                     let url = app.start_url.clone();
                     this.tabs = vec![Tab::web(1, url)];
+                    if let Some(hwnd) = this.window_id
+                        && let Err(error) = crate::apps::apply_taskbar_identity(&this.profile.data_dir, app, hwnd)
+                    {
+                        log::warn!("identité de barre des tâches de « {} » : {error:#}", app.name);
+                    }
                 },
                 Mode::Main => {
                     this.open_initial_tabs(initial);
