@@ -13,7 +13,7 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// Version du schéma, dans `PRAGMA user_version`.
-const SCHEMA_VERSION: i32 = 5;
+const SCHEMA_VERSION: i32 = 6;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct HistoryEntry {
@@ -226,6 +226,36 @@ impl Store {
                  );
                  ALTER TABLE session_tabs ADD COLUMN group_id INTEGER;
                  PRAGMA user_version = 5;
+                 COMMIT;",
+            )?;
+        }
+        if version < 6 {
+            // Synchronisation (sync/) : ce qui est déjà sur le serveur
+            // (empreinte par enregistrement), copie des onglets, instantanés
+            // et sessions des autres appareils, suppressions à envoyer.
+            conn.execute_batch(
+                "BEGIN;
+                 CREATE TABLE sync_state (
+                     collection TEXT NOT NULL,
+                     id TEXT NOT NULL,
+                     natural TEXT NOT NULL,
+                     hash TEXT NOT NULL,
+                     PRIMARY KEY (collection, id)
+                 ) WITHOUT ROWID;
+                 CREATE TABLE sync_remote (
+                     collection TEXT NOT NULL,
+                     id TEXT NOT NULL,
+                     device TEXT NOT NULL DEFAULT '',
+                     modified INTEGER NOT NULL,
+                     json TEXT NOT NULL,
+                     PRIMARY KEY (collection, id)
+                 ) WITHOUT ROWID;
+                 CREATE TABLE sync_deleted (
+                     collection TEXT NOT NULL,
+                     natural TEXT NOT NULL,
+                     PRIMARY KEY (collection, natural)
+                 ) WITHOUT ROWID;
+                 PRAGMA user_version = 6;
                  COMMIT;",
             )?;
         }
@@ -443,12 +473,62 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Supprime une entrée ; la synchronisation l'effacera aussi des autres appareils.
     pub fn delete_history_entry(&self, id: i64) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO sync_deleted (collection, natural) SELECT 'history', url FROM history WHERE id = ?1",
+            params![id],
+        )?;
         self.conn.execute("DELETE FROM history WHERE id = ?1", params![id])?;
         Ok(())
     }
 
+    /// Efface tout l'historique ; synchronisé, il l'est partout (marque « * »).
     pub fn clear_history(&self) -> Result<()> {
+        self.conn.execute("INSERT OR IGNORE INTO sync_deleted (collection, natural) VALUES ('history', '*')", [])?;
+        self.conn.execute("DELETE FROM history", [])?;
+        Ok(())
+    }
+
+    /// Entrées visitées depuis `since` (secondes), les plus anciennes d'abord.
+    pub fn history_since(&self, since: i64) -> Result<Vec<HistoryEntry>> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT id, url, title, last_visit, visit_count FROM history WHERE last_visit >= ?1 ORDER BY last_visit, id",
+        )?;
+        let rows = statement.query_map(params![since], history_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn history_entry(&self, url: &str) -> Result<Option<HistoryEntry>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT id, url, title, last_visit, visit_count FROM history WHERE url = ?1")?
+            .query_row(params![url], history_row)
+            .optional()?)
+    }
+
+    /// Entrée venue d'un autre appareil : la visite la plus récente et le plus
+    /// grand nombre de visites l'emportent.
+    pub fn merge_history(&self, url: &str, title: &str, visits: i64, last_visit: i64) -> Result<()> {
+        self.conn
+            .prepare_cached(
+                "INSERT INTO history (url, title, visit_count, last_visit) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(url) DO UPDATE SET
+                     visit_count = MAX(visit_count, excluded.visit_count),
+                     title = CASE WHEN excluded.last_visit >= last_visit AND excluded.title <> '' THEN excluded.title ELSE title END,
+                     last_visit = MAX(last_visit, excluded.last_visit)",
+            )?
+            .execute(params![url, title, visits.max(1), last_visit])?;
+        Ok(())
+    }
+
+    /// Suppression venue d'un autre appareil (pas renvoyée au serveur).
+    pub fn forget_history_url(&self, url: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM history WHERE url = ?1", params![url])?;
+        Ok(())
+    }
+
+    pub fn forget_all_history(&self) -> Result<()> {
         self.conn.execute("DELETE FROM history", [])?;
         Ok(())
     }
@@ -649,8 +729,124 @@ impl Store {
         Ok(())
     }
 
+    pub fn site_zooms(&self) -> Result<Vec<(String, f32)>> {
+        let mut statement = self.conn.prepare_cached("SELECT host, zoom FROM site_zoom ORDER BY host")?;
+        let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)? as f32)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn site_zoom_count(&self) -> usize {
         self.conn.query_row("SELECT COUNT(*) FROM site_zoom", [], |row| row.get::<_, i64>(0)).unwrap_or(0) as usize
+    }
+}
+
+impl Store {
+    // --- Synchronisation -----------------------------------------------------
+
+    /// Ce qui est sur le serveur pour une collection : id → (clé naturelle, empreinte).
+    pub fn sync_states(&self, collection: &str) -> Result<std::collections::HashMap<String, (String, String)>> {
+        let mut statement = self.conn.prepare_cached("SELECT id, natural, hash FROM sync_state WHERE collection = ?1")?;
+        let rows = statement.query_map(params![collection], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn sync_state(&self, collection: &str, id: &str) -> Result<Option<(String, String)>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT natural, hash FROM sync_state WHERE collection = ?1 AND id = ?2")?
+            .query_row(params![collection, id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?)
+    }
+
+    pub fn set_sync_state(&self, collection: &str, id: &str, natural: &str, hash: &str) -> Result<()> {
+        self.conn
+            .prepare_cached(
+                "INSERT INTO sync_state (collection, id, natural, hash) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(collection, id) DO UPDATE SET natural = excluded.natural, hash = excluded.hash",
+            )?
+            .execute(params![collection, id, natural, hash])?;
+        Ok(())
+    }
+
+    pub fn remove_sync_state(&self, collection: &str, id: &str) -> Result<()> {
+        self.conn
+            .prepare_cached("DELETE FROM sync_state WHERE collection = ?1 AND id = ?2")?
+            .execute(params![collection, id])?;
+        Ok(())
+    }
+
+    pub fn clear_sync_collection(&self, collection: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM sync_state WHERE collection = ?1", params![collection])?;
+        self.conn.execute("DELETE FROM sync_remote WHERE collection = ?1", params![collection])?;
+        Ok(())
+    }
+
+    /// Oublie tout de la synchronisation (déconnexion, autre compte).
+    pub fn clear_sync(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "DELETE FROM sync_state; DELETE FROM sync_remote; DELETE FROM sync_deleted;
+             DELETE FROM kv WHERE key LIKE 'sync.%';",
+        )?;
+        Ok(())
+    }
+
+    /// Copie d'un enregistrement d'un autre appareil (onglets, instantanés, sessions…).
+    pub fn set_sync_remote(&self, collection: &str, id: &str, device: &str, modified: i64, json: &str) -> Result<()> {
+        self.conn
+            .prepare_cached(
+                "INSERT INTO sync_remote (collection, id, device, modified, json) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(collection, id) DO UPDATE SET device = excluded.device, modified = excluded.modified, json = excluded.json",
+            )?
+            .execute(params![collection, id, device, modified, json])?;
+        Ok(())
+    }
+
+    pub fn remove_sync_remote(&self, collection: &str, id: &str) -> Result<()> {
+        self.conn
+            .prepare_cached("DELETE FROM sync_remote WHERE collection = ?1 AND id = ?2")?
+            .execute(params![collection, id])?;
+        Ok(())
+    }
+
+    /// (id, appareil, date, JSON) d'une collection, les plus récents d'abord.
+    pub fn sync_remotes(&self, collection: &str) -> Result<Vec<(String, String, i64, String)>> {
+        let mut statement = self
+            .conn
+            .prepare_cached("SELECT id, device, modified, json FROM sync_remote WHERE collection = ?1 ORDER BY modified DESC")?;
+        let rows = statement.query_map(params![collection], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Suppressions locales en attente d'envoi.
+    pub fn sync_deleted(&self, collection: &str) -> Result<Vec<String>> {
+        let mut statement = self.conn.prepare_cached("SELECT natural FROM sync_deleted WHERE collection = ?1")?;
+        let rows = statement.query_map(params![collection], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn clear_sync_deleted(&self, collection: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM sync_deleted WHERE collection = ?1", params![collection])?;
+        Ok(())
+    }
+
+    /// Application installée depuis un autre appareil, ou retirée.
+    pub fn app_by_start_url(&self, start_url: &str) -> Result<Option<InstalledApp>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT id, name, start_url, icon_png, theme_color, gpu, created FROM apps WHERE start_url = ?1")?
+            .query_row(params![start_url], app_row)
+            .optional()?)
+    }
+
+    /// Marque-page venu d'un autre appareil : tout est repris (dossier, place).
+    pub fn put_bookmark(&self, url: &str, title: &str, folder: &str, position: i64, created: i64) -> Result<()> {
+        self.conn
+            .prepare_cached(
+                "INSERT INTO bookmarks (url, title, folder, created, position) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(url) DO UPDATE SET title = excluded.title, folder = excluded.folder, position = excluded.position",
+            )?
+            .execute(params![url, title, folder, created, position])?;
+        Ok(())
     }
 }
 

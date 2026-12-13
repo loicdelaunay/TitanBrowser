@@ -22,6 +22,7 @@ mod profile;
 mod settings;
 mod store;
 mod suggest;
+mod sync;
 mod text_input;
 mod theme;
 mod ui;
