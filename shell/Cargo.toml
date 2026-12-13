@@ -12,6 +12,7 @@ gpui_platform = "=0.3.0"
 titanfox-ipc = { path = "../shared/ipc" }
 # Gestionnaire de téléchargements (HTTP segmenté, torrents).
 titanfox-downloads = { path = "../shared/downloads" }
+titanfox-core = { path = "../shared/core" }
 anyhow = "1"
 base64 = "0.23"
 futures = "0.3"
@@ -30,13 +31,6 @@ unicode-segmentation = "1"
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip", "json"] }
 url = "2.5"
 zip = { version = "9", default-features = false, features = ["deflate"] }
-# Synchronisation (server/PROTOCOLE.md) : chiffrement de bout en bout avec la
-# bibliothèque déjà utilisée par TLS, et connexion temps réel par WebSocket
-# sur le même rustls.
-aws-lc-rs = "1"
-rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
-webpki-roots = "1"
-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 [build-dependencies]
 embed-resource = "3"

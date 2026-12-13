@@ -8,21 +8,8 @@
 use std::path::{Path, PathBuf};
 
 use gpui::Window;
-use serde::{Deserialize, Serialize};
 
-/// GPU demandé pour TitanFox. Le système applique ce choix au lancement des
-/// processus : il prend effet au prochain démarrage du navigateur.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum GpuPreference {
-    /// Laisser le système choisir.
-    #[default]
-    Auto,
-    /// GPU économe (en général le circuit intégré).
-    PowerSaving,
-    /// GPU le plus puissant (en général la carte dédiée).
-    HighPerformance,
-}
+pub use titanfox_core::store::GpuPreference;
 
 #[cfg(windows)]
 mod imp {

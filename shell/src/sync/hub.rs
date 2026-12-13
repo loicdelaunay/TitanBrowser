@@ -232,7 +232,7 @@ impl SyncHub {
         self.status = Status::Syncing;
         let input = engine::Input {
             database: self.profile.database.clone(),
-            profile_dir: self.profile.data_dir.clone(),
+            shared_settings: std::sync::Arc::new(super::DesktopSettings::new(self.profile.data_dir.clone())),
             credentials,
             settings: self.settings.clone(),
             device_name: self.device_name(),

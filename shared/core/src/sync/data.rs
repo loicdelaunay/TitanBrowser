@@ -2,13 +2,10 @@
 //! enregistrements chiffrés, et le passage entre ces enregistrements et la
 //! base locale ou les réglages.
 
-use std::path::Path;
-
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::settings::SettingsFile;
 use crate::store::{InstalledApp, SessionGroup, SessionTab, Store};
 
 pub const TABS: &str = "tabs";
@@ -23,37 +20,15 @@ pub const APPS: &str = "apps";
 pub const SNAPSHOTS: &str = "snapshots";
 pub const SESSIONS: &str = "sessions";
 
-/// Réglages partagés entre appareils. Les autres (GPU, moteur, dossier de
-/// téléchargement, mises à jour, panneaux latéraux liés aux applications
-/// locales…) restent propres à chaque appareil.
-pub const SHARED_SETTINGS: &[&str] = &[
-    "theme_mode",
-    "color",
-    "style",
-    "contrast",
-    "tab_layout",
-    "search_engine",
-    "adblock_enabled",
-    "filter_lists",
-    "adblock_exceptions",
-    "restore_session",
-    "hibernate_after_minutes",
-    "density",
-    "bookmarks_bar",
-    "bookmarks_bar_folder",
-    "bookmarks_bar_labels",
-    "search_suggestions",
-    "inline_autocomplete",
-    "svg_color_fix",
-    "default_zoom",
-    "zoom_per_site",
-    "address_bar_width",
-    "home",
-    "tab_theme_color",
-    "privacy",
-    "dark_mode",
-    "clear_cache_on_exit",
-];
+/// Réglages partagés entre appareils (thème, recherche, confidentialité…),
+/// sous forme d'objet JSON. Chaque application décide lesquels : ceux
+/// propres à l'appareil (GPU, dossiers…) ne voyagent pas.
+pub trait SharedSettings: Send + Sync {
+    /// Réglages partagés de cet appareil (clés dans un ordre stable).
+    fn read(&self) -> Result<serde_json::Value>;
+    /// Reprend les réglages partagés reçus d'un autre appareil.
+    fn write(&self, shared: &serde_json::Value) -> Result<()>;
+}
 
 /// Empreinte d'un contenu, pour savoir s'il a changé depuis le dernier envoi.
 pub fn hash(json: &str) -> String {
@@ -238,7 +213,7 @@ fn json<T: Serialize>(value: &T) -> String {
 pub const STATEFUL: &[&str] = &[BOOKMARKS, SETTINGS, SITE_ZOOM, SITE_PERMISSIONS, APPS];
 
 /// Contenu local d'une collection à état.
-pub fn local_items(store: &Store, profile_dir: &Path, collection: &str) -> Result<Vec<LocalItem>> {
+pub fn local_items(store: &Store, settings: &dyn SharedSettings, collection: &str) -> Result<Vec<LocalItem>> {
     Ok(match collection {
         BOOKMARKS => store
             .all_bookmarks()?
@@ -249,7 +224,7 @@ pub fn local_items(store: &Store, profile_dir: &Path, collection: &str) -> Resul
                 json: json(&BookmarkItem { url: b.url, title: b.title, folder: b.folder, position: b.position, created: b.created }),
             })
             .collect(),
-        SETTINGS => vec![LocalItem { natural: SETTINGS.into(), json: shared_settings(profile_dir)?.to_string() }],
+        SETTINGS => vec![LocalItem { natural: SETTINGS.into(), json: settings.read()?.to_string() }],
         SITE_ZOOM => store
             .site_zooms()?
             .into_iter()
@@ -281,7 +256,13 @@ fn app_item(app: &InstalledApp) -> AppItem {
 
 /// Applique localement un élément reçu (`json`) ou sa suppression (`None`,
 /// clé naturelle connue). Renvoie l'élément tel qu'il est maintenant ici.
-pub fn apply(store: &Store, profile_dir: &Path, collection: &str, natural: Option<&str>, json_text: Option<&str>) -> Result<Option<LocalItem>> {
+pub fn apply(
+    store: &Store,
+    settings: &dyn SharedSettings,
+    collection: &str,
+    natural: Option<&str>,
+    json_text: Option<&str>,
+) -> Result<Option<LocalItem>> {
     let Some(text) = json_text else {
         let natural = natural.context("suppression sans clé connue")?;
         match collection {
@@ -311,8 +292,8 @@ pub fn apply(store: &Store, profile_dir: &Path, collection: &str, natural: Optio
         },
         SETTINGS => {
             let shared: serde_json::Value = serde_json::from_str(text)?;
-            apply_shared_settings(profile_dir, &shared)?;
-            LocalItem { natural: SETTINGS.into(), json: shared_settings(profile_dir)?.to_string() }
+            settings.write(&shared).context("réglages reçus illisibles")?;
+            LocalItem { natural: SETTINGS.into(), json: settings.read()?.to_string() }
         },
         SITE_ZOOM => {
             let z: ZoomItem = serde_json::from_str(text)?;
@@ -346,38 +327,24 @@ pub fn apply(store: &Store, profile_dir: &Path, collection: &str, natural: Optio
     Ok(Some(item))
 }
 
-/// Réglages partagés de cet appareil (clés triées : empreinte stable).
-fn shared_settings(profile_dir: &Path) -> Result<serde_json::Value> {
-    let file = SettingsFile::load(profile_dir);
-    let all = serde_json::to_value(&file.settings)?;
-    let mut shared = serde_json::Map::new();
-    for key in SHARED_SETTINGS {
-        if let Some(value) = all.get(*key) {
-            shared.insert((*key).to_owned(), value.clone());
-        }
-    }
-    Ok(serde_json::Value::Object(shared))
-}
-
-/// Reprend les réglages partagés reçus ; les autres restent ceux de l'appareil.
-fn apply_shared_settings(profile_dir: &Path, shared: &serde_json::Value) -> Result<()> {
-    let mut file = SettingsFile::load(profile_dir);
-    let mut all = serde_json::to_value(&file.settings)?;
-    if let (Some(all), Some(shared)) = (all.as_object_mut(), shared.as_object()) {
-        for (key, value) in shared {
-            if SHARED_SETTINGS.contains(&key.as_str()) {
-                all.insert(key.clone(), value.clone());
-            }
-        }
-    }
-    file.settings = serde_json::from_value(all).context("réglages reçus illisibles")?;
-    file.save();
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Réglages partagés en mémoire, pour les essais.
+    #[derive(Default)]
+    pub(crate) struct MemorySettings(pub(crate) std::sync::Mutex<serde_json::Value>);
+
+    impl SharedSettings for MemorySettings {
+        fn read(&self) -> Result<serde_json::Value> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+
+        fn write(&self, shared: &serde_json::Value) -> Result<()> {
+            *self.0.lock().unwrap() = shared.clone();
+            Ok(())
+        }
+    }
 
     fn session_tab(url: &str, active: bool, group_id: Option<u64>) -> SessionTab {
         SessionTab {
@@ -414,8 +381,7 @@ mod tests {
     #[test]
     fn stateful_collections_round_trip_through_the_store() {
         let store = Store::in_memory().unwrap();
-        let profile = std::env::temp_dir().join(format!("titanfox-sync-data-{}", std::process::id()));
-        std::fs::create_dir_all(&profile).unwrap();
+        let profile = MemorySettings::default();
 
         store.add_bookmark("https://exemple.fr/", "Exemple", "Barre de favoris", 10).unwrap();
         store.set_site_zoom("exemple.fr", Some(1.25)).unwrap();
@@ -438,28 +404,5 @@ mod tests {
         apply(&other, &profile, SITE_PERMISSIONS, Some("https://exemple.fr camera"), None).unwrap();
         assert!(other.all_bookmarks().unwrap().is_empty());
         assert_eq!(other.permission("https://exemple.fr", "camera").unwrap(), None);
-        let _ = std::fs::remove_dir_all(&profile);
-    }
-
-    #[test]
-    fn only_shared_settings_travel() {
-        let profile = std::env::temp_dir().join(format!("titanfox-sync-settings-{}", std::process::id()));
-        std::fs::create_dir_all(&profile).unwrap();
-        let mut file = SettingsFile::load(&profile);
-        file.settings.default_zoom = 1.5;
-        file.settings.cache_size_mb = 999;
-        file.save();
-        let shared = shared_settings(&profile).unwrap();
-        assert_eq!(shared["default_zoom"], 1.5);
-        assert!(shared.get("cache_size_mb").is_none(), "réglage propre à l'appareil");
-
-        let mut incoming = shared.clone();
-        incoming["default_zoom"] = serde_json::json!(0.9);
-        incoming["cache_size_mb"] = serde_json::json!(1);
-        apply_shared_settings(&profile, &incoming).unwrap();
-        let after = SettingsFile::load(&profile).settings;
-        assert_eq!(after.default_zoom, 0.9);
-        assert_eq!(after.cache_size_mb, 999, "jamais écrasé par un autre appareil");
-        let _ = std::fs::remove_dir_all(&profile);
     }
 }

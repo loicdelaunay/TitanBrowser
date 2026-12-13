@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -11,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use super::account::Credentials;
 use super::api::{self, Api, Record, RecordWrite};
 use super::crypto::RecordKeys;
-use super::data::{self, Command, HistoryItem, LocalItem, Mirror, MirrorTab, TabSet};
-use crate::settings::{SyncSettings, TabsSync};
+use super::data::{self, Command, HistoryItem, LocalItem, Mirror, MirrorTab, SharedSettings, TabSet};
+use super::{SyncSettings, TabsSync};
 use crate::store::Store;
 
 /// Taille d'une page de lecture et d'un lot d'écriture.
@@ -116,7 +117,8 @@ pub enum Effect {
 
 pub struct Input {
     pub database: PathBuf,
-    pub profile_dir: PathBuf,
+    /// Réglages partagés de l'application (lus et écrits par la collection `settings`).
+    pub shared_settings: Arc<dyn SharedSettings>,
     pub credentials: Credentials,
     pub settings: SyncSettings,
     pub device_name: String,
@@ -293,7 +295,7 @@ fn apply(
         },
         _ if data::STATEFUL.contains(&collection) && enabled(&input.settings, collection) => {
             let natural = store.sync_state(collection, &record.id)?.map(|(natural, _)| natural);
-            match data::apply(store, &input.profile_dir, collection, natural.as_deref(), plain.as_deref())? {
+            match data::apply(store, input.shared_settings.as_ref(), collection, natural.as_deref(), plain.as_deref())? {
                 Some(LocalItem { natural, json }) => store.set_sync_state(collection, &record.id, &natural, &data::hash(&json))?,
                 None => store.remove_sync_state(collection, &record.id)?,
             }
@@ -355,7 +357,7 @@ fn collect(store: &Store, input: &Input, keys: &RecordKeys, output: &mut Output)
         }
         let states = store.sync_states(collection)?;
         let mut present = HashSet::new();
-        for item in data::local_items(store, &input.profile_dir, collection)? {
+        for item in data::local_items(store, input.shared_settings.as_ref(), collection)? {
             let id = record_id(keys, collection, &item.natural);
             let hash = data::hash(&item.json);
             if states.get(&id).is_none_or(|(_, known)| *known != hash) {

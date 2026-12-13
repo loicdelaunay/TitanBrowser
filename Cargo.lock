@@ -7370,7 +7370,6 @@ name = "titanfox"
 version = "0.4.3"
 dependencies = [
  "anyhow",
- "aws-lc-rs",
  "base64",
  "embed-resource",
  "futures",
@@ -7382,20 +7381,38 @@ dependencies = [
  "material-colors",
  "raw-window-handle",
  "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "titanfox-core",
+ "titanfox-downloads",
+ "titanfox-ipc",
+ "unicode-segmentation",
+ "ureq",
+ "url",
+ "windows 0.62.2",
+ "windows-registry",
+ "zip",
+]
+
+[[package]]
+name = "titanfox-core"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "aws-lc-rs",
+ "base64",
+ "futures",
+ "log",
+ "rusqlite",
  "rustls",
  "serde",
  "serde_json",
  "sha2",
- "titanfox-downloads",
- "titanfox-ipc",
  "tungstenite",
- "unicode-segmentation",
  "ureq",
  "url",
  "webpki-roots",
- "windows 0.62.2",
- "windows-registry",
- "zip",
 ]
 
 [[package]]
