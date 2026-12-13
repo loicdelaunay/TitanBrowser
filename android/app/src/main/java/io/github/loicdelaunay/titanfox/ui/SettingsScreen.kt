@@ -40,6 +40,8 @@ private data class Section(val id: String, val icon: Int, val title: String, val
 private val SECTIONS = listOf(
     Section("sync", R.drawable.ic_cloud, "Synchronisation", "Compte, appareils, ce qui est synchronisé"),
     Section("appearance", R.drawable.ic_palette, "Apparence", "Thème, couleurs, teinte des sites"),
+    Section("adblock", R.drawable.ic_shield, "Bloqueur de publicités", "Listes de filtres, sites sans blocage"),
+    Section("dark", R.drawable.ic_dark_mode, "Mode sombre des pages", "Algorithme, luminosité, plage horaire, sites"),
     Section("layout", R.drawable.ic_dock_to_bottom, "Disposition et pliables", "Barre d'adresse, onglets, écran déplié"),
     Section("search", R.drawable.ic_search, "Recherche", "Moteur, suggestions"),
     Section("privacy", R.drawable.ic_shield, "Confidentialité", "Cookies, données des sites, navigateur par défaut"),
@@ -113,6 +115,8 @@ private fun SectionContent(model: AppModel, id: String) {
         when (id) {
             "sync" -> SyncSection(model)
             "appearance" -> AppearanceSection(settings, update)
+            "adblock" -> AdblockSection(model, settings, update)
+            "dark" -> DarkModeSection(settings, update)
             "layout" -> LayoutSection(settings, update)
             "search" -> SearchSection(settings, update)
             "privacy" -> PrivacySection(model, settings, update)
@@ -213,7 +217,6 @@ fun ActionRow(title: String, subtitle: String? = null, icon: Int? = null, color:
 private fun AppearanceSection(s: AppSettings, update: ((AppSettings) -> AppSettings) -> Unit) {
     Group("Thème") {
         SegmentRow("Mode", options = listOf("system" to "Système", "light" to "Clair", "dark" to "Sombre"), selected = s.themeMode) { v -> update { it.copy(themeMode = v) } }
-        SwitchRow("Assombrir les pages", "Pour les sites sans thème sombre, en mode sombre", s.darkPages) { v -> update { it.copy(darkPages = v) } }
     }
     Group("Couleur") {
         Column(Modifier.padding(16.dp)) {

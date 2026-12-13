@@ -41,6 +41,17 @@ class Tab internal constructor(
     var error by mutableStateOf<String?>(null)
     var lastActive: Long = System.currentTimeMillis()
 
+    /** Publicités et traqueurs bloqués sur la page affichée. */
+    var blocked by mutableIntStateOf(0)
+    /** Rapport du script de la page : déjà sombre, mode sombre appliqué. */
+    var pageIsDark by mutableStateOf(false)
+    var darkApplied by mutableStateOf(false)
+
+    /** Script de document enregistré dans la WebView (remplacé quand les réglages changent). */
+    internal var scriptHandler: androidx.webkit.ScriptHandler? = null
+    /** Images et cadres bloqués, à masquer dans la page. */
+    internal val blockedMedia = java.util.concurrent.ConcurrentLinkedQueue<String>()
+
     internal var webView: WebView? = null
     /** Historique de navigation gardé quand la WebView est libérée (onglet en sommeil). */
     internal var savedState: Bundle? = null

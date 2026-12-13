@@ -23,6 +23,8 @@ class UiState {
     /** Adresse à envoyer à un autre appareil (choix de l'appareil). */
     var sendUrl by mutableStateOf<String?>(null)
     var saveSessionDialog by mutableStateOf(false)
+    /** Panneau du site affiché (bloqueur, mode sombre). */
+    var siteSheet by mutableStateOf(false)
 
     fun startEditing(tab: Tab?) {
         val text = tab?.displayUrl.orEmpty()

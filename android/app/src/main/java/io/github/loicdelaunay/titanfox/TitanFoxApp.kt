@@ -6,6 +6,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import io.github.loicdelaunay.titanfox.browser.Browser
+import io.github.loicdelaunay.titanfox.browser.PageContent
 import io.github.loicdelaunay.titanfox.sync.SyncManager
 import io.github.loicdelaunay.titanfox.update.Updater
 import java.io.File
@@ -13,6 +14,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
@@ -26,6 +28,8 @@ class AppModel(
     val library: Library,
     val sync: SyncManager,
     val updater: Updater,
+    /** Bloqueur et script des pages (absent dans les tests d'interface). */
+    val content: PageContent? = null,
 )
 
 class TitanFoxApp : Application() {
@@ -45,9 +49,26 @@ class TitanFoxApp : Application() {
         lateinit var sync: SyncManager
         val library = CoreLibrary({ core }, scope) { sync.schedule() }
         val browser = Browser({ settings.current }, library)
+        // Bloqueur et mode sombre des pages : le code de l'ordinateur, réglé comme lui.
+        val content = PageContent(filesDir)
+        content.apply(settings.current)
+        browser.content = content
         sync = SyncManager(this, { core }, settings, browser, scope)
         val updater = Updater(this, settings, scope)
-        model = AppModel(settings, browser, library, sync, updater)
+        model = AppModel(settings, browser, library, sync, updater, content)
+
+        scope.launch {
+            settings.settings.drop(1).collect { s ->
+                if (withContext(Dispatchers.Default) { content.apply(s) }) browser.updatePageScripts()
+            }
+        }
+        // Plage horaire du mode sombre : vérifiée chaque minute.
+        scope.launch {
+            while (true) {
+                delay(60_000)
+                if (withContext(Dispatchers.Default) { content.apply(settings.current) }) browser.updatePageScripts()
+            }
+        }
 
         // Onglets de la dernière fois, puis session enregistrée à chaque changement.
         scope.launch {

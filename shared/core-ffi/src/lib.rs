@@ -21,7 +21,9 @@ use titanfox_core::sync::SyncSettings;
 
 uniffi::setup_scaffolding!();
 
+mod pages;
 mod theme;
+pub use pages::*;
 pub use theme::{Palette, palette};
 
 // --- Erreurs -------------------------------------------------------------------

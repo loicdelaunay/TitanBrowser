@@ -52,6 +52,51 @@ data class SyncPrefs(
     val sessions: Boolean = true,
 )
 
+/** Règle du mode sombre pour un site (comme sur ordinateur). */
+@Serializable
+data class SiteDarkRule(
+    /** « auto », « force_on » ou « force_off ». */
+    val state: String = "auto",
+    val mode: String? = null,
+    val brightness: Int? = null,
+    val contrast: Int? = null,
+    val sepia: Int? = null,
+    val grayscale: Int? = null,
+)
+
+/**
+ * Mode sombre des pages (style Dark Reader) et anti-flashs blancs : mêmes
+ * réglages et même format que sur ordinateur (clé `dark_mode`, synchronisée).
+ */
+@Serializable
+data class DarkModePrefs(
+    /** Mode sombre sur les sites clairs. */
+    val enabled: Boolean = false,
+    /** Ne pas toucher aux sites déjà sombres. */
+    @SerialName("auto_detect_dark") val autoDetectDark: Boolean = true,
+    @SerialName("anti_white_flash") val antiWhiteFlash: Boolean = false,
+    /** « dynamic », « filter », « filter_plus », « static » ou « dim ». */
+    val mode: String = "dynamic",
+    val brightness: Int = 100,
+    val contrast: Int = 100,
+    val sepia: Int = 0,
+    val grayscale: Int = 0,
+    @SerialName("schedule_enabled") val scheduleEnabled: Boolean = false,
+    /** Minutes depuis minuit. */
+    @SerialName("schedule_start_minutes") val scheduleStart: Int = 20 * 60,
+    @SerialName("schedule_end_minutes") val scheduleEnd: Int = 7 * 60,
+    val sites: Map<String, SiteDarkRule> = emptyMap(),
+)
+
+/** Algorithmes du mode sombre (les mêmes que sur ordinateur). */
+val DARK_MODES = listOf(
+    "dynamic" to "Dynamique",
+    "filter" to "Filtre",
+    "filter_plus" to "Filtre+",
+    "static" to "Statique",
+    "dim" to "Atténué",
+)
+
 /** Réglages de l'application (enregistrés en JSON). */
 @Serializable
 data class AppSettings(
@@ -81,8 +126,15 @@ data class AppSettings(
     val hideBarsOnScroll: Boolean = true,
     val restoreSession: Boolean = true,
     val thirdPartyCookies: Boolean = false,
-    /** Assombrir les pages qui n'ont pas de thème sombre. */
-    val darkPages: Boolean = false,
+    /** Bloqueur de publicités et de traqueurs. */
+    val adblockEnabled: Boolean = true,
+    /** Adresses des listes de filtres ; absentes : celles du catalogue activées par défaut. */
+    val filterLists: List<String>? = null,
+    /** Sites où rien n'est bloqué (noms d'hôte). */
+    val adblockExceptions: List<String> = emptyList(),
+    val darkMode: DarkModePrefs = DarkModePrefs(),
+    /** Confidentialité réglée sur ordinateur (clé `privacy`, reçue par la synchronisation). */
+    val privacy: kotlinx.serialization.json.JsonObject? = null,
     val updateCheck: Boolean = true,
     val updateHours: Int = 1,
     val sync: SyncPrefs = SyncPrefs(),

@@ -21,6 +21,7 @@ import io.github.loicdelaunay.titanfox.browser.LinkMenu
 fun Dialogs(model: AppModel, ui: UiState) {
     val browser = model.browser
     browser.linkMenu?.let { LinkMenuSheet(model, it) { browser.linkMenu = null } }
+    if (ui.siteSheet) browser.active?.let { SiteSheet(model, ui, it) } ?: run { ui.siteSheet = false }
 
     browser.permissionPrompt?.let { prompt ->
         AlertDialog(

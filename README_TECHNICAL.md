@@ -240,6 +240,12 @@ Le travail courant se fait sur `develop` (testée et compilée par le workflow `
   s'endorment avec `saveState`) ; onglets privés dans un profil WebView
   séparé (`MULTI_PROFILE`) ; agent utilisateur sans les marques de
   WebView pour que les connexions Google acceptent l'application.
+- Bloqueur et script des pages : `shared/pages` (`titanfox-pages`), le
+  code de l'ordinateur. Le bloqueur filtre dans `shouldInterceptRequest`
+  (type de ressource d'après `Sec-Fetch-Dest`, `Accept` ou l'extension) ;
+  le script (mode sombre, anti-flash, confidentialité, couleur de thème) est
+  enregistré par `addDocumentStartJavaScript` et répond par
+  `addWebMessageListener` (`window.ipc.postMessage`, comme `wry`).
 - Compte chiffré par une clé AES-GCM du Keystore d'Android.
 - Mises à jour : dernière Release contenant `TitanFox-android.apk`,
   installée par `PackageInstaller` (même clé de signature obligatoire).

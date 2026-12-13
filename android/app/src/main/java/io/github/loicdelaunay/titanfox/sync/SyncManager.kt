@@ -3,6 +3,7 @@ package io.github.loicdelaunay.titanfox.sync
 import android.content.Context
 import android.os.Build
 import io.github.loicdelaunay.titanfox.AppSettings
+import io.github.loicdelaunay.titanfox.DarkModePrefs
 import io.github.loicdelaunay.titanfox.JSON
 import io.github.loicdelaunay.titanfox.SettingsStore
 import io.github.loicdelaunay.titanfox.browser.Browser
@@ -17,12 +18,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -354,7 +358,10 @@ class SyncManager(
         "search_engine" to JsonPrimitive(s.searchEngine),
         "search_suggestions" to JsonPrimitive(s.searchSuggestions),
         "tab_theme_color" to JsonPrimitive(s.tabThemeColor),
-    )
+        "adblock_enabled" to JsonPrimitive(s.adblockEnabled),
+        "adblock_exceptions" to JsonArray(s.adblockExceptions.map(::JsonPrimitive)),
+        "dark_mode" to JSON.encodeToJsonElement(s.darkMode),
+    ) + (s.filterLists?.let { mapOf("filter_lists" to JsonArray(it.map(::JsonPrimitive))) } ?: emptyMap())
 
     private fun onSettingsChanged(before: AppSettings, after: AppSettings) {
         if (before.sync != after.sync) {
@@ -398,8 +405,16 @@ class SyncManager(
         json["search_engine"]?.jsonPrimitive?.contentOrNull?.let { s = s.copy(searchEngine = it) }
         json["search_suggestions"]?.jsonPrimitive?.booleanOrNull?.let { s = s.copy(searchSuggestions = it) }
         json["tab_theme_color"]?.jsonPrimitive?.booleanOrNull?.let { s = s.copy(tabThemeColor = it) }
+        json["adblock_enabled"]?.jsonPrimitive?.booleanOrNull?.let { s = s.copy(adblockEnabled = it) }
+        strings(json["filter_lists"])?.let { s = s.copy(filterLists = it) }
+        strings(json["adblock_exceptions"])?.let { s = s.copy(adblockExceptions = it) }
+        json["dark_mode"]?.let { runCatching { JSON.decodeFromJsonElement<DarkModePrefs>(it) }.getOrNull() }?.let { s = s.copy(darkMode = it) }
+        (json["privacy"] as? JsonObject)?.let { s = s.copy(privacy = it) }
         store.replaceFromSync(s)
     }
+
+    private fun strings(element: JsonElement?): List<String>? =
+        runCatching { element?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull } }.getOrNull()
 
     // --- Compte ---------------------------------------------------------------------------
 

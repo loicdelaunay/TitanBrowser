@@ -14,8 +14,11 @@ ordinateur.
 - Application Android (Android 12 et plus) : moteur WebView d'Android, interface Material 3 avec la même palette que l'ordinateur ou les couleurs du fond d'écran, barre d'outils teintée de la couleur du site.
 - Onglets en grille, en barre (en haut ou en bas) ou sur le côté ; barre d'adresse en haut ou en bas.
 - Téléphones pliables : disposition propre à l'écran déplié, mode table (page en haut, commandes en bas) et mode livre (onglets à gauche, page à droite).
+- Bloqueur de publicités et de traqueurs, comme sur ordinateur : même moteur (adblock-rust), mêmes listes au choix, sites sans blocage ; un bouclier dans la barre d'adresse compte ce qui est bloqué et ouvre le panneau du site.
+- Mode sombre des pages, comme sur ordinateur : les cinq algorithmes (Dynamique, Filtre, Filtre+, Statique, Atténué), luminosité, contraste, sépia, niveaux de gris, anti-flash blanc, plage horaire et réglage par site ; raccourci dans le menu.
+- Paramètres de pistage (utm_…, fbclid…) retirés des liens suivis.
 - Onglets privés, page Nouvel onglet avec raccourcis, suggestions de recherche, recherche dans la page, version pour ordinateur, ajout à l'écran d'accueil, navigateur par défaut.
-- Synchronisation : connexion ou création de compte depuis le téléphone, onglets des autres appareils, sessions, instantanés, envoi d'onglets ; même chiffrement de bout en bout que sur ordinateur.
+- Synchronisation : connexion ou création de compte depuis le téléphone, onglets des autres appareils, sessions, instantanés, envoi d'onglets ; même chiffrement de bout en bout que sur ordinateur. Les réglages du bloqueur et du mode sombre passent aussi d'un appareil à l'autre.
 - Mises à jour intégrées : l'application trouve la nouvelle version sur GitHub, la télécharge et propose de l'installer.
 
 ## 0.4.3 — 2026-12-13

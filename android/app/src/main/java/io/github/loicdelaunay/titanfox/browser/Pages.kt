@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Message
 import android.view.View
+import java.io.ByteArrayInputStream
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
@@ -23,6 +24,7 @@ import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -88,8 +90,22 @@ internal object Pages {
             setGeolocationEnabled(true)
         }
         applyUserAgent(view, tab.desktopMode)
+        // Le mode sombre des pages est celui de TitanFox (script) : pas celui de la WebView.
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
-            WebSettingsCompat.setAlgorithmicDarkeningAllowed(view.settings, settings.darkPages)
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(view.settings, false)
+        }
+        // Clés d'accès (passkeys) des sites, par le gestionnaire choisi dans Android
+        // (Google, Bitwarden…) ; certains gestionnaires n'acceptent que les navigateurs qu'ils ont validés.
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_AUTHENTICATION)) {
+            WebSettingsCompat.setWebAuthenticationSupport(view.settings, WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_FOR_BROWSER)
+        }
+        browser.content?.let { installScript(view, tab, it) }
+        // Messages du script des pages (couleur de thème, rapport du mode sombre).
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(view, "ipc", setOf("*")) { _, message, _, isMainFrame, _ ->
+                val data = message.data
+                if (isMainFrame && data != null) browser.onPageMessage(tab, data)
+            }
         }
         CookieManager.getInstance().setAcceptThirdPartyCookies(view, settings.thirdPartyCookies)
         view.webViewClient = PageClient(tab, browser)
@@ -100,6 +116,13 @@ internal object Pages {
         view.setOnLongClickListener { longPress(view, tab, browser) }
         view.isVerticalScrollBarEnabled = true
         return view
+    }
+
+    /** Script de chaque document, exécuté avant son premier rendu (remplace l'ancien). */
+    fun installScript(view: WebView, tab: Tab, content: ContentFilter) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+        tab.scriptHandler?.remove()
+        tab.scriptHandler = content.script.takeIf { it.isNotEmpty() }?.let { WebViewCompat.addDocumentStartJavaScript(view, it, setOf("*")) }
     }
 
     /** Appui long : menu des liens et des images (comme Chrome). */
@@ -192,10 +215,40 @@ internal object Pages {
 }
 
 private class PageClient(private val tab: Tab, private val browser: Browser) : WebViewClient() {
+    /** Page qui émet les requêtes (exceptions du bloqueur, requêtes tierces). */
+    @Volatile private var page: String = tab.url
+
+    /** Bloqueur de publicités : appelé depuis les fils réseau de la WebView. */
+    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+        val url = request.url.toString()
+        if (request.isForMainFrame) {
+            page = url
+            return null
+        }
+        if (!url.startsWith("http")) return null
+        val content = browser.content ?: return null
+        val headers = request.requestHeaders
+        val accept = headers["Accept"] ?: headers["accept"].orEmpty()
+        val dest = headers["Sec-Fetch-Dest"] ?: headers["sec-fetch-dest"].orEmpty()
+        if (!content.shouldBlock(url, page, accept, dest)) return null
+        val media = dest == "image" || dest == "iframe" || accept.startsWith("image/") || accept.startsWith("text/html")
+        browser.onBlocked(tab, url, media)
+        return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+    }
+
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
         val uri = request.url
         when (uri.scheme?.lowercase()) {
-            "http", "https", "about", "data", "javascript", "blob", "file" -> return false
+            "http", "https" -> {
+                // Paramètres de pistage (utm_…, fbclid…) retirés des liens suivis, comme sur ordinateur.
+                val cleaned = if (request.isForMainFrame && !request.isRedirect) browser.content?.clean(uri.toString()) else null
+                if (cleaned != null && cleaned != uri.toString()) {
+                    view.loadUrl(cleaned)
+                    return true
+                }
+                return false
+            }
+            "about", "data", "javascript", "blob", "file" -> return false
         }
         // Autre application (mail, téléphone, intent://) : seulement après un geste
         // de l'utilisateur ou une redirection (retour de connexion), comme Chrome.
@@ -222,6 +275,14 @@ private class PageClient(private val tab: Tab, private val browser: Browser) : W
     }
 
     override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+        page = url
+        tab.blocked = 0
+        tab.pageIsDark = false
+        tab.darkApplied = false
+        // WebView trop ancienne pour les scripts de document : injecté au plus tôt ici.
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            browser.content?.script?.takeIf { it.isNotEmpty() }?.let { view.evaluateJavascript(it, null) }
+        }
         tab.url = url
         tab.loading = true
         tab.error = null

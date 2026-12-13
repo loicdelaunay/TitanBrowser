@@ -137,7 +137,9 @@ class ScreenshotTest {
         }
         val sync = SyncManager(context, { null }, store, browser, scope)
         val updater = Updater(context, store, scope)
-        return AppModel(store, browser, library, sync, updater)
+        // Catalogue des listes et règles : le cœur Rust (rien n'est téléchargé : pas d'apply()).
+        val content = io.github.loicdelaunay.titanfox.browser.PageContent(context.cacheDir)
+        return AppModel(store, browser, library, sync, updater, content)
     }
 
     private fun show(model: AppModel, posture: Posture = Posture(), ui: UiState = UiState()) {
@@ -282,6 +284,30 @@ class ScreenshotTest {
         m.updater.preview(Release("0.5.0", "Première version Android de TitanFox, avec la synchronisation et les pliables.\n\n### Nouveautés\n- Application Android\n- Mode table des pliables", "", 0, ""))
         show(m)
         shot("phone_update_toast")
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-xxhdpi")
+    fun phone_adblock_settings() {
+        show(model(AppSettings(adblockExceptions = listOf("lemonde.fr"))), ui = UiState().apply { screen = Screen.SETTINGS; settingsSection = "adblock" })
+        shot("phone_adblock_settings")
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-xxhdpi")
+    fun phone_dark_settings() {
+        val dark = DarkModePrefs(enabled = true, antiWhiteFlash = true, scheduleEnabled = true, sites = mapOf("github.com" to SiteDarkRule(state = "force_off")))
+        show(model(AppSettings(darkMode = dark)), ui = UiState().apply { screen = Screen.SETTINGS; settingsSection = "dark" })
+        shot("phone_dark_settings")
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-xxhdpi")
+    fun phone_site_sheet() {
+        val m = model()
+        m.browser.active?.apply { blocked = 14; pageIsDark = false; darkApplied = true }
+        show(m, ui = UiState().apply { siteSheet = true })
+        screen("phone_site_sheet")
     }
 
     // --- Pliable déplié / tablette -------------------------------------------------

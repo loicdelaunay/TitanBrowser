@@ -56,6 +56,10 @@ class Browser(
     val revision: StateFlow<Long> = revisionFlow
 
     var host: BrowserHost? = null
+
+    /** Bloqueur et script des pages (absent dans les tests). */
+    var content: ContentFilter? = null
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private val closed = ArrayDeque<ClosedTab>()
     private var nextId = 1L
 
@@ -157,6 +161,7 @@ class Browser(
     fun load(tab: Tab, url: String) {
         tab.error = null
         tab.url = url
+        tab.blocked = 0
         if (url == NEW_TAB_URL) {
             // La page reste en mémoire derrière la page Nouvel onglet : « Retour » y revient.
             tab.webView?.onPause()
@@ -326,6 +331,58 @@ class Browser(
     }
 
     internal fun tabOf(view: WebView): Tab? = tabs.firstOrNull { it.webView === view }
+
+    // --- Bloqueur et script des pages ----------------------------------------------
+
+    /** Requête bloquée (depuis un fil réseau de la WebView). */
+    internal fun onBlocked(tab: Tab, url: String, media: Boolean) {
+        if (media) tab.blockedMedia.add(url)
+        main.post {
+            tab.blocked += 1
+            if (media) hideBlockedMedia(tab)
+        }
+    }
+
+    /** Masque les images et cadres bloqués (sinon des cases vides restent). */
+    private fun hideBlockedMedia(tab: Tab) {
+        main.removeCallbacksAndMessages(tab)
+        main.postAtTime({
+            val urls = generateSequence { tab.blockedMedia.poll() }.take(200).toList()
+            if (urls.isEmpty()) return@postAtTime
+            val list = kotlinx.serialization.json.JsonArray(urls.map { kotlinx.serialization.json.JsonPrimitive(it) })
+            tab.webView?.evaluateJavascript(
+                "(u=>{const s=new Set(u);document.querySelectorAll('img[src],iframe[src]').forEach(e=>{if(s.has(e.src))e.style.setProperty('display','none','important')})})($list)",
+                null,
+            )
+        }, tab, android.os.SystemClock.uptimeMillis() + 300)
+    }
+
+    /** Message du script de la page (`window.ipc.postMessage`). */
+    internal fun onPageMessage(tab: Tab, message: String) {
+        when {
+            message.startsWith("__tf_theme_color:") -> {
+                val hex = message.removePrefix("__tf_theme_color:").removePrefix("#")
+                hex.toLongOrNull(16)?.takeIf { hex.length == 6 }?.let { tab.themeColor = (0xFF000000 or it).toInt() }
+            }
+            message.startsWith("__tf_dark_report:") -> {
+                val parts = message.removePrefix("__tf_dark_report:").split('|')
+                if (parts.size >= 3) {
+                    tab.pageIsDark = parts[1] == "1"
+                    tab.darkApplied = parts[2] == "1"
+                }
+            }
+        }
+    }
+
+    /** Réglages du mode sombre ou de la confidentialité changés : toutes les pages suivent. */
+    fun updatePageScripts() {
+        val content = content ?: return
+        tabs.forEach { tab ->
+            val view = tab.webView ?: return@forEach
+            Pages.installScript(view, tab, content)
+            if (content.liveScript.isNotEmpty()) view.evaluateJavascript(content.liveScript, null)
+        }
+    }
 
     /** Aperçu de la page pour la grille des onglets. */
     fun captureThumbnail(tab: Tab) {

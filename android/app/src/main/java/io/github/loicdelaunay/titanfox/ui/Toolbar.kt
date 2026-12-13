@@ -213,6 +213,7 @@ private fun AddressField(model: AppModel, ui: UiState, tab: Tab?, colors: FrameC
                 }
                 Text(styled, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
             }
+            if (tab != null && !tab.isNewTab && tab.url.startsWith("http")) ShieldButton(tab, settings, colors) { ui.siteSheet = true }
             if (wide && tab != null && !tab.isNewTab) BookmarkStar(model, tab, colors)
         }
     }
@@ -229,6 +230,33 @@ private fun BookmarkStar(model: AppModel, tab: Tab, colors: FrameColors) {
         { scope.launch { marked = model.library.toggleBookmark(tab.url, tab.title) } },
         tint = if (marked) MaterialTheme.colorScheme.primary else colors.onFrameVariant,
     )
+}
+
+/** Bouclier : publicités bloquées sur la page ; ouvre le panneau du site. */
+@Composable
+private fun ShieldButton(tab: Tab, settings: AppSettings, colors: FrameColors, onClick: () -> Unit) {
+    val active = settings.adblockEnabled && !isExcepted(settings, tab.host)
+    Row(
+        Modifier.clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(horizontal = 6.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TfIcon(
+            if (active) R.drawable.ic_shield_fill else R.drawable.ic_shield,
+            "Bloqueur et mode sombre de ce site",
+            tint = if (active) MaterialTheme.colorScheme.primary else colors.onFrameVariant,
+            size = 20.dp,
+        )
+        if (active && tab.blocked > 0) {
+            Spacer(Modifier.width(3.dp))
+            Text(if (tab.blocked > 99) "99+" else tab.blocked.toString(), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        }
+    }
+}
+
+/** Le site est-il dans les exceptions du bloqueur (lui ou un domaine parent) ? */
+fun isExcepted(settings: AppSettings, host: String): Boolean {
+    val h = host.lowercase().removePrefix("www.")
+    return settings.adblockExceptions.any { e -> val x = e.lowercase().removePrefix("www."); h == x || h.endsWith(".$x") }
 }
 
 /** Bouton des onglets : leur nombre dans un carré arrondi (comme Chrome). */

@@ -87,6 +87,16 @@ fun BrowserMenu(model: AppModel, ui: UiState, tab: Tab?, wide: Boolean) {
                 trailingIcon = { Checkbox(checked = tab.desktopMode, onCheckedChange = null) },
                 onClick = { browser.toggleDesktop(tab); close() },
             )
+            val settings by model.settings.settings.collectAsState()
+            DropdownMenuItem(
+                text = { Text("Mode sombre des pages") },
+                leadingIcon = { TfIcon(R.drawable.ic_dark_mode, null) },
+                trailingIcon = { Checkbox(checked = settings.darkMode.enabled, onCheckedChange = null) },
+                onClick = {
+                    model.settings.update { it.copy(darkMode = it.darkMode.copy(enabled = !it.darkMode.enabled)) }
+                    close()
+                },
+            )
             Item(R.drawable.ic_install_desktop, "Ajouter à l'écran d'accueil") {
                 addToHomeScreen(context, tab)
                 close()
