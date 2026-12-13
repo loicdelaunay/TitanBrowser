@@ -94,6 +94,7 @@ impl Browser {
             InternalPage::Updates => self.render_updates(cx),
             InternalPage::Downloads => self.render_downloads_page(cx),
             InternalPage::Extensions => self.render_extensions_page(cx),
+            InternalPage::SyncedTabs => self.render_synced_tabs(cx),
         }
     }
 

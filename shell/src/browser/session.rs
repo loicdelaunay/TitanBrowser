@@ -72,6 +72,7 @@ impl Browser {
                 cx.background_executor().timer(TICK).await;
                 let alive = this.update(cx, |this, cx| {
                     this.save_session(false);
+                    this.report_tabs_to_sync(cx);
                     let on_home = this
                         .tabs
                         .get(this.active)

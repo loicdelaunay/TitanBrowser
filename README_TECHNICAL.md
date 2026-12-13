@@ -85,6 +85,12 @@ La couleur du site actif teinte légèrement, d'une couleur unie, le cadre de la
 
 ---
 
+### Synchronisation (`shell/src/sync/`, `server/`)
+- Protocole et chiffrement : [server/PROTOCOLE.md](server/PROTOCOLE.md). Le serveur C# (`server/`, .NET 10, exécutable unique élagué) ne stocke que des enregistrements chiffrés par collection, avec une révision par compte ; il prévient les appareils par WebSocket.
+- Navigateur : `crypto` (aws-lc-rs : PBKDF2, HKDF, AES-256-GCM, HMAC), `api` (ureq), `account` (compte, connexion conservée chiffrée par DPAPI dans `sync-account.bin`), `live` (WebSocket tungstenite sur rustls), `engine` (un cycle relire / appliquer / envoyer, bloquant, en arrière-plan sur sa propre connexion SQLite), `hub` (service GPUI unique : déclenchement, temps réel, compte, effets pour les fenêtres).
+- Base locale (schéma 6) : `sync_state` (empreinte de ce qui est sur le serveur), `sync_remote` (onglets, instantanés et sessions des autres appareils), `sync_deleted` (suppressions d'historique à envoyer ; « * » efface partout).
+- Essais de bout en bout contre un vrai serveur : `TITANFOX_SYNC_TEST_SERVER=http://127.0.0.1:8787 cargo test -p titanfox sync::server_tests` (inscription ouverte) ; `dotnet test server/TitanFoxSync.slnx` pour le serveur.
+
 ## 4. Boucliers de confidentialité, Mode sombre & Performances
 
 ### Confidentialité (`PrivacyConfig` + `adblock-rust` + `webview/src/scripts.rs`)

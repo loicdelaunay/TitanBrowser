@@ -578,6 +578,15 @@ impl NewWindowRequest {
         Ok(())
     }
 
+    /// Refuse la fenêtre : l'adresse est affichée autrement (popup d'extension).
+    fn decline(&self) {
+        // SAFETY: arguments et report reçus de WebView2, vivants jusqu'à `Complete`.
+        unsafe {
+            let _ = self.args.SetHandled(true);
+            let _ = self.deferral.Complete();
+        }
+    }
+
     /// Repli : la fenêtre popup de WebView2 elle-même, qui garde elle aussi
     /// le lien avec la page d'origine.
     fn fall_back(&self) {
@@ -2300,7 +2309,16 @@ impl Engine {
         let requests = std::mem::take(&mut *self.shared.new_windows.borrow_mut());
         for request in requests {
             let opened = if popup::is_extension_page(&request.uri) {
-                request.fall_back();
+                // Fenêtre d'une extension (Bitwarden : déverrouillage, clé
+                // d'accès…) : WebView2 la laisse vide dans sa propre fenêtre ;
+                // le popup d'extension, lui, fait tourner ses pages. Il se
+                // pose en haut à droite de la page, sous les icônes.
+                request.decline();
+                let right = self.shared.content_size.get().map_or(0, |(width, _)| width as i32) - 8;
+                self.open_extension_popup(&request.uri, right);
+                if self.extension_popup.is_some() {
+                    self.shared.send(&EngineMsg::ExtensionPopupOpened);
+                }
                 continue;
             } else if popup::is_popup(request.size, request.position) {
                 self.open_popup_window(event_loop, &request)

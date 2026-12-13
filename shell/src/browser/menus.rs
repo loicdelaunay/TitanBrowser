@@ -111,6 +111,25 @@ impl Browser {
             .shortcut("F11")
             .into(),
         );
+        // Synchronisation : les onglets des autres appareils, et l'envoi de celui-ci.
+        entries.push(
+            MenuItem::new("Onglets synchronisés", |this, window, cx| this.show_page(InternalPage::SyncedTabs, window, cx))
+                .icon(Icon::Cloud)
+                .into(),
+        );
+        let active_url = self.tabs[self.active].is_web().then(|| self.tabs[self.active].url.clone());
+        if let Some(url) = active_url.filter(|url| crate::sync::data::is_syncable_url(url)) {
+            for (device, name) in self.sync_targets(cx) {
+                let url = url.clone();
+                entries.push(
+                    MenuItem::new(format!("Envoyer vers {name}"), move |this, _, cx| {
+                        this.send_tab_to_device(device.clone(), url.clone(), cx)
+                    })
+                    .icon(Icon::OpenInNew)
+                    .into(),
+                );
+            }
+        }
         entries.push(
             MenuItem::new("Imprimer…", |this, _, cx| this.print(cx))
                 .icon(Icon::Print)

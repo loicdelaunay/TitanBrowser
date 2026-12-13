@@ -22,6 +22,7 @@ mod profile;
 mod settings;
 mod store;
 mod suggest;
+mod sync;
 mod text_input;
 mod theme;
 mod ui;
@@ -99,6 +100,8 @@ fn main() {
         let downloads = titanfox_downloads::Manager::new(profile.data_dir.join("downloads"), platform::downloads_dir());
         cx.set_global(Downloads(downloads));
         configure_downloads(&settings::SettingsFile::load(&profile.data_dir).settings, cx);
+        // Synchronisation : un seul service pour toutes les fenêtres.
+        sync::hub::init(&profile, cx);
         cx.set_global(AppProfile(profile));
         cx.bind_keys(text_input::key_bindings(cx));
         cx.bind_keys(browser::key_bindings(cx));

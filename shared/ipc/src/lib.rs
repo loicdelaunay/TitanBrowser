@@ -520,6 +520,10 @@ pub enum EngineMsg {
     },
     /// La page a demandé sa fermeture (`window.close`).
     TabClosed { id: TabId },
+    /// Le moteur a ouvert de lui-même le popup d'une extension (fenêtre
+    /// demandée par l'extension : déverrouillage, clé d'accès…) : un clic
+    /// dans la page doit pouvoir le fermer.
+    ExtensionPopupOpened,
     Shortcut { shortcut: Shortcut },
     /// Nombre total de requêtes bloquées pour cet onglet depuis sa dernière
     /// navigation ; `host` : domaine de la dernière requête bloquée (absent

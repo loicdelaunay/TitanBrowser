@@ -82,6 +82,14 @@ Et bien plus encore, **directement intégré sans extension à ajouter** :
 
 ---
 
+### 5. Synchronisation sur votre propre serveur
+
+- **Votre serveur, vos données** : un serveur de synchronisation auto-hébergé (`titanfox-sync`, un exécutable Windows ou Linux, une configuration JSON, une base SQLite), joint à chaque version. Voir [server/README.md](server/README.md).
+- **Chiffrement de bout en bout** : onglets, historique et favoris sont chiffrés dans le navigateur ; le serveur ne peut pas les lire.
+- **Onglets** : retrouvez ceux de vos autres appareils (ouvrir, fermer à distance, « Envoyer vers… »), ou gardez les mêmes partout en mode miroir ; instantanés automatiques et sessions nommées à rouvrir où vous voulez.
+- **Au choix, en détail** : historique (et son ancienneté), favoris, réglages, zoom et autorisations des sites, applications installées.
+- **Compte créé depuis le navigateur** (inscription libre, sur invitation ou fermée), clé de secours en cas d'oubli du mot de passe.
+
 ## Comparatif : TitanFox vs Chrome vs Firefox vs Brave
 
 | Fonctionnalité | **TitanFox 0.4** | **Google Chrome** | **Mozilla Firefox** | **Brave** |

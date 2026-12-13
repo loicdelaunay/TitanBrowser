@@ -21,6 +21,7 @@ mod permissions;
 mod session;
 mod settings_page;
 mod side_panel;
+mod sync_ui;
 mod tools;
 mod updates_page;
 
@@ -607,6 +608,10 @@ pub struct Browser {
     home: home_page::HomeState,
     /// Dernier état connu du mode sombre global (pour détecter les bascules horaires).
     dark_mode_active_cache: bool,
+    /// Synchronisation : champs du compte, formulaire choisi, confirmation de suppression.
+    sync_inputs: sync_ui::SyncInputs,
+    sync_form: sync_ui::AccountForm,
+    sync_confirm_delete: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -717,6 +722,11 @@ impl Browser {
         crate::ui::register_tooltip_slot(window, tooltip_rect.clone(), cx.weak_entity(), cx);
         cx.on_release(move |_, cx| crate::ui::unregister_tooltip_slot(gpui_win_id, cx)).detach();
 
+        let device_name = match settings.settings.sync.device_name.trim() {
+            "" => crate::sync::hub::default_device_name(),
+            name => name.to_owned(),
+        };
+        let sync_inputs = sync_ui::SyncInputs::new(&settings.settings.sync.server, &device_name, window, cx);
         let mut this = Self {
             mode,
             focus_handle: cx.focus_handle(),
@@ -812,8 +822,12 @@ impl Browser {
             side_panel,
             home,
             dark_mode_active_cache: false,
+            sync_inputs,
+            sync_form: sync_ui::AccountForm::default(),
+            sync_confirm_delete: false,
             _subscriptions: subscriptions,
         };
+        this._subscriptions.extend(Self::sync_subscriptions(window, cx));
         if let Some(store) = &this.store
             && let Ok(apps) = store.apps()
         {
@@ -1005,6 +1019,7 @@ impl Browser {
     fn update_settings(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings)) {
         change(&mut self.settings.settings);
         self.settings.save();
+        self.push_sync_settings(cx);
         cx.notify();
     }
 
@@ -1487,6 +1502,9 @@ impl Browser {
                     self.activate(position, window, cx);
                 }
             },
+            EngineMsg::ExtensionPopupOpened => {
+                self.extensions.open_popup.get_or_insert_with(String::new);
+            },
             EngineMsg::TabClosed { id } => {
                 if let Some(index) = self.index_of(id) {
                     self.tabs[index].in_engine = false;
@@ -1803,7 +1821,7 @@ impl Browser {
                 self.page_data.cache = store.cache_usage();
                 store.apps().map(|apps| self.page_data.apps = apps)
             },
-            InternalPage::Updates | InternalPage::Downloads => Ok(()),
+            InternalPage::Updates | InternalPage::Downloads | InternalPage::SyncedTabs => Ok(()),
             InternalPage::Extensions => {
                 self.refresh_extensions();
                 Ok(())

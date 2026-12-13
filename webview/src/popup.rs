@@ -29,8 +29,8 @@ pub fn is_popup(size: Option<Size>, position: Option<Position>) -> bool {
 }
 
 /// Fenêtre ouverte par une extension (`chrome.windows.create`, ex. la fenêtre
-/// « Déverrouiller » de Bitwarden) : WebView2 l'ouvre lui-même, dans sa propre
-/// fenêtre, la seule où les API de fenêtres des extensions fonctionnent.
+/// « Déverrouiller » ou « clé d'accès » de Bitwarden) : affichée dans le popup
+/// d'extension, où ses pages s'exécutent (la fenêtre de WebView2 les laisse vides).
 pub fn is_extension_page(url: &str) -> bool {
     url.get(..19).is_some_and(|scheme| scheme.eq_ignore_ascii_case("chrome-extension://"))
 }

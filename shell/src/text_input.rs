@@ -118,8 +118,13 @@ pub struct TextInput {
     /// arrivent après).
     was_focused: bool,
     select_all_on_focus: bool,
+    /// Mot de passe : affiché masqué, jamais copié.
+    masked: bool,
     _subscriptions: [Subscription; 2],
 }
+
+/// Caractère affiché à la place de chaque caractère d'un mot de passe.
+const MASK: char = '•';
 
 impl EventEmitter<TextInputEvent> for TextInput {}
 
@@ -152,6 +157,7 @@ impl TextInput {
             is_selecting: false,
             was_focused: false,
             select_all_on_focus: false,
+            masked: false,
             _subscriptions: [on_focus, on_blur],
         }
     }
@@ -160,6 +166,31 @@ impl TextInput {
     pub fn select_all_on_focus(mut self) -> Self {
         self.select_all_on_focus = true;
         self
+    }
+
+    /// Champ de mot de passe : texte masqué, copie et coupe désactivées.
+    pub fn masked(mut self) -> Self {
+        self.masked = true;
+        self
+    }
+
+    /// Texte tel qu'il est dessiné (masqué pour un mot de passe).
+    fn shown(&self) -> SharedString {
+        if self.masked { MASK.to_string().repeat(self.content.chars().count()).into() } else { self.content.clone() }
+    }
+
+    /// Position dans le texte → position dans le texte dessiné.
+    fn to_shown(&self, index: usize) -> usize {
+        if self.masked { self.content[..index.min(self.content.len())].chars().count() * MASK.len_utf8() } else { index }
+    }
+
+    /// Position dans le texte dessiné → position dans le texte.
+    fn from_shown(&self, index: usize) -> usize {
+        if !self.masked {
+            return index;
+        }
+        let chars = index / MASK.len_utf8();
+        self.content.char_indices().nth(chars).map_or(self.content.len(), |(i, _)| i)
     }
 
     pub fn text(&self) -> &str {
@@ -326,7 +357,7 @@ impl TextInput {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.selected_range.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
@@ -334,7 +365,7 @@ impl TextInput {
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.selected_range.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
@@ -386,7 +417,7 @@ impl TextInput {
         else {
             return 0;
         };
-        line.closest_index_for_x(position.x - bounds.left() + self.scroll_x)
+        self.from_shown(line.closest_index_for_x(position.x - bounds.left() + self.scroll_x))
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
@@ -609,14 +640,14 @@ impl EntityInputHandler for TextInput {
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let last_layout = self.last_layout.as_ref()?;
-        if last_layout.text != self.content {
+        if last_layout.text != self.shown() {
             return None;
         }
         let range = self.range_from_utf16(&range_utf16);
         let left = bounds.left() - self.scroll_x;
         Some(Bounds::from_corners(
-            point(left + last_layout.x_for_index(range.start), bounds.top()),
-            point(left + last_layout.x_for_index(range.end), bounds.bottom()),
+            point(left + last_layout.x_for_index(self.to_shown(range.start)), bounds.top()),
+            point(left + last_layout.x_for_index(self.to_shown(range.end)), bounds.bottom()),
         ))
     }
 
@@ -638,10 +669,10 @@ impl EntityInputHandler for TextInput {
     ) -> Option<usize> {
         let line_point = self.last_bounds?.localize(&point)?;
         let last_layout = self.last_layout.as_ref()?;
-        if last_layout.text != self.content {
+        if last_layout.text != self.shown() {
             return None;
         }
-        let utf8_index = last_layout.closest_index_for_x(line_point.x + self.scroll_x);
+        let utf8_index = self.from_shown(last_layout.closest_index_for_x(line_point.x + self.scroll_x));
         Some(self.offset_to_utf16(utf8_index))
     }
 }
@@ -702,8 +733,11 @@ impl Element for TextElement {
         let (display_text, text_color) = if content.is_empty() {
             (input.placeholder.clone(), theme.on_surface_variant)
         } else {
-            (content, style.color)
+            (input.shown(), style.color)
         };
+        let selected_range = input.to_shown(selected_range.start)..input.to_shown(selected_range.end);
+        let cursor = input.to_shown(cursor);
+        let marked_range = input.marked_range.as_ref().map(|r| input.to_shown(r.start)..input.to_shown(r.end));
 
         let run = TextRun {
             len: display_text.len(),
@@ -713,7 +747,7 @@ impl Element for TextElement {
             underline: None,
             strikethrough: None,
         };
-        let runs = if let Some(marked_range) = input.marked_range.as_ref() {
+        let runs = if let Some(marked_range) = marked_range.as_ref() {
             vec![
                 TextRun { len: marked_range.start, ..run.clone() },
                 TextRun {

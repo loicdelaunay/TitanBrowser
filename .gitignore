@@ -1,3 +1,7 @@
 /target
 *.log
 /.scratch
+# Serveur de synchronisation (.NET)
+/server/**/bin/
+/server/**/obj/
+/server/**/TestResults/

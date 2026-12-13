@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!-- Serveur de synchronisation auto-hébergé de TitanFox : un seul
+       exécutable autonome (sans .NET à installer), une configuration JSON
+       et une base SQLite. Voir README.md et PROTOCOLE.md. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>titanfox-sync</AssemblyName>
+    <RootNamespace>TitanFoxSync</RootNamespace>
+    <!-- Remplacée à la publication par la version de TitanFox (-p:Version=…). -->
+    <Version>0.0.0-dev</Version>
+    <Product>TitanFox Sync</Product>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- Points d'entrée et JSON générés à la compilation : compatibles avec
+         l'élagage du code (exécutable plus léger). -->
+    <EnableRequestDelegateGenerator>true</EnableRequestDelegateGenerator>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <StaticWebAssetsEnabled>false</StaticWebAssetsEnabled>
+    <IsTransformWebConfigDisabled>true</IsTransformWebConfigDisabled>
+  </PropertyGroup>
+
+  <!-- Publication : dotnet publish -c Release -r win-x64 (ou linux-x64). -->
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' != ''">
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <PublishTrimmed>true</PublishTrimmed>
+    <DebugType>none</DebugType>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="TitanFoxSync.Tests" />
+  </ItemGroup>
+
+</Project>
