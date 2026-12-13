@@ -20,9 +20,10 @@ use crate::ui::{card, chip, divider, filled_button, icon, icon_button, segmented
 pub(super) const PRIVACY_CATEGORY: usize = 5;
 pub(super) const FEATURES_CATEGORY: usize = 6;
 pub(super) const BOOKMARKS_CATEGORY: usize = 7;
+pub(super) const SYNC_CATEGORY: usize = 13;
 
 /// Un réglage : libellé, description et commande.
-struct Row {
+pub(super) struct Row {
     title: SharedString,
     description: SharedString,
     /// Mots supplémentaires pour la recherche.
@@ -33,21 +34,21 @@ struct Row {
 }
 
 impl Row {
-    fn new(title: impl Into<SharedString>, description: impl Into<SharedString>) -> Self {
+    pub(super) fn new(title: impl Into<SharedString>, description: impl Into<SharedString>) -> Self {
         Self { title: title.into(), description: description.into(), keywords: "", control: None, wide: false }
     }
 
-    fn keywords(mut self, keywords: &'static str) -> Self {
+    pub(super) fn keywords(mut self, keywords: &'static str) -> Self {
         self.keywords = keywords;
         self
     }
 
-    fn control(mut self, control: impl IntoElement) -> Self {
+    pub(super) fn control(mut self, control: impl IntoElement) -> Self {
         self.control = Some(control.into_any_element());
         self
     }
 
-    fn wide(mut self, control: impl IntoElement) -> Self {
+    pub(super) fn wide(mut self, control: impl IntoElement) -> Self {
         self.wide = true;
         self.control(control)
     }
@@ -59,11 +60,11 @@ impl Row {
 }
 
 /// Un groupe de réglages, avec ses réglages détaillés repliés.
-struct Block {
-    id: &'static str,
-    title: &'static str,
-    rows: Vec<Row>,
-    advanced: Vec<Row>,
+pub(super) struct Block {
+    pub(super) id: &'static str,
+    pub(super) title: &'static str,
+    pub(super) rows: Vec<Row>,
+    pub(super) advanced: Vec<Row>,
 }
 
 struct Category {
@@ -224,6 +225,7 @@ impl Browser {
                     self.performance_render_block(&theme, window, cx),
                 ],
             },
+            Category { title: "Synchronisation", icon: Icon::Cloud, blocks: self.sync_blocks(&theme, window, cx) },
             Category { title: "Mises à jour", icon: Icon::Update, blocks: vec![self.updates_block(&theme, window, cx)] },
             Category { title: "Développeurs", icon: Icon::Code, blocks: vec![self.developer_block(&theme, cx)] },
             Category { title: "À propos", icon: Icon::Info, blocks: vec![self.about_block(&theme, cx)] },
@@ -2076,6 +2078,10 @@ impl Browser {
 
     fn render_row(theme: &Theme, row: Row) -> Div {
         let Row { title, description, control, wide, .. } = row;
+        // Ligne sans libellé : la commande seule (formulaire, encadré).
+        if title.is_empty() && description.is_empty() {
+            return div().w_full().px(px(16.)).py(px(12.)).children(control);
+        }
         let mut element = setting_row(title, description, theme);
         if let Some(control) = control {
             element = if wide { element.child(div().w_full().child(control)) } else { element.child(control) };
@@ -2187,6 +2193,11 @@ impl Browser {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.settings_category = index;
                     this.settings_search.update(cx, |input, cx| input.set_text("", cx));
+                    if index == SYNC_CATEGORY
+                        && let Some(hub) = crate::sync::hub::hub(cx)
+                    {
+                        hub.update(cx, |hub, cx| hub.refresh_account(cx));
+                    }
                     cx.notify();
                 }))
                 .child(icon(category.icon, px(20.), content))

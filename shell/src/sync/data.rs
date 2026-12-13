@@ -124,10 +124,6 @@ impl TabSet {
         Self { tabs, groups: group_entries, ..Self::default() }
     }
 
-    /// Même contenu (à la date près) : rien à renvoyer.
-    pub fn same_tabs(&self, other: &Self) -> bool {
-        self.tabs == other.tabs && self.groups == other.groups
-    }
 }
 
 /// Adresse qui a un sens sur un autre appareil.

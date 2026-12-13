@@ -528,10 +528,6 @@ impl Store {
         Ok(())
     }
 
-    pub fn forget_all_history(&self) -> Result<()> {
-        self.conn.execute("DELETE FROM history", [])?;
-        Ok(())
-    }
 
     /// Ajoute un marque-page dans `folder`, ou met à jour son titre s'il
     /// existe déjà (il garde alors son dossier).

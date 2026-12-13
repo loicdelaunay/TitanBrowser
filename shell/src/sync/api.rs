@@ -83,15 +83,6 @@ impl DeviceInfo {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RecoveryKeys {
-    #[serde(with = "b64")]
-    pub auth_key: Vec<u8>,
-    #[serde(with = "b64")]
-    pub wrapped_key: Vec<u8>,
-}
-
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Info {
@@ -127,22 +118,11 @@ pub struct Usage {
     pub quota_bytes: u64,
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CollectionUsage {
-    pub name: String,
-    pub records: u64,
-    pub bytes: u64,
-}
-
+/// Compte vu du serveur : seul l'espace utilisé sert ici.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Account {
-    pub account_id: String,
-    pub login: String,
-    pub created: i64,
     pub usage: Usage,
-    pub collections: Vec<CollectionUsage>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -191,8 +171,6 @@ pub struct RecordWrite {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WriteResult {
-    pub collection: String,
-    pub id: String,
     pub revision: i64,
     pub status: String,
 }
@@ -200,6 +178,8 @@ pub struct WriteResult {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WriteResponse {
+    /// Révision du compte après l'écriture (lue par les essais de bout en bout).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub revision: i64,
     pub results: Vec<WriteResult>,
 }
@@ -216,10 +196,20 @@ struct RevisionBody {
 }
 
 /// Adresse du serveur telle que saisie (« sync.exemple.fr », « 192.168.1.2:8787 »…)
-/// ramenée à une URL de base : HTTPS par défaut, sans barre finale.
+/// ramenée à une URL de base, sans barre finale : HTTPS par défaut, HTTP
+/// pour une adresse du réseau local (IP, localhost, .local, .lan…).
 pub fn normalize_server(input: &str) -> Result<String> {
     let trimmed = input.trim().trim_end_matches('/');
-    let with_scheme = if trimmed.contains("://") { trimmed.to_owned() } else { format!("https://{trimmed}") };
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_owned()
+    } else {
+        let host = trimmed.split(['/', ':']).next().unwrap_or_default().to_ascii_lowercase();
+        let local = host.parse::<std::net::IpAddr>().is_ok()
+            || host.starts_with('[')
+            || !host.contains('.')
+            || [".local", ".lan", ".home", ".internal"].iter().any(|suffix| host.ends_with(suffix));
+        format!("{}://{trimmed}", if local { "http" } else { "https" })
+    };
     let url = url::Url::parse(&with_scheme).context("adresse de serveur invalide")?;
     anyhow::ensure!(matches!(url.scheme(), "http" | "https"), "le serveur doit être en http:// ou https://");
     anyhow::ensure!(url.host_str().is_some_and(|h| !h.is_empty()), "adresse de serveur invalide");
@@ -404,9 +394,6 @@ impl Api {
         format!("{base}/api/v1/live")
     }
 
-    pub fn token(&self) -> Option<&str> {
-        self.token.as_deref()
-    }
 }
 
 pub fn encode(bytes: &[u8]) -> String {
@@ -415,7 +402,11 @@ pub fn encode(bytes: &[u8]) -> String {
 }
 
 fn network_error(error: ureq::Error) -> anyhow::Error {
-    anyhow::anyhow!("serveur injoignable : {error}")
+    let text = error.to_string();
+    if text.contains("InvalidContentType") || text.contains("corrupt message") || text.contains("WrongVersion") {
+        return anyhow::anyhow!("ce serveur ne répond pas en HTTPS : essayez son adresse en http://");
+    }
+    anyhow::anyhow!("serveur injoignable : {text}")
 }
 
 #[cfg(test)]
@@ -425,6 +416,9 @@ mod tests {
     #[test]
     fn server_addresses_are_normalized() {
         assert_eq!(normalize_server("sync.exemple.fr/").unwrap(), "https://sync.exemple.fr");
+        assert_eq!(normalize_server("127.0.0.1:8799").unwrap(), "http://127.0.0.1:8799");
+        assert_eq!(normalize_server("nas.local:8787").unwrap(), "http://nas.local:8787");
+        assert_eq!(normalize_server("localhost:8787").unwrap(), "http://localhost:8787");
         assert_eq!(normalize_server(" http://192.168.1.2:8787 ").unwrap(), "http://192.168.1.2:8787");
         assert_eq!(normalize_server("https://exemple.fr/sync/").unwrap(), "https://exemple.fr/sync");
         assert!(normalize_server("ftp://exemple.fr").is_err());

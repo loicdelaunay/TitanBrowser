@@ -6,6 +6,7 @@ pub mod api;
 pub mod crypto;
 pub mod data;
 pub mod engine;
+pub mod hub;
 pub mod live;
 
 #[cfg(test)]

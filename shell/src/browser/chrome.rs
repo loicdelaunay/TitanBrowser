@@ -395,6 +395,7 @@ impl Browser {
             TabContent::Page(InternalPage::Updates) => Icon::NewReleases,
             TabContent::Page(InternalPage::Downloads) => Icon::Download,
             TabContent::Page(InternalPage::Extensions) => Icon::Extension,
+            TabContent::Page(InternalPage::SyncedTabs) => Icon::Cloud,
             TabContent::Web if tab.crashed.is_some() => Icon::Error,
             TabContent::Web if tab.hibernated => Icon::Bedtime,
             TabContent::Web => Icon::Public,

@@ -190,17 +190,24 @@ public sealed class CleanupService(SyncService sync, ILogger<CleanupService> log
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromHours(1));
-        do
+        try
         {
-            try
+            do
             {
-                await sync.Cleanup();
+                try
+                {
+                    await sync.Cleanup();
+                }
+                catch (Exception error) when (error is not OperationCanceledException)
+                {
+                    log.LogWarning(error, "Entretien de la base impossible");
+                }
             }
-            catch (Exception error)
-            {
-                log.LogWarning(error, "Entretien de la base impossible");
-            }
+            while (await timer.WaitForNextTickAsync(stoppingToken));
         }
-        while (await timer.WaitForNextTickAsync(stoppingToken));
+        catch (OperationCanceledException)
+        {
+            // Arrêt du serveur (ou démarrage interrompu) : rien à signaler.
+        }
     }
 }
