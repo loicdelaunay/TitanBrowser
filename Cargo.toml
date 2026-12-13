@@ -22,3 +22,10 @@ opt-level = 3
 lto = "thin"
 codegen-units = 16
 strip = true
+
+# Bibliothèque Android (titanfox-core-ffi) : comme « release », mais les
+# symboles restent pour que UniFFI y lise ses métadonnées ; Gradle les retire
+# ensuite en empaquetant l'APK.
+[profile.android]
+inherits = "release"
+strip = "debuginfo"

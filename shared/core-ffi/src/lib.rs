@@ -21,19 +21,23 @@ use titanfox_core::sync::SyncSettings;
 
 uniffi::setup_scaffolding!();
 
+mod theme;
+pub use theme::{Palette, palette};
+
 // --- Erreurs -------------------------------------------------------------------
 
 /// Erreur rendue à Kotlin : code stable (« unauthorized », « invite_required »…)
-/// et message en français, prêt à afficher.
+/// et explication en français, prête à afficher (`detail` : `message` est
+/// réservé par les exceptions Kotlin).
 #[derive(Debug, uniffi::Error)]
 pub enum CoreError {
-    Failed { code: String, message: String },
+    Failed { code: String, detail: String },
 }
 
 impl std::fmt::Display for CoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Failed { message, .. } => f.write_str(message),
+            Self::Failed { detail, .. } => f.write_str(detail),
         }
     }
 }
@@ -43,17 +47,17 @@ impl From<anyhow::Error> for CoreError {
         let code = api::error_code(&error).unwrap_or("error").to_owned();
         let text = format!("{error:#}");
         let mut chars = text.chars();
-        let message = match chars.next() {
+        let detail = match chars.next() {
             Some(first) => first.to_uppercase().chain(chars).collect::<String>() + ".",
             None => "Erreur inconnue.".into(),
         };
-        Self::Failed { code, message }
+        Self::Failed { code, detail }
     }
 }
 
 impl From<serde_json::Error> for CoreError {
     fn from(error: serde_json::Error) -> Self {
-        Self::Failed { code: "invalid".into(), message: format!("Données illisibles : {error}.") }
+        Self::Failed { code: "invalid".into(), detail: format!("Données illisibles : {error}.") }
     }
 }
 

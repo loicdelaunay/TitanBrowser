@@ -1,0 +1,9 @@
+/build/
+/app/build/
+/.gradle/
+/.kotlin/
+/local.properties
+/keystore.properties
+*.jks
+*.keystore
+/app/src/test/snapshots/*.png

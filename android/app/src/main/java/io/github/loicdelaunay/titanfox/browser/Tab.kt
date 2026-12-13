@@ -1,0 +1,63 @@
+package io.github.loicdelaunay.titanfox.browser
+
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Bundle
+import android.webkit.WebView
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+
+/** Page Nouvel onglet (dessinée par l'application, sans WebView). */
+const val NEW_TAB_URL = "titanfox://newtab"
+
+/** Un onglet : son état observable par l'interface et sa WebView (créée à la demande). */
+class Tab internal constructor(
+    val id: Long,
+    url: String,
+    title: String = "",
+    /** Navigation privée : ni historique, ni session, ni synchronisation. */
+    val incognito: Boolean = false,
+    /** Onglet qui l'a ouvert (fenêtre surgissante, lien) : on y revient à sa fermeture. */
+    val openerId: Long? = null,
+) {
+    var url by mutableStateOf(url)
+    var title by mutableStateOf(title)
+    var favicon by mutableStateOf<Bitmap?>(null)
+    /** Couleur de thème du site (ARGB), pour teinter le cadre. */
+    var themeColor by mutableStateOf<Int?>(null)
+    var progress by mutableIntStateOf(100)
+    var loading by mutableStateOf(false)
+    var canGoBack by mutableStateOf(false)
+    var canGoForward by mutableStateOf(false)
+    /** Aperçu de la page pour la grille des onglets. */
+    var thumbnail by mutableStateOf<Bitmap?>(null)
+    /** Version pour ordinateur demandée. */
+    var desktopMode by mutableStateOf(false)
+    /** Le moteur de la page s'est arrêté : rechargée à la prochaine visite. */
+    var crashed by mutableStateOf(false)
+    /** Avertissement de sécurité (certificat refusé…). */
+    var error by mutableStateOf<String?>(null)
+    var lastActive: Long = System.currentTimeMillis()
+
+    internal var webView: WebView? = null
+    /** Historique de navigation gardé quand la WebView est libérée (onglet en sommeil). */
+    internal var savedState: Bundle? = null
+
+    val isNewTab: Boolean get() = url == NEW_TAB_URL
+    val isSecure: Boolean get() = url.startsWith("https://")
+
+    val host: String
+        get() = runCatching { Uri.parse(url).host }.getOrNull()?.removePrefix("www.").orEmpty().ifEmpty { url }
+
+    val displayTitle: String
+        get() = when {
+            isNewTab -> "Nouvel onglet"
+            title.isNotBlank() -> title
+            else -> host
+        }
+
+    /** Adresse affichée dans la barre (vide pour la page Nouvel onglet). */
+    val displayUrl: String get() = if (isNewTab) "" else url
+}

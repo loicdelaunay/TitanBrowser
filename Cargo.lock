@@ -7640,6 +7640,7 @@ dependencies = [
  "anyhow",
  "futures",
  "log",
+ "material-colors",
  "serde",
  "serde_json",
  "titanfox-core",

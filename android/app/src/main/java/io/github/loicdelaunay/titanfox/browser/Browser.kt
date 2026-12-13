@@ -1,0 +1,407 @@
+package io.github.loicdelaunay.titanfox.browser
+
+import android.content.Context
+import android.content.MutableContextWrapper
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.Bundle
+import android.view.ViewGroup
+import android.webkit.WebView
+import android.widget.FrameLayout
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.webkit.ProfileStore
+import androidx.webkit.WebViewFeature
+import io.github.loicdelaunay.titanfox.AppSettings
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import uniffi.titanfox_core_ffi.SessionTabRecord
+
+/** Profil WebView des onglets privés (cookies et stockage à part, effacés à la fin). */
+internal const val INCOGNITO_PROFILE = "titanfox-private"
+
+/** Nombre de pages gardées en mémoire ; les autres onglets dorment. */
+private const val MAX_LIVE_PAGES = 6
+
+/** Onglets fermés qu'on peut rouvrir. */
+private const val MAX_CLOSED = 25
+
+/**
+ * Les onglets et leurs pages. Tout se fait sur le fil principal ; la base
+ * locale (historique, session) est appelée par [storage] hors de ce fil.
+ */
+class Browser(
+    private val settings: () -> AppSettings,
+    private val storage: BrowserStorage,
+) {
+    val tabs = mutableStateListOf<Tab>()
+    var activeId by mutableStateOf<Long?>(null)
+        private set
+
+    /** Barres masquées pendant le défilement de la page. */
+    var barsHidden by mutableStateOf(false)
+    var fullscreen by mutableStateOf(false)
+    var find by mutableStateOf<FindState?>(null)
+    var linkMenu by mutableStateOf<LinkMenu?>(null)
+    var permissionPrompt by mutableStateOf<PermissionPrompt?>(null)
+
+    /** Messages brefs (barre en bas de l'écran). */
+    val messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
+
+    /** Augmente à chaque changement des onglets (session, synchronisation). */
+    private val revisionFlow = MutableStateFlow(0L)
+    val revision: StateFlow<Long> = revisionFlow
+
+    var host: BrowserHost? = null
+    private val closed = ArrayDeque<ClosedTab>()
+    private var nextId = 1L
+
+    val active: Tab? get() = tabs.firstOrNull { it.id == activeId }
+
+    /** Les onglets privés ont leur propre profil WebView (si la WebView du téléphone le permet). */
+    val incognitoSupported: Boolean by lazy { runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }.getOrDefault(false) }
+
+    internal fun changed() {
+        revisionFlow.value += 1
+    }
+
+    // --- Onglets ---------------------------------------------------------------
+
+    fun newTab(
+        url: String = NEW_TAB_URL,
+        select: Boolean = true,
+        incognito: Boolean = false,
+        openerId: Long? = null,
+        title: String = "",
+    ): Tab {
+        val tab = Tab(nextId++, url, title, incognito, openerId)
+        // Ouvert depuis un onglet : juste après lui (et après ses autres enfants), comme Chrome.
+        val opener = openerId?.let { id -> tabs.indexOfFirst { it.id == id } } ?: -1
+        val index = if (opener >= 0) {
+            var i = opener + 1
+            while (i < tabs.size && tabs[i].openerId == openerId) i++
+            i
+        } else {
+            tabs.size
+        }
+        tabs.add(index, tab)
+        if (select || activeId == null) select(tab)
+        changed()
+        return tab
+    }
+
+    fun select(tab: Tab) {
+        if (activeId == tab.id) return
+        active?.let { captureThumbnail(it); it.webView?.onPause() }
+        activeId = tab.id
+        tab.lastActive = System.currentTimeMillis()
+        tab.webView?.onResume()
+        barsHidden = false
+        find = null
+        if (tab.crashed) reloadCrashed(tab)
+        sleepExtraPages()
+        changed()
+    }
+
+    fun close(tab: Tab, remember: Boolean = true) {
+        val index = tabs.indexOf(tab)
+        if (index < 0) return
+        if (remember && !tab.isNewTab && !tab.incognito) {
+            closed.addLast(ClosedTab(tab.url, tab.title, index))
+            while (closed.size > MAX_CLOSED) closed.removeFirst()
+        }
+        tabs.removeAt(index)
+        destroyPage(tab)
+        if (activeId == tab.id) {
+            activeId = null
+            val next = tab.openerId?.let { id -> tabs.firstOrNull { it.id == id } }
+                ?: tabs.getOrNull(index.coerceAtMost(tabs.lastIndex))
+            next?.let(::select)
+        }
+        if (tab.incognito && tabs.none { it.incognito }) forgetIncognito()
+        changed()
+    }
+
+    fun closeAll(incognito: Boolean) {
+        tabs.filter { it.incognito == incognito }.forEach { close(it, remember = false) }
+        if (tabs.isEmpty()) newTab()
+    }
+
+    val canUndoClose: Boolean get() = closed.isNotEmpty()
+
+    fun undoClose() {
+        val last = closed.removeLastOrNull() ?: return
+        val tab = Tab(nextId++, last.url, last.title)
+        tabs.add(last.index.coerceIn(0, tabs.size), tab)
+        select(tab)
+        changed()
+    }
+
+    fun move(from: Int, to: Int) {
+        if (from !in tabs.indices || to !in tabs.indices || from == to) return
+        tabs.add(to, tabs.removeAt(from))
+        changed()
+    }
+
+    // --- Navigation ------------------------------------------------------------
+
+    /** Ce qui a été tapé dans la barre d'adresse. */
+    fun navigate(input: String, tab: Tab? = active) {
+        val url = Address.resolve(input, settings().searchPrefix())
+        if (tab == null) newTab(url) else load(tab, url)
+    }
+
+    fun load(tab: Tab, url: String) {
+        tab.error = null
+        tab.url = url
+        if (url == NEW_TAB_URL) {
+            destroyPage(tab)
+            tab.title = ""
+            tab.favicon = null
+            tab.themeColor = null
+        } else {
+            tab.webView?.loadUrl(url)
+        }
+        changed()
+    }
+
+    fun back(): Boolean {
+        val tab = active ?: return false
+        if (find != null) {
+            closeFind()
+            return true
+        }
+        val view = tab.webView
+        if (view != null && view.canGoBack()) {
+            view.goBack()
+            return true
+        }
+        // Onglet ouvert par un autre (lien, fenêtre) : on y revient.
+        if (tab.openerId != null && tabs.any { it.id == tab.openerId }) {
+            close(tab, remember = false)
+            return true
+        }
+        return false
+    }
+
+    fun forward() {
+        active?.webView?.takeIf { it.canGoForward() }?.goForward()
+    }
+
+    fun reload() {
+        val tab = active ?: return
+        if (tab.crashed) reloadCrashed(tab) else tab.webView?.reload()
+    }
+
+    fun stop() {
+        active?.webView?.stopLoading()
+    }
+
+    fun toggleDesktop(tab: Tab) {
+        tab.desktopMode = !tab.desktopMode
+        tab.webView?.let { view ->
+            Pages.applyUserAgent(view, tab.desktopMode)
+            view.settings.loadWithOverviewMode = true
+            view.reload()
+        }
+    }
+
+    /** Télécharge une adresse (image du menu des liens). */
+    fun download(url: String) {
+        val view = active?.webView ?: return
+        Pages.download(view.context, this, url, view.settings.userAgentString, null, null)
+    }
+
+    // --- Recherche dans la page -------------------------------------------------
+
+    fun openFind() {
+        find = FindState()
+    }
+
+    fun findText(query: String) {
+        find = FindState(query)
+        active?.webView?.findAllAsync(query)
+    }
+
+    fun findNext(forward: Boolean) {
+        active?.webView?.findNext(forward)
+    }
+
+    fun closeFind() {
+        find = null
+        active?.webView?.clearMatches()
+    }
+
+    internal fun onFindResult(current: Int, total: Int) {
+        find = find?.copy(current = current, total = total)
+    }
+
+    // --- Pages (WebView) ---------------------------------------------------------
+
+    /** Met la page de l'onglet dans `frame` (la crée ou la réveille au besoin). */
+    fun attach(frame: FrameLayout, tab: Tab) {
+        val view = pageFor(tab, frame.context) ?: return
+        if (view.parent === frame) return
+        (view.parent as? ViewGroup)?.removeView(view)
+        frame.removeAllViews()
+        frame.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
+
+    /** WebView de l'onglet, créée au besoin ; `blank` : sans rien charger (fenêtre surgissante). */
+    internal fun pageFor(tab: Tab, context: Context?, blank: Boolean = false): WebView? {
+        tab.webView?.let { return it }
+        val base = context ?: host?.context ?: return null
+        val view = Pages.create(MutableContextWrapper(base), tab, this, settings())
+        tab.webView = view
+        val state = tab.savedState
+        tab.savedState = null
+        when {
+            blank -> {}
+            state != null && view.restoreState(state) != null -> {}
+            !tab.isNewTab && tab.url.isNotEmpty() -> view.loadUrl(tab.url)
+        }
+        return view
+    }
+
+    /** Nouvelle activité (pliage, retour) : les pages gardées en mémoire la suivent. */
+    fun rebind(context: Context) {
+        tabs.forEach { tab -> (tab.webView?.context as? MutableContextWrapper)?.baseContext = context }
+    }
+
+    private fun destroyPage(tab: Tab) {
+        val view = tab.webView ?: return
+        tab.webView = null
+        (view.parent as? ViewGroup)?.removeView(view)
+        view.stopLoading()
+        view.destroy()
+    }
+
+    /** Endort une page : son historique est gardé, la WebView libérée. */
+    private fun sleep(tab: Tab) {
+        val view = tab.webView ?: return
+        captureThumbnail(tab)
+        tab.savedState = Bundle().also { view.saveState(it) }
+        destroyPage(tab)
+    }
+
+    private fun sleepExtraPages() {
+        val live = tabs.filter { it.webView != null && it.id != activeId }.sortedByDescending { it.lastActive }
+        live.drop(MAX_LIVE_PAGES - 1).forEach(::sleep)
+    }
+
+    /** Mémoire basse : seules la page affichée et les fenêtres ouvertes par d'autres restent. */
+    fun trimMemory() {
+        tabs.filter { it.id != activeId && it.webView != null && tabs.none { other -> other.openerId == it.id } }.forEach(::sleep)
+    }
+
+    private fun reloadCrashed(tab: Tab) {
+        tab.crashed = false
+        destroyPage(tab)
+        tab.savedState = null
+        changed()
+    }
+
+    internal fun onCrashed(view: WebView) {
+        val tab = tabs.firstOrNull { it.webView === view } ?: return
+        tab.webView = null
+        (view.parent as? ViewGroup)?.removeView(view)
+        view.destroy()
+        tab.crashed = true
+        tab.loading = false
+        messages.tryEmit("La page « ${tab.displayTitle} » s'est arrêtée. Rechargez-la.")
+    }
+
+    internal fun tabOf(view: WebView): Tab? = tabs.firstOrNull { it.webView === view }
+
+    /** Aperçu de la page pour la grille des onglets. */
+    fun captureThumbnail(tab: Tab) {
+        val view = tab.webView ?: return
+        if (view.width <= 0 || view.height <= 0) return
+        try {
+            val scale = 0.4f
+            val bitmap = Bitmap.createBitmap((view.width * scale).toInt().coerceAtLeast(1), (view.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            canvas.scale(scale, scale)
+            canvas.translate(-view.scrollX.toFloat(), -view.scrollY.toFloat())
+            view.draw(canvas)
+            tab.thumbnail = bitmap
+        } catch (_: RuntimeException) {
+            // Page en cours de destruction : l'ancien aperçu reste.
+        } catch (_: OutOfMemoryError) {
+        }
+    }
+
+    private fun forgetIncognito() {
+        if (!incognitoSupported) return
+        try {
+            ProfileStore.getInstance().deleteProfile(INCOGNITO_PROFILE)
+        } catch (_: Exception) {
+            // Encore utilisé (page pas encore libérée) : effacé à la prochaine fermeture.
+        }
+    }
+
+    // --- Défilement : barres masquées comme dans Chrome --------------------------
+
+    internal fun onScroll(view: WebView, dy: Int, y: Int) {
+        if (view !== active?.webView || !settings().hideBarsOnScroll) return
+        when {
+            y < 24 || dy < -18 -> barsHidden = false
+            dy > 18 -> barsHidden = true
+        }
+    }
+
+    // --- Session ----------------------------------------------------------------
+
+    /** Onglets à garder (les onglets privés ne le sont jamais). */
+    fun sessionTabs(): List<SessionTabRecord> = tabs.filter { !it.incognito }.map {
+        SessionTabRecord(url = it.url, title = it.title, active = it.id == activeId, groupId = null)
+    }
+
+    private var restored = false
+
+    /** Rouvre les onglets de la dernière fois (avant ceux déjà ouverts par un lien reçu). */
+    fun restore(saved: List<SessionTabRecord>) {
+        if (restored) return
+        restored = true
+        val previous = saved.map { Tab(nextId++, it.url, it.title) }
+        tabs.addAll(0, previous)
+        if (activeId == null) activeId = previous.getOrNull(saved.indexOfFirst { it.active })?.id
+        if (tabs.isEmpty()) newTab()
+        if (activeId == null) activeId = tabs.last().id
+        changed()
+    }
+
+    /** Ouvre une adresse reçue (autre appareil, autre application). */
+    fun openUrl(url: String, select: Boolean = true): Tab {
+        val current = active
+        if (select && current != null && current.isNewTab && !current.incognito) {
+            load(current, url)
+            return current
+        }
+        return newTab(url, select = select)
+    }
+
+    // --- Historique et favoris (fil principal → base) -----------------------------
+
+    internal fun onVisited(tab: Tab) {
+        if (tab.incognito || tab.isNewTab || !tab.url.startsWith("http")) return
+        storage.recordVisit(tab.url, tab.title)
+    }
+
+    internal fun onTitle(tab: Tab) {
+        if (tab.incognito || !tab.url.startsWith("http")) return
+        storage.setTitle(tab.url, tab.title)
+        changed()
+    }
+
+    private data class ClosedTab(val url: String, val title: String, val index: Int)
+}
+
+/** Accès à la base locale (historique) hors du fil principal. */
+interface BrowserStorage {
+    fun recordVisit(url: String, title: String)
+    fun setTitle(url: String, title: String)
+}
