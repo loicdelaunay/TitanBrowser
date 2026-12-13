@@ -1502,6 +1502,9 @@ impl Browser {
                     self.activate(position, window, cx);
                 }
             },
+            EngineMsg::ExtensionPopupOpened => {
+                self.extensions.open_popup.get_or_insert_with(String::new);
+            },
             EngineMsg::TabClosed { id } => {
                 if let Some(index) = self.index_of(id) {
                     self.tabs[index].in_engine = false;

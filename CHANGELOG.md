@@ -3,6 +3,22 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.4.3 — 2026-12-13
+
+TitanFox se **synchronise sur votre propre serveur** : onglets, historique,
+favoris, réglages et applications passent d'un appareil à l'autre,
+chiffrés de bout en bout. Le serveur `titanfox-sync` (Windows ou Linux)
+est joint à cette version.
+
+### Nouveautés
+- *Réglages › Synchronisation* : créer son compte depuis le navigateur (inscription libre ou sur invitation), se connecter, clé de secours en cas d'oubli, code de réinitialisation de l'administrateur.
+- Choix détaillé de ce qui est synchronisé : onglets (autres appareils ou miroir), historique et son ancienneté, favoris, réglages, zoom et autorisations des sites, applications installées, instantanés automatiques des onglets, sessions nommées.
+- Page *Onglets synchronisés* : les onglets de vos autres appareils (ouvrir, fermer à distance), vos sessions et instantanés à rouvrir ; menu *Envoyer vers <appareil>*.
+- Serveur auto-hébergé : un exécutable, une configuration JSON, une base SQLite, page d'administration `/admin` et commandes (comptes, invitations).
+
+### Corrections
+- Bitwarden : les fenêtres de l'extension (clé d'accès, déverrouillage) s'affichent dans son popup au lieu d'une fenêtre vide ; la connexion par clé d'accès (passkey) aboutit.
+
 ## 0.4.2 — 2026-12-12
 
 Les connexions **« Se connecter avec Google »** et les autres fenêtres de
