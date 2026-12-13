@@ -308,7 +308,8 @@ jobs:
             echo "::error::Secrets ANDROID_KEYSTORE et ANDROID_KEYSTORE_PASSWORD absents : voir android/README.md, section Signature."
             exit 1
           fi
-          echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/titanfox.jks"
+          # Retours à la ligne et espaces ignorés (secret copié depuis Windows).
+          printf '%s' "$KEYSTORE" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/titanfox.jks"
           {
             echo "TITANFOX_KEYSTORE=$RUNNER_TEMP/titanfox.jks"
             echo "TITANFOX_KEY_ALIAS=titanfox"
