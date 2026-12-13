@@ -14,6 +14,8 @@ use crate::update::Version;
 
 /// Période de la tâche de fond (enregistrement, mise en veille).
 const TICK: Duration = Duration::from_secs(5);
+/// Veille des onglets inactifs en économie de mémoire automatique (minutes).
+const MEMORY_SAVER_HIBERNATE_MINUTES: u32 = 10;
 /// Clé de la dernière version dont on a montré les nouveautés.
 const LAST_SEEN_VERSION: &str = "update.last_seen_version";
 
@@ -77,7 +79,8 @@ impl Browser {
                         .tabs
                         .get(this.active)
                         .is_some_and(|t| t.content == TabContent::Page(InternalPage::NewTab));
-                    if this.hibernate_idle_tabs()
+                    if this.check_power_saving()
+                        | this.hibernate_idle_tabs()
                         | this.hibernate_idle_side_panels()
                         | this.sync_dark_mode_schedule()
                         || on_home
@@ -92,10 +95,30 @@ impl Browser {
         }));
     }
 
-    /// Met en veille les onglets restés en arrière-plan trop longtemps.
-    /// Renvoie `true` si un onglet a changé.
+    /// Économie de mémoire automatique active (réglage et batterie ou économie d'énergie).
+    pub(super) fn memory_saver_active(&self) -> bool {
+        self.settings().performance.auto_memory_saver && self.power_saving.is_some()
+    }
+
+    /// Branchement, débranchement, économiseur d'énergie : le moteur suit.
+    /// Renvoie `true` si l'état a changé.
+    fn check_power_saving(&mut self) -> bool {
+        let now = crate::platform::power_saving();
+        if now == self.power_saving {
+            return false;
+        }
+        self.power_saving = now;
+        self.send_performance_settings();
+        true
+    }
+
+    /// Met en veille les onglets restés en arrière-plan trop longtemps (plus
+    /// tôt en économie de mémoire automatique). Renvoie `true` si un onglet a changé.
     fn hibernate_idle_tabs(&mut self) -> bool {
-        let minutes = self.settings().hibernate_after_minutes;
+        let mut minutes = self.settings().hibernate_after_minutes;
+        if self.memory_saver_active() {
+            minutes = if minutes == 0 { MEMORY_SAVER_HIBERNATE_MINUTES } else { minutes.min(MEMORY_SAVER_HIBERNATE_MINUTES) };
+        }
         if minutes == 0 {
             return false;
         }

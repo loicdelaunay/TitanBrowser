@@ -608,6 +608,8 @@ pub struct Browser {
     home: home_page::HomeState,
     /// Dernier état connu du mode sombre global (pour détecter les bascules horaires).
     dark_mode_active_cache: bool,
+    /// Économie de mémoire automatique en cours (batterie, économie d'énergie).
+    pub(super) power_saving: Option<crate::platform::PowerSaving>,
     /// Synchronisation : champs du compte, formulaire choisi, confirmation de suppression.
     sync_inputs: sync_ui::SyncInputs,
     sync_form: sync_ui::AccountForm,
@@ -822,6 +824,7 @@ impl Browser {
             side_panel,
             home,
             dark_mode_active_cache: false,
+            power_saving: crate::platform::power_saving(),
             sync_inputs,
             sync_form: sync_ui::AccountForm::default(),
             sync_confirm_delete: false,

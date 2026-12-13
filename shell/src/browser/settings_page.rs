@@ -1741,6 +1741,23 @@ impl Browser {
                     this.send_performance_settings();
                 }))),
                 Row::new(
+                    "Économie de mémoire automatique",
+                    match (perf.auto_memory_saver, self.power_saving) {
+                        (true, Some(crate::platform::PowerSaving::Battery)) => {
+                            "Active maintenant : l'ordinateur est sur batterie. Mémoire réduite, onglets inactifs en veille après 10 minutes.".to_owned()
+                        },
+                        (true, Some(crate::platform::PowerSaving::EnergySaver)) => {
+                            "Active maintenant : économiseur d'énergie de Windows. Mémoire réduite, onglets inactifs en veille après 10 minutes.".to_owned()
+                        },
+                        _ => "Sur batterie ou en mode économie d'énergie : mémoire réduite et onglets inactifs mis en veille après 10 minutes.".to_owned(),
+                    },
+                )
+                .keywords("memoire batterie economie energie automatique portable memory saver")
+                .control(switch("perf-auto-mem", perf.auto_memory_saver, theme).on_click(cx.listener(|this, _, _, cx| {
+                    this.update_settings(cx, |s| s.performance.auto_memory_saver = !s.performance.auto_memory_saver);
+                    this.send_performance_settings();
+                }))),
+                Row::new(
                     "Suspendre les onglets en arrière-plan",
                     "Fige instantanément le CPU et la RAM des onglets non visibles (hors audio) tout en gardant votre position et vos formulaires.",
                 )

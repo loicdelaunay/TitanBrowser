@@ -45,6 +45,7 @@ private val SECTIONS = listOf(
     Section("layout", R.drawable.ic_dock_to_bottom, "Disposition et pliables", "Barre d'adresse, onglets, écran déplié"),
     Section("search", R.drawable.ic_search, "Recherche", "Moteur, suggestions"),
     Section("privacy", R.drawable.ic_shield, "Confidentialité", "Cookies, données des sites, navigateur par défaut"),
+    Section("performance", R.drawable.ic_memory, "Performances", "Économie de mémoire"),
     Section("updates", R.drawable.ic_update, "Mises à jour", "Vérification automatique"),
     Section("about", R.drawable.ic_info, "À propos", "Version, licence"),
 )
@@ -120,6 +121,7 @@ private fun SectionContent(model: AppModel, id: String) {
             "layout" -> LayoutSection(settings, update)
             "search" -> SearchSection(settings, update)
             "privacy" -> PrivacySection(model, settings, update)
+            "performance" -> PerformanceSection(model, settings, update)
             "updates" -> UpdatesSection(model, settings, update)
             "about" -> AboutSection(model)
         }
@@ -376,6 +378,21 @@ private fun PrivacySection(model: AppModel, s: AppSettings, update: ((AppSetting
             },
             dismissButton = { TextButton(onClick = { confirm = false }) { Text("Annuler") } },
         )
+    }
+}
+
+@Composable
+private fun PerformanceSection(model: AppModel, s: AppSettings, update: ((AppSettings) -> AppSettings) -> Unit) {
+    Group(null) {
+        SwitchRow(
+            "Économie de mémoire automatique",
+            if (model.browser.memorySaver) {
+                "Active maintenant (économie d'énergie) : 2 pages gardées en mémoire au lieu de 6, les autres onglets dorment."
+            } else {
+                "Quand Android est en économie d'énergie : 2 pages gardées en mémoire au lieu de 6, les autres onglets dorment."
+            },
+            s.memorySaverAuto,
+        ) { v -> update { it.copy(memorySaverAuto = v) } }
     }
 }
 

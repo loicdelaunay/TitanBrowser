@@ -1035,6 +1035,20 @@ impl Browser {
                         crate::open_in_main_window(url, cx);
                     })),
             )
+            .child(
+                icon_button("app-window-menu", Icon::MoreVert, &theme)
+                    .occlude()
+                    .tooltip(crate::ui::tooltip("Plus d'options"))
+                    .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                        let position = event.position();
+                        this.toggle_overlay(
+                            OverlayKind::AppWindow { confirm: false },
+                            point(position.x + sp(18.), position.y + sp(20.)),
+                            Anchor::TopRight,
+                            cx,
+                        );
+                    })),
+            )
             .child(div().w(sp(24.)).flex_none())
             .child(Self::window_controls(&theme, window))
     }

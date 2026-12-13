@@ -26,6 +26,9 @@ internal const val INCOGNITO_PROFILE = "titanfox-private"
 /** Nombre de pages gardées en mémoire ; les autres onglets dorment. */
 private const val MAX_LIVE_PAGES = 6
 
+/** … et en économie de mémoire (Android en économie d'énergie). */
+private const val SAVER_LIVE_PAGES = 2
+
 /** Onglets fermés qu'on peut rouvrir. */
 private const val MAX_CLOSED = 25
 
@@ -44,6 +47,16 @@ class Browser(
     /** Barres masquées pendant le défilement de la page. */
     var barsHidden by mutableStateOf(false)
     var fullscreen by mutableStateOf(false)
+
+    /** Économie de mémoire active : moins de pages gardées en mémoire. */
+    var memorySaver by mutableStateOf(false)
+        private set
+
+    fun enableMemorySaver(active: Boolean) {
+        if (active == memorySaver) return
+        memorySaver = active
+        if (active) sleepExtraPages()
+    }
     var find by mutableStateOf<FindState?>(null)
     var linkMenu by mutableStateOf<LinkMenu?>(null)
     var permissionPrompt by mutableStateOf<PermissionPrompt?>(null)
@@ -305,7 +318,7 @@ class Browser(
 
     private fun sleepExtraPages() {
         val live = tabs.filter { it.webView != null && it.id != activeId }.sortedByDescending { it.lastActive }
-        live.drop(MAX_LIVE_PAGES - 1).forEach(::sleep)
+        live.drop((if (memorySaver) SAVER_LIVE_PAGES else MAX_LIVE_PAGES) - 1).forEach(::sleep)
     }
 
     /** Mémoire basse : seules la page affichée et les fenêtres ouvertes par d'autres restent. */

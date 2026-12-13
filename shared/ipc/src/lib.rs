@@ -145,6 +145,10 @@ pub struct PerformanceConfig {
     /// Préchargement DNS des liens pour accélérer la navigation.
     #[serde(default = "default_true")]
     pub dns_prefetch: bool,
+    /// Économie de mémoire automatique sur batterie ou en mode économie
+    /// d'énergie (le shell en déduit `low_memory_mode` envoyé au moteur).
+    #[serde(default = "default_true")]
+    pub auto_memory_saver: bool,
 }
 
 impl Default for PerformanceConfig {
@@ -159,6 +163,7 @@ impl Default for PerformanceConfig {
             gpu_rasterization: true,
             background_throttling: true,
             dns_prefetch: true,
+            auto_memory_saver: true,
         }
     }
 }

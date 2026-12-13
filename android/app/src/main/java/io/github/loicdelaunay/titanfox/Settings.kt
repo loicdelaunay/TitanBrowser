@@ -122,6 +122,8 @@ data class AppSettings(
     val tabletop: Boolean = true,
     /** Pliable ouvert comme un livre : ne rien poser sous la charnière. */
     val avoidHinge: Boolean = true,
+    /** Économie de mémoire automatique quand Android est en économie d'énergie. */
+    val memorySaverAuto: Boolean = true,
     /** Masquer les barres en faisant défiler la page vers le bas. */
     val hideBarsOnScroll: Boolean = true,
     val restoreSession: Boolean = true,
