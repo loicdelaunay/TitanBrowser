@@ -32,10 +32,16 @@ pub enum EngineEvent {
     Exited(String),
 }
 
-/// Le processus moteur. Le détruire arrête le moteur.
+/// Le moteur des pages : un processus à part (Servo, WebView2), ou WebKit
+/// dans la fenêtre même (macOS). Le détruire arrête le moteur.
 pub struct Engine {
-    child: Arc<Mutex<Child>>,
-    outgoing: Sender<ShellMsg>,
+    inner: Inner,
+}
+
+enum Inner {
+    Process { child: Arc<Mutex<Child>>, outgoing: Sender<ShellMsg> },
+    #[cfg(target_os = "macos")]
+    WebKit(crate::webkit::WebKitEngine),
 }
 
 impl Engine {
@@ -107,12 +113,33 @@ impl Engine {
             })?;
         }
 
-        Ok((Self { child, outgoing: outgoing_tx }, events_rx))
+        Ok((Self { inner: Inner::Process { child, outgoing: outgoing_tx } }, events_rx))
+    }
+
+    /// Moteur WebKit (macOS), dans la fenêtre `window` de TitanFox.
+    #[cfg(target_os = "macos")]
+    pub fn webkit(window: &gpui::Window, private: bool) -> Result<(Self, UnboundedReceiver<EngineEvent>)> {
+        use raw_window_handle::HasWindowHandle;
+        let handle = HasWindowHandle::window_handle(window)
+            .map_err(|error| anyhow::anyhow!("fenêtre native indisponible : {error}"))?
+            .as_raw();
+        let (events_tx, events_rx) = unbounded();
+        let emit: crate::webkit::Emit = std::sync::Arc::new(move |msg| {
+            let _ = events_tx.unbounded_send(EngineEvent::Msg(msg));
+        });
+        let engine = crate::webkit::WebKitEngine::new(handle, f64::from(window.scale_factor()), private, emit)?;
+        Ok((Self { inner: Inner::WebKit(engine) }, events_rx))
     }
 
     /// Les messages envoyés avant la connexion du moteur sont mis en attente.
     pub fn send(&self, msg: ShellMsg) {
-        let _ = self.outgoing.send(msg);
+        match &self.inner {
+            Inner::Process { outgoing, .. } => {
+                let _ = outgoing.send(msg);
+            },
+            #[cfg(target_os = "macos")]
+            Inner::WebKit(engine) => engine.handle(msg),
+        }
     }
 }
 
@@ -121,8 +148,10 @@ impl Drop for Engine {
     /// s'il traîne) se fait hors de l'interface, qui ne se fige pas pendant
     /// qu'il range son cache.
     fn drop(&mut self) {
+        #[allow(irrefutable_let_patterns)]
+        let Inner::Process { child, .. } = &self.inner else { return };
+        let child = child.clone();
         self.send(ShellMsg::Shutdown);
-        let child = self.child.clone();
         let _ = thread::Builder::new().name("titanfox-engine-stop".into()).spawn(move || {
             let Ok(mut child) = child.lock() else { return };
             let deadline = Instant::now() + SHUTDOWN_TIMEOUT;

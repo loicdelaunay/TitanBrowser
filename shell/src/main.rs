@@ -27,6 +27,8 @@ mod text_input;
 mod theme;
 mod ui;
 mod update;
+#[cfg(target_os = "macos")]
+mod webkit;
 
 use futures::StreamExt;
 use gpui::{
@@ -104,6 +106,8 @@ fn main() {
         sync::hub::init(&profile, cx);
         cx.set_global(AppProfile(profile));
         cx.bind_keys(text_input::key_bindings(cx));
+        #[cfg(target_os = "macos")]
+        set_mac_menus(cx);
         cx.bind_keys(browser::key_bindings(cx));
         // Thème provisoire : la fenêtre installe celui des réglages en s'ouvrant.
         cx.set_global(Theme::new(ThemeSpec {
@@ -135,6 +139,33 @@ fn main() {
             .detach();
         }
     });
+}
+
+gpui::actions!(titanfox, [Quit]);
+
+/// Menus de macOS : sans menu Édition, ⌘C, ⌘V, ⌘X, ⌘A et ⌘Z ne marchent pas
+/// dans les pages (WebKit les reçoit par les menus de l'application).
+#[cfg(target_os = "macos")]
+fn set_mac_menus(cx: &mut App) {
+    use gpui::{Menu, MenuItem, OsAction};
+    cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
+    cx.bind_keys([gpui::KeyBinding::new("cmd-q", Quit, None)]);
+    cx.set_menus(vec![
+        Menu { name: "TitanFox".into(), items: vec![MenuItem::action("Quitter TitanFox", Quit)], disabled: false },
+        Menu {
+            name: "Édition".into(),
+            disabled: false,
+            items: vec![
+                MenuItem::os_action("Annuler", text_input::Undo, OsAction::Undo),
+                MenuItem::os_action("Rétablir", text_input::Redo, OsAction::Redo),
+                MenuItem::separator(),
+                MenuItem::os_action("Couper", text_input::Cut, OsAction::Cut),
+                MenuItem::os_action("Copier", text_input::Copy, OsAction::Copy),
+                MenuItem::os_action("Coller", text_input::Paste, OsAction::Paste),
+                MenuItem::os_action("Tout sélectionner", text_input::SelectAll, OsAction::SelectAll),
+            ],
+        },
+    ]);
 }
 
 /// Fenêtre principale du navigateur, si elle existe.

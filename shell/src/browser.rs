@@ -1298,6 +1298,18 @@ impl Browser {
             tab.in_engine = false;
             tab.crashed = None;
         }
+        // macOS : WebKit (le moteur de Safari) s'affiche dans la fenêtre même.
+        #[cfg(target_os = "macos")]
+        if self.settings().engine == EngineKind::System || matches!(self.mode, Mode::Viewer { .. }) {
+            self.engine_name = None;
+            self.native_ui = false;
+            match Engine::webkit(window, self.is_private()) {
+                Ok((engine, events)) => self.attach_engine(engine, events, window, cx),
+                Err(error) => self.engine_state = EngineState::Failed(format!("{error:#}")),
+            }
+            cx.notify();
+            return;
+        }
         let Some(window_id) = self.window_id else {
             self.engine_state =
                 EngineState::Failed("identifiant de la fenêtre indisponible sur ce système".into());
@@ -1346,23 +1358,30 @@ impl Browser {
             }),
         };
         match spawned {
-            Ok((engine, mut events)) => {
-                self.engine = Some(engine);
-                self.engine_state = EngineState::Starting;
-                self.engine_task = Some(cx.spawn_in(window, async move |this, cx| {
-                    while let Some(event) = events.next().await {
-                        let alive = this.update_in(cx, |this, window, cx| {
-                            this.on_engine_event(event, window, cx)
-                        });
-                        if alive.is_err() {
-                            break;
-                        }
-                    }
-                }));
-            },
+            Ok((engine, events)) => self.attach_engine(engine, events, window, cx),
             Err(error) => self.engine_state = EngineState::Failed(format!("{error:#}")),
         }
         cx.notify();
+    }
+
+    /// Branche le moteur démarré : ses messages arrivent à cette fenêtre.
+    fn attach_engine(
+        &mut self,
+        engine: Engine,
+        mut events: futures::channel::mpsc::UnboundedReceiver<crate::engine::EngineEvent>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.engine = Some(engine);
+        self.engine_state = EngineState::Starting;
+        self.engine_task = Some(cx.spawn_in(window, async move |this, cx| {
+            while let Some(event) = events.next().await {
+                let alive = this.update_in(cx, |this, window, cx| this.on_engine_event(event, window, cx));
+                if alive.is_err() {
+                    break;
+                }
+            }
+        }));
     }
 
     fn send(&self, msg: ShellMsg) {

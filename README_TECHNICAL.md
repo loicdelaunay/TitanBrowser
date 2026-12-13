@@ -217,6 +217,23 @@ Le travail courant se fait sur `develop` (testée et compilée par le workflow `
 
 ---
 
+### macOS : moteur WebKit (`shell/src/webkit.rs`)
+
+- Une vue WebKit (WKWebView, par `wry`) par onglet, dans la fenêtre de
+  TitanFox et dans le même processus : macOS ne permet pas d'afficher la
+  vue d'un autre processus. Le moteur reçoit les mêmes `ShellMsg` et envoie
+  les mêmes `EngineMsg` que les moteurs à part (`engine.rs`, `Inner::WebKit`).
+- Les pages sont dans un conteneur (`TitanFoxPageContainer`) découpé là où
+  l'interface les recouvre (menus, suggestions, bulles) : masque
+  `CAShapeLayer` et `hitTest:` qui rend la main à GPUI, l'équivalent des
+  régions de fenêtre de WebView2.
+- Script des pages de `titanfox-pages` (mode sombre, confidentialité,
+  couleur de thème) ; raccourcis ⌘ renvoyés au shell par la page ; menu
+  Édition natif pour copier-coller. Pas encore : bloqueur (WebKit
+  n'intercepte pas les requêtes ; il faudra des `WKContentRuleList`),
+  extensions (`WKWebExtensionController`, macOS 15.4+), panneaux latéraux.
+- `gpui_platform` avec `font-kit` : sans lui, GPUI n'affiche aucun texte sur macOS.
+
 ### Application Android (`android/`, `shared/core-ffi/`)
 
 - Application native Kotlin + Jetpack Compose (Material 3), une seule

@@ -13,6 +13,10 @@ on:
         description: "Vérifier aussi l'application Android"
         type: boolean
         default: false
+      macos:
+        description: "Vérifier aussi la version macOS (moteur WebKit)"
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -143,4 +147,37 @@ jobs:
           path: |
             android/app/build/outputs/apk/debug/*.apk
             android/app/src/test/snapshots/*.png
+          if-no-files-found: error
+
+  # macOS : seulement sur demande ([macos] dans le message du commit, ou
+  # l'option du lancement manuel). Compile l'interface avec le moteur WebKit
+  # et fournit TitanFox.app à essayer (artefact), sans rien publier.
+  macos:
+    name: macOS (WebKit)
+    if: contains(github.event.head_commit.message, '[macos]') || inputs.macos
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain Rust
+        run: rustup show
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos
+
+      - name: Build
+        run: cargo build --release -p titanfox
+
+      - name: Application TitanFox.app
+        run: |
+          version=$(grep -m1 '^version' shell/Cargo.toml | cut -d'"' -f2)
+          bash .github/scripts/macos_app.sh "$version-test" dist target/release/titanfox
+          (cd dist && ditto -c -k --keepParent TitanFox.app ../TitanFox-macos-test.zip)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TitanFox-macos-test
+          path: TitanFox-macos-test.zip
           if-no-files-found: error

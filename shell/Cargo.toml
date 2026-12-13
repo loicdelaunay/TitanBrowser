@@ -39,6 +39,15 @@ embed-resource = "3"
 # macOS : sans « font-kit », GPUI n'affiche aucun texte (aucune police chargée).
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
+# Moteur WebKit (WKWebView, le moteur de Safari), dans la fenêtre de TitanFox.
+wry = { version = "0.58", default-features = false, features = ["os-webview"] }
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSGeometry", "NSThread", "NSProcessInfo"] }
+objc2-app-kit = { version = "0.3", features = ["NSView", "NSResponder", "NSWindow", "NSGraphics"] }
+objc2-web-kit = { version = "0.3", features = ["WKWebView", "objc2-app-kit"] }
+objc2-quartz-core = { version = "0.3", features = ["CALayer", "CAShapeLayer", "objc2-core-graphics"] }
+objc2-core-graphics = { version = "0.3", features = ["CGPath"] }
+objc2-core-foundation = { version = "0.3", features = ["CFCGTypes"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
