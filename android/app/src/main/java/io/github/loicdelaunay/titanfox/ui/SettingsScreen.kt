@@ -27,6 +27,8 @@ import androidx.compose.ui.unit.dp
 import io.github.loicdelaunay.titanfox.AppModel
 import io.github.loicdelaunay.titanfox.AppSettings
 import io.github.loicdelaunay.titanfox.BarPosition
+import io.github.loicdelaunay.titanfox.BookStyle
+import io.github.loicdelaunay.titanfox.BookTrigger
 import io.github.loicdelaunay.titanfox.LayoutPrefs
 import io.github.loicdelaunay.titanfox.R
 import io.github.loicdelaunay.titanfox.SEARCH_ENGINES
@@ -317,8 +319,27 @@ private fun LayoutSection(s: AppSettings, update: ((AppSettings) -> AppSettings)
     }
     Group("Téléphone pliable") {
         SwitchRow("Mode table", "À moitié plié et posé : la page en haut, la barre et les onglets en bas", s.tabletop) { v -> update { it.copy(tabletop = v) } }
-        SwitchRow("Mode livre", "À moitié plié et tenu comme un livre : les onglets à gauche, la page à droite, rien sous la charnière", s.avoidHinge) { v ->
-            update { it.copy(avoidHinge = v) }
+        ChoiceRow(
+            "Mode livre : quand l'activer",
+            listOf(
+                BookTrigger.NEVER to "Jamais",
+                BookTrigger.HALF_OPENED to "À moitié plié, tenu comme un livre",
+                BookTrigger.UNFOLDED to "Déplié, à plat ou à moitié plié",
+                BookTrigger.WIDE to "Sur tout écran large (tablette comprise)",
+            ),
+            s.bookTrigger,
+        ) { v -> update { it.copy(bookTrigger = v) } }
+        if (s.bookTrigger != BookTrigger.NEVER) {
+            SegmentRow(
+                "Mode livre : affichage",
+                if (s.bookStyle == BookStyle.SPLIT) {
+                    "Deux onglets côte à côte, un de chaque côté de la charnière ; touchez une page pour lui donner la barre d'adresse"
+                } else {
+                    "Les onglets d'un côté, la page de l'autre, rien sous la charnière"
+                },
+                listOf(BookStyle.TABS to "Onglets et page", BookStyle.SPLIT to "Deux pages"),
+                s.bookStyle,
+            ) { v -> update { it.copy(bookStyle = v) } }
         }
     }
     Group("Défilement") {

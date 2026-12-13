@@ -99,7 +99,9 @@ d'adresse en haut ou en bas.
 
 - **Téléphones pliables** : une disposition propre à l'écran déplié, le
   mode table (page en haut, commandes en bas quand le téléphone est posé à
-  moitié plié) et le mode livre (onglets à gauche, page à droite).
+  moitié plié) et le mode livre : les onglets d'un côté de la charnière et
+  la page de l'autre, ou deux onglets côte à côte ; il se déclenche à
+  moitié plié, déplié, ou sur tout écran large, au choix.
 - **Bloqueur de publicités et mode sombre des pages** identiques à
   l'ordinateur (même code, mêmes listes, mêmes cinq algorithmes), réglables
   site par site depuis le bouclier de la barre d'adresse.

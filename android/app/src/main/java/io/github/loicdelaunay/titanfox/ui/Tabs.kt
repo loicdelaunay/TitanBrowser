@@ -123,17 +123,27 @@ private fun TabIcon(tab: Tab, size: Dp) {
     }
 }
 
-/** Colonne d'onglets sur le côté (onglets verticaux de l'ordinateur). */
+/**
+ * Colonne d'onglets sur le côté (onglets verticaux de l'ordinateur).
+ * Avec `onPick`, elle sert à choisir un onglet (mode livre à deux pages) :
+ * l'onglet actif n'y figure pas.
+ */
 @Composable
-fun TabRail(model: AppModel, colors: FrameColors, modifier: Modifier = Modifier) {
+fun TabRail(
+    model: AppModel,
+    colors: FrameColors,
+    modifier: Modifier = Modifier,
+    onPick: ((Tab) -> Unit)? = null,
+    onNewTab: (() -> Unit)? = null,
+) {
     val browser = model.browser
     val settings by model.settings.settings.collectAsState()
     val active = browser.active
-    val tabs = browser.tabs.filter { it.incognito == (active?.incognito == true) }
+    val tabs = browser.tabs.filter { it.incognito == (active?.incognito == true) && (onPick == null || it.id != active?.id) }
     Column(modifier.width(248.dp).fillMaxHeight().background(colors.strip)) {
         CompositionLocalProvider(LocalContentColor provides colors.onFrame) {
             Row(
-                Modifier.fillMaxWidth().clickable { browser.newTab(incognito = active?.incognito == true) }.padding(horizontal = 16.dp, vertical = 12.dp),
+                Modifier.fillMaxWidth().clickable { onNewTab?.invoke() ?: browser.newTab(incognito = active?.incognito == true) }.padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TfIcon(R.drawable.ic_add, null, size = 20.dp)
@@ -152,7 +162,7 @@ fun TabRail(model: AppModel, colors: FrameColors, modifier: Modifier = Modifier)
                 }
                 Row(
                     Modifier.fillMaxWidth().padding(vertical = 2.dp).height(40.dp).clip(RoundedCornerShape(10.dp)).background(background)
-                        .clickable { browser.select(tab) }.padding(start = 12.dp, end = 2.dp),
+                        .clickable { onPick?.invoke(tab) ?: browser.select(tab) }.padding(start = 12.dp, end = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     CompositionLocalProvider(LocalContentColor provides if (selected) colors.onFrame else colors.onFrameVariant) {

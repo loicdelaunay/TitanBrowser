@@ -25,6 +25,8 @@ class UiState {
     var saveSessionDialog by mutableStateOf(false)
     /** Panneau du site affiché (bloqueur, mode sombre). */
     var siteSheet by mutableStateOf(false)
+    /** Mode livre à deux pages : l'onglet actif est dans la page de gauche. */
+    var splitActiveLeft by mutableStateOf(false)
 
     fun startEditing(tab: Tab?) {
         val text = tab?.displayUrl.orEmpty()

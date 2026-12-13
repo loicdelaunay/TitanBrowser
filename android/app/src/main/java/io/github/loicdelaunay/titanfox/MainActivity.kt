@@ -75,6 +75,7 @@ class MainActivity : ComponentActivity(), BrowserHost {
                         tabletop = half && fold.orientation == FoldingFeature.Orientation.HORIZONTAL,
                         book = half && fold.orientation == FoldingFeature.Orientation.VERTICAL,
                         hinge = fold?.bounds?.let { Rect(it.left.toFloat(), it.top.toFloat(), it.right.toFloat(), it.bottom.toFloat()) },
+                        verticalFold = fold?.orientation == FoldingFeature.Orientation.VERTICAL,
                     )
                 }
             }
