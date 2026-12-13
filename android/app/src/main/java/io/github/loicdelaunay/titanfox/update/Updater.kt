@@ -170,6 +170,12 @@ class Updater(private val context: Context, private val store: SettingsStore, pr
         }
     }
 
+    /** Captures d'écran de test : version proposée. */
+    internal fun preview(release: Release) {
+        toastFlow.value = release
+        stateFlow.value = State.Ready(release, File(context.cacheDir, "preview.apk"))
+    }
+
     /** « Plus tard » : la notification ne revient pas pour cette version. */
     fun dismiss() {
         toastFlow.value?.let { prefs.edit().putString("dismissed", it.version).apply() }

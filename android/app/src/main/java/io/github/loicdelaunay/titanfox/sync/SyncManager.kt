@@ -446,6 +446,11 @@ class SyncManager(
         }
     }
 
+    /** Captures d'écran de test : état imposé. */
+    internal fun preview(state: State) {
+        stateFlow.value = state
+    }
+
     fun dismissRecoveryKey() = stateFlow.update { it.copy(recoveryKey = null) }
 
     fun dismissMessage() = stateFlow.update { it.copy(message = null) }

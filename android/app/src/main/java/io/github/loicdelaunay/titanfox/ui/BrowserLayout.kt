@@ -14,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -88,7 +89,9 @@ private fun StandardLayout(model: AppModel, ui: UiState, colors: FrameColors, la
         }
         AnimatedVisibility(visible, enter = expandVertically(expandFrom = Alignment.Top), exit = shrinkVertically(shrinkTowards = Alignment.Top)) {
             Column {
-                if (strip && !stripTop) TabStrip(model, colors, BarPosition.BOTTOM)
+                // Sous la page : rattachée à la page si la barre d'adresse est en haut,
+                // sinon à la barre d'adresse juste dessous.
+                if (strip && !stripTop) TabStrip(model, colors, if (barTop) BarPosition.BOTTOM else BarPosition.TOP)
                 if (!barTop) Toolbar(model, ui, tab, colors, wide, layout.tabs == TabsLayout.GRID, BarPosition.BOTTOM)
             }
         }
@@ -127,6 +130,14 @@ private fun TabletopLayout(model: AppModel, ui: UiState, colors: FrameColors, hi
                             }
                             Spacer(Modifier.height(6.dp))
                             Text(t.displayTitle, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
+                            t.thumbnail?.let { thumb ->
+                                Spacer(Modifier.height(8.dp))
+                                val image = remember(thumb) { thumb.asImageBitmap() }
+                                androidx.compose.foundation.Image(
+                                    image, null, Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(10.dp)),
+                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop, alignment = Alignment.TopCenter,
+                                )
+                            }
                         }
                     }
                     item(key = "new") {

@@ -22,7 +22,7 @@ import io.github.loicdelaunay.titanfox.sync.readable
 import kotlinx.coroutines.launch
 
 /** Façons de rejoindre un compte. */
-private enum class Mode(val label: String) { LOGIN("Se connecter"), REGISTER("Créer un compte"), RECOVER("Clé de secours"), RESET("Code admin") }
+private enum class Mode(val label: String) { LOGIN("Se connecter"), REGISTER("Créer un compte"), RECOVER("Clé de secours"), RESET("Code de l'administrateur") }
 
 /** Rubrique Synchronisation : connexion ou compte, choix de ce qui est synchronisé, appareils. */
 @Composable
@@ -82,11 +82,14 @@ private fun SignIn(model: AppModel) {
     }
     Group(null) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                Mode.entries.forEachIndexed { i, m ->
-                    SegmentedButton(selected = mode == m, onClick = { mode = m; error = null }, shape = SegmentedButtonDefaults.itemShape(i, Mode.entries.size), icon = {}) {
-                        Text(m.label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                    }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Mode.entries.forEach { m ->
+                    FilterChip(
+                        selected = mode == m,
+                        onClick = { mode = m; error = null },
+                        label = { Text(m.label) },
+                        leadingIcon = if (mode == m) ({ TfIcon(R.drawable.ic_check, null, size = 18.dp) }) else null,
+                    )
                 }
             }
             OutlinedTextField(

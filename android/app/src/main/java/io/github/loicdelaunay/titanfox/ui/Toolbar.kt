@@ -20,7 +20,10 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -194,15 +197,15 @@ private fun AddressField(model: AppModel, ui: UiState, tab: Tab?, colors: FrameC
             } else {
                 // Le domaine en clair, le reste atténué (lisibilité, sécurité).
                 val host = tab?.host.orEmpty()
-                val rest = if (terms == null) text.removePrefix(host) else ""
-                Row(Modifier.weight(1f)) {
-                    Text(
-                        if (terms == null) host else text,
-                        color = colors.onFrame, maxLines = 1, style = MaterialTheme.typography.bodyLarge,
-                        overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (rest.isNotEmpty() && wide) Text(rest, color = colors.onFrameVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                val styled = buildAnnotatedString {
+                    if (terms == null && text.startsWith(host)) {
+                        withStyle(SpanStyle(color = colors.onFrame)) { append(host) }
+                        if (wide) withStyle(SpanStyle(color = colors.onFrameVariant)) { append(text.removePrefix(host)) }
+                    } else {
+                        withStyle(SpanStyle(color = colors.onFrame)) { append(text) }
+                    }
                 }
+                Text(styled, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
             }
             if (wide && tab != null && !tab.isNewTab) BookmarkStar(model, tab, colors)
         }

@@ -13,6 +13,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,7 +47,9 @@ private data class Suggestion(val icon: Int, val title: String, val subtitle: St
 @Composable
 fun Suggestions(model: AppModel, ui: UiState, tab: Tab?, reverse: Boolean, modifier: Modifier = Modifier) {
     val settings by model.settings.settings.collectAsState()
-    val query = ui.editText.text.trim()
+    // Adresse affichée non modifiée : comme un champ vide (page actuelle, sites fréquents).
+    val typed = ui.editText.text.trim()
+    val query = if (tab != null && typed == tab.displayUrl) "" else typed
     var local by remember { mutableStateOf(emptyList<Suggestion>()) }
     var remote by remember { mutableStateOf(emptyList<String>()) }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -103,10 +106,12 @@ fun Suggestions(model: AppModel, ui: UiState, tab: Tab?, reverse: Boolean, modif
                         s.subtitle?.let { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     }
                     // Compléter la saisie avec la suggestion (flèche de Chrome).
-                    TfIconButton(R.drawable.ic_arrow_selector_tool, "Compléter", {
+                    IconButton(onClick = {
                         val text = if (s.subtitle == null || s.icon == R.drawable.ic_search) s.title else s.target
                         ui.editText = androidx.compose.ui.text.input.TextFieldValue(text, androidx.compose.ui.text.TextRange(text.length))
-                    }, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }) {
+                        TfIcon(R.drawable.ic_arrow_back, "Compléter", Modifier.rotate(if (reverse) -45f else 45f), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
         }

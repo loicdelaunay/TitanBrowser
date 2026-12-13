@@ -277,7 +277,7 @@ private fun SavedCard(
                 Spacer(Modifier.width(16.dp))
                 Column(Modifier.weight(1f)) {
                     Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
                 }
                 onOpenAll?.let { TfIconButton(R.drawable.ic_open_in_new, "Tout ouvrir", it) }
                 onDelete?.let { TfIconButton(R.drawable.ic_delete, "Supprimer", it) }
