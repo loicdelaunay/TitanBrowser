@@ -16,6 +16,11 @@ name: Release
 # La même Release contient le serveur de synchronisation (server/), pour
 # Windows et Linux, avec le même numéro de version.
 #
+# macOS (aperçu) : seulement sur demande, avec [macos] dans le message du
+# commit poussé sur main (ou l'option du lancement manuel). Il est ajouté à
+# la Release une fois Windows publié, sans jamais la bloquer. Android : pas
+# de build possible (GPUI n'a pas de version Android).
+#
 # Pousser sans publier : ajouter [skip ci] au message du commit.
 
 on:
@@ -27,6 +32,11 @@ on:
       - "docs/**"
       - ".github/workflows/ci.yml"
   workflow_dispatch:
+    inputs:
+      macos:
+        description: "Construire aussi l'aperçu macOS"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -181,6 +191,7 @@ jobs:
           path: dist
 
       # TitanFox retrouve TitanFox-windows-x64.zip par son nom pour se mettre à jour.
+      # macOS s'ajoute ensuite (job « macos-publish »).
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
@@ -192,4 +203,92 @@ jobs:
             dist/TitanFox-windows-x64.zip
             dist/titanfox-sync-windows-x64.exe
             dist/titanfox-sync-linux-x64
+          fail_on_unmatched_files: true
+
+  # --- macOS (aperçu, sur demande) -------------------------------------------
+  macos:
+    name: macOS Apple Silicon (aperçu)
+    needs: prepare
+    if: needs.prepare.outputs.skip != 'true' && (contains(github.event.head_commit.message, '[macos]') || inputs.macos)
+    runs-on: macos-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-info
+          path: release
+
+      - name: Version ${{ needs.prepare.outputs.version }}
+        run: |
+          version='${{ needs.prepare.outputs.version }}'
+          perl -0pi -e "s/^version = \".*?\"/version = \"$version\"/m" shell/Cargo.toml
+          grep -q "^version = \"$version\"" shell/Cargo.toml
+          cp release/CHANGELOG.md CHANGELOG.md
+
+      - name: Toolchain Rust
+        run: rustup show
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            engine -> ../target
+
+      # Interface GPUI et moteur Servo (le moteur WebView2 n'existe que sous Windows).
+      - name: Build
+        run: |
+          cargo build --release -p titanfox
+          cargo build --release --manifest-path engine/Cargo.toml
+
+      - name: Application TitanFox.app
+        run: |
+          version='${{ needs.prepare.outputs.version }}'
+          contents=dist/TitanFox.app/Contents
+          mkdir -p "$contents/MacOS"
+          cp target/release/titanfox target/release/titanfox-engine "$contents/MacOS/"
+          cat > "$contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>TitanFox</string>
+            <key>CFBundleDisplayName</key><string>TitanFox</string>
+            <key>CFBundleIdentifier</key><string>io.github.loicdelaunay.titanfox</string>
+            <key>CFBundleExecutable</key><string>titanfox</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>$version</string>
+            <key>CFBundleVersion</key><string>$version</string>
+            <key>LSMinimumSystemVersion</key><string>12.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+          # Signature locale (ad hoc) : macOS lance l'application après « Ouvrir quand même ».
+          codesign --force --deep --sign - dist/TitanFox.app
+          (cd dist && ditto -c -k --keepParent TitanFox.app ../TitanFox-macos-arm64.zip)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: titanfox-macos
+          path: TitanFox-macos-arm64.zip
+          if-no-files-found: error
+
+  macos-publish:
+    name: Publication macOS
+    needs: [prepare, publish, macos]
+    if: always() && needs.publish.result == 'success' && needs.macos.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: titanfox-macos
+          path: dist
+
+      # Ajoute l'archive à la Release déjà publiée (notes inchangées).
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          files: dist/TitanFox-macos-arm64.zip
           fail_on_unmatched_files: true
