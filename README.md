@@ -90,6 +90,23 @@ Et bien plus encore, **directement intégré sans extension à ajouter** :
 - **Au choix, en détail** : historique (et son ancienneté), favoris, réglages, zoom et autorisations des sites, applications installées.
 - **Compte créé depuis le navigateur** (inscription libre, sur invitation ou fermée), clé de secours en cas d'oubli du mot de passe.
 
+### 6. Sur Android aussi
+
+L'application Android (Android 12 et plus) reprend l'esprit de Chrome sur
+téléphone avec les couleurs de TitanFox : barre d'outils teintée de la
+couleur du site, onglets en grille, en barre ou sur le côté, barre
+d'adresse en haut ou en bas.
+
+- **Téléphones pliables** : une disposition propre à l'écran déplié, le
+  mode table (page en haut, commandes en bas quand le téléphone est posé à
+  moitié plié) et le mode livre (onglets à gauche, page à droite).
+- **Synchronisation** avec votre serveur, comme sur ordinateur : onglets
+  des autres appareils, sessions, historique, favoris et réglages.
+- **Mises à jour intégrées** depuis GitHub.
+
+L'APK `TitanFox-android.apk` est joint aux versions construites pour
+Android (page des Releases).
+
 ## Comparatif : TitanFox vs Chrome vs Firefox vs Brave
 
 | Fonctionnalité | **TitanFox 0.4** | **Google Chrome** | **Mozilla Firefox** | **Brave** |

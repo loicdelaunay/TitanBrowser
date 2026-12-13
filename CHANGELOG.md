@@ -3,6 +3,21 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.0 — 2026-12-13
+
+TitanFox arrive sur **Android** : une application native aux couleurs de
+TitanFox, pensée comme Chrome sur téléphone, qui s'adapte aux tablettes et
+aux téléphones pliables, et se synchronise avec votre serveur comme sur
+ordinateur.
+
+### Nouveautés
+- Application Android (Android 12 et plus) : moteur WebView d'Android, interface Material 3 avec la même palette que l'ordinateur ou les couleurs du fond d'écran, barre d'outils teintée de la couleur du site.
+- Onglets en grille, en barre (en haut ou en bas) ou sur le côté ; barre d'adresse en haut ou en bas.
+- Téléphones pliables : disposition propre à l'écran déplié, mode table (page en haut, commandes en bas) et mode livre (onglets à gauche, page à droite).
+- Onglets privés, page Nouvel onglet avec raccourcis, suggestions de recherche, recherche dans la page, version pour ordinateur, ajout à l'écran d'accueil, navigateur par défaut.
+- Synchronisation : connexion ou création de compte depuis le téléphone, onglets des autres appareils, sessions, instantanés, envoi d'onglets ; même chiffrement de bout en bout que sur ordinateur.
+- Mises à jour intégrées : l'application trouve la nouvelle version sur GitHub, la télécharge et propose de l'installer.
+
 ## 0.4.3 — 2026-12-13
 
 TitanFox se **synchronise sur votre propre serveur** : onglets, historique,

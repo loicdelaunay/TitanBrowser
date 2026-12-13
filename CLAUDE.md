@@ -8,7 +8,7 @@
 ## Plateformes
 - Par défaut, chaque Release ne construit que Windows (et le serveur de synchronisation, Windows et Linux).
 - macOS (aperçu) seulement sur demande explicite (« build pour macOS ») : fusionner dans `main` avec `git merge --no-ff develop` et un message contenant `[macos]`. Le job s'ajoute à la Release sans la bloquer.
-- Android : impossible tant que GPUI n'a pas de version Android (il faudrait une application Android dédiée) ; le dire plutôt que de lancer un build.
+- Android (application dédiée, dossier `android/`) seulement sur demande explicite (« build pour Android ») : comme macOS, `git merge --no-ff develop` avec `[android]` dans le message (les deux peuvent se cumuler). L'APK s'ajoute à la Release sans la bloquer ; il faut les secrets `ANDROID_KEYSTORE` et `ANDROID_KEYSTORE_PASSWORD` (voir `android/README.md`).
 
 ## Versions
 - Sans rien changer, chaque Release prend la dernière version publiée + 1 (`0.4.1` → `0.4.2`) et ses notes sont la liste des commits.
