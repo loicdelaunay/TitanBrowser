@@ -7605,6 +7605,7 @@ dependencies = [
  "titanfox-core",
  "titanfox-downloads",
  "titanfox-ipc",
+ "titanfox-pages",
  "unicode-segmentation",
  "ureq",
  "url",
@@ -7644,6 +7645,8 @@ dependencies = [
  "serde",
  "serde_json",
  "titanfox-core",
+ "titanfox-ipc",
+ "titanfox-pages",
  "uniffi",
 ]
 
@@ -7664,10 +7667,9 @@ dependencies = [
 name = "titanfox-host"
 version = "0.4.0"
 dependencies = [
- "adblock",
  "log",
  "titanfox-ipc",
- "ureq",
+ "titanfox-pages",
  "url",
  "windows-sys 0.101.0",
  "winit",
@@ -7682,6 +7684,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "titanfox-pages"
+version = "0.4.0"
+dependencies = [
+ "adblock",
+ "serde",
+ "serde_json",
+ "titanfox-ipc",
+ "ureq",
+ "url",
+]
+
+[[package]]
 name = "titanfox-webview"
 version = "0.4.0"
 dependencies = [
@@ -7693,6 +7707,7 @@ dependencies = [
  "serde_json",
  "titanfox-host",
  "titanfox-ipc",
+ "titanfox-pages",
  "ureq",
  "url",
  "webview2-com",

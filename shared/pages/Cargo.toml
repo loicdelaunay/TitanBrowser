@@ -1,0 +1,17 @@
+[package]
+name = "titanfox-pages"
+version = "0.4.0"
+edition = "2024"
+license = "MPL-2.0"
+description = "Contenu des pages de TitanFox, commun à tous les moteurs (WebView2, Servo, Android) : bloqueur de publicités, scripts injectés (mode sombre, anti-flash, confidentialité) et catalogue des listes de filtres."
+
+[dependencies]
+titanfox-ipc = { path = "../ipc" }
+# Sans la feature « single-thread » : le moteur de filtrage est construit dans
+# un thread de travail puis envoyé au thread qui filtre.
+adblock = { version = "0.13", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
+# Le TLS est choisi par chaque moteur : Servo installe déjà aws-lc-rs.
+ureq = { version = "3", default-features = false, features = ["gzip"] }
+url = "2.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

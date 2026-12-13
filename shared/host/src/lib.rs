@@ -3,7 +3,7 @@
 //! (`titanfox-webview`). Tous deux affichent les pages dans une fenêtre posée
 //! sur celle du shell et obéissent au même protocole (`titanfox-ipc`).
 
-pub mod blocker;
+pub use titanfox_pages::blocker;
 pub mod config;
 pub mod ipc;
 pub mod links;
