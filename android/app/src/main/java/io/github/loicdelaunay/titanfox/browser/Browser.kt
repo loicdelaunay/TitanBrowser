@@ -158,10 +158,12 @@ class Browser(
         tab.error = null
         tab.url = url
         if (url == NEW_TAB_URL) {
-            destroyPage(tab)
+            // La page reste en mémoire derrière la page Nouvel onglet : « Retour » y revient.
+            tab.webView?.onPause()
             tab.title = ""
             tab.favicon = null
             tab.themeColor = null
+            tab.loading = false
         } else {
             tab.webView?.loadUrl(url)
         }
@@ -175,6 +177,15 @@ class Browser(
             return true
         }
         val view = tab.webView
+        // Page Nouvel onglet ouverte par « Accueil » : retour à la page d'avant.
+        if (tab.isNewTab && view != null && !view.url.isNullOrEmpty()) {
+            tab.url = view.url!!
+            tab.title = view.title.orEmpty()
+            tab.favicon = view.favicon
+            view.onResume()
+            changed()
+            return true
+        }
         if (view != null && view.canGoBack()) {
             view.goBack()
             return true

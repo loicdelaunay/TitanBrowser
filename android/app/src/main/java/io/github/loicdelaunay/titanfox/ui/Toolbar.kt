@@ -108,7 +108,13 @@ fun Toolbar(
                 }
                 AddressField(model, ui, tab, colors, wide, Modifier.weight(1f))
                 if (!ui.editing) {
-                    if (showTabsButton) TabsCountButton(browser.tabs.count { it.incognito == (tab?.incognito == true) }) { ui.open(Screen.TABS) }
+                    if (showTabsButton) {
+                        TabsCountButton(browser.tabs.count { it.incognito == (tab?.incognito == true) }) {
+                            tab?.let(browser::captureThumbnail)
+                            ui.privateTabs = tab?.incognito == true
+                            ui.open(Screen.TABS)
+                        }
+                    }
                     Box {
                         TfIconButton(R.drawable.ic_more_vert, "Menu", { ui.menuOpen = true })
                         BrowserMenu(model, ui, tab, wide)

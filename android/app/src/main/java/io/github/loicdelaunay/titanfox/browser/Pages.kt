@@ -26,6 +26,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.ProfileStore
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -64,6 +65,7 @@ internal object Pages {
         // Le profil (navigation privée) doit être choisi avant tout autre appel.
         if (tab.incognito && browser.incognitoSupported) {
             try {
+                ProfileStore.getInstance().getOrCreateProfile(INCOGNITO_PROFILE)
                 WebViewCompat.setProfile(view, INCOGNITO_PROFILE)
             } catch (_: IllegalStateException) {
                 // Profil indisponible : l'onglet reste séparé de l'historique et de la synchronisation.
