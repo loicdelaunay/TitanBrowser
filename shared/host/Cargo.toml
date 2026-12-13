@@ -8,11 +8,8 @@ description = "Code commun aux processus moteurs de TitanFox (Servo et WebView d
 [dependencies]
 titanfox-ipc = { path = "../ipc" }
 winit = "0.30.13"
-# Sans la feature « single-thread » : le moteur de filtrage est construit dans
-# un thread de travail puis envoyé au thread principal.
-adblock = { version = "0.13", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
-# Le TLS est choisi par chaque moteur : Servo installe déjà aws-lc-rs.
-ureq = { version = "3", default-features = false, features = ["gzip"] }
+# Bloqueur de publicités, commun avec Android (réexporté : `titanfox_host::blocker`).
+titanfox-pages = { path = "../pages" }
 url = "2.5"
 log = "0.4"
 

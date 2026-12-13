@@ -217,6 +217,40 @@ Le travail courant se fait sur `develop` (testée et compilée par le workflow `
 
 ---
 
+### Application Android (`android/`, `shared/core-ffi/`)
+
+- Application native Kotlin + Jetpack Compose (Material 3), une seule
+  activité ; moteur : la WebView d'Android (Chromium mis à jour par le
+  Play Store). GPUI n'ayant pas de version Android, l'interface est
+  propre à Android mais suit la même direction artistique : palette
+  calculée par `material-colors` dans le cœur Rust (fonction `palette`),
+  icônes Material Symbols de `shell/assets/icons` converties en vecteurs,
+  cadre teinté de la couleur du site (12 % en clair, 16 % en sombre).
+- `shared/core-ffi` expose `titanfox-core` à Kotlin avec UniFFI 0.33
+  (JNA) : base locale (historique, favoris, session), cycles de
+  synchronisation en JSON (`sync_cycle`), comptes, temps réel
+  (`LiveConnection` avec rappel Kotlin). Gradle compile la bibliothèque
+  avec `cargo-ndk` (profil `android` : symboles gardés pour que UniFFI y
+  lise ses métadonnées, retirés à l'empaquetage) et génère les liaisons.
+- Dispositions : largeur ≥ 600 dp = écran large ; position du pliable lue
+  par Jetpack WindowManager (`FoldingFeature`) : mode table si la
+  charnière est horizontale et à moitié ouverte, mode livre si elle est
+  verticale.
+- Pages : une WebView par onglet, six au plus en mémoire (les autres
+  s'endorment avec `saveState`) ; onglets privés dans un profil WebView
+  séparé (`MULTI_PROFILE`) ; agent utilisateur sans les marques de
+  WebView pour que les connexions Google acceptent l'application.
+- Bloqueur et script des pages : `shared/pages` (`titanfox-pages`), le
+  code de l'ordinateur. Le bloqueur filtre dans `shouldInterceptRequest`
+  (type de ressource d'après `Sec-Fetch-Dest`, `Accept` ou l'extension) ;
+  le script (mode sombre, anti-flash, confidentialité, couleur de thème) est
+  enregistré par `addDocumentStartJavaScript` et répond par
+  `addWebMessageListener` (`window.ipc.postMessage`, comme `wry`).
+- Compte chiffré par une clé AES-GCM du Keystore d'Android.
+- Mises à jour : dernière Release contenant `TitanFox-android.apk`,
+  installée par `PackageInstaller` (même clé de signature obligatoire).
+- Construction, signature et publication : `android/README.md`.
+
 ## 8. Dépendances clés & feuille de route technique
 
 ### Principales crates utilisées

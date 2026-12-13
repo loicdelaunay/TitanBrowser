@@ -1,0 +1,31 @@
+[package]
+name = "titanfox-core-ffi"
+version = "0.4.0"
+edition = "2024"
+license = "MPL-2.0"
+description = "Pont entre le cœur partagé de TitanFox (titanfox-core) et l'application Android (Kotlin, via UniFFI)."
+
+[lib]
+name = "titanfox_core_ffi"
+crate-type = ["cdylib", "lib"]
+
+[[bin]]
+# Génère les liaisons Kotlin : cargo run -p titanfox-core-ffi --bin uniffi-bindgen -- generate …
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+titanfox-core = { path = "../core" }
+titanfox-pages = { path = "../pages" }
+titanfox-ipc = { path = "../ipc" }
+uniffi = "0.33"
+anyhow = "1"
+futures = "0.3"
+log = "0.4"
+material-colors = "0.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

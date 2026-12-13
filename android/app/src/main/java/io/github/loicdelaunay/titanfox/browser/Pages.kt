@@ -1,0 +1,409 @@
+package io.github.loicdelaunay.titanfox.browser
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.DownloadManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.net.Uri
+import android.net.http.SslError
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.os.Message
+import android.view.View
+import java.io.ByteArrayInputStream
+import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
+import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
+import android.webkit.URLUtil
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.webkit.ProfileStore
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import io.github.loicdelaunay.titanfox.AppSettings
+
+/** Fabrique et réglages des WebView, et ce que les pages demandent. */
+internal object Pages {
+    private var mobileAgent: String? = null
+    private var desktopAgent: String? = null
+
+    /**
+     * Agent utilisateur : celui de Chrome pour Android, sans les marques de
+     * WebView (« ; wv », « Version/4.0 ») que certains services de connexion
+     * refusent (« ce navigateur n'est pas sécurisé »).
+     */
+    private fun agents(context: Context): Pair<String, String> {
+        mobileAgent?.let { return it to desktopAgent!! }
+        val default = runCatching { WebSettings.getDefaultUserAgent(context) }.getOrDefault("")
+        val mobile = default.replace("; wv)", ")").replace(Regex(""" Version/\d+(\.\d+)*"""), "")
+        val chrome = Regex("""Chrome/(\d+)""").find(default)?.groupValues?.get(1) ?: "140"
+        val desktop = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chrome.0.0.0 Safari/537.36"
+        mobileAgent = mobile
+        desktopAgent = desktop
+        return mobile to desktop
+    }
+
+    fun applyUserAgent(view: WebView, desktop: Boolean) {
+        val (mobile, computer) = agents(view.context)
+        view.settings.userAgentString = if (desktop) computer else mobile
+        view.settings.useWideViewPort = true
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    fun create(context: Context, tab: Tab, browser: Browser, settings: AppSettings): WebView {
+        val view = WebView(context)
+        // Le profil (navigation privée) doit être choisi avant tout autre appel.
+        if (tab.incognito && browser.incognitoSupported) {
+            try {
+                ProfileStore.getInstance().getOrCreateProfile(INCOGNITO_PROFILE)
+                WebViewCompat.setProfile(view, INCOGNITO_PROFILE)
+            } catch (_: IllegalStateException) {
+                // Profil indisponible : l'onglet reste séparé de l'historique et de la synchronisation.
+            }
+        }
+        view.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            setSupportMultipleWindows(true)
+            javaScriptCanOpenWindowsAutomatically = true
+            loadWithOverviewMode = true
+            useWideViewPort = true
+            builtInZoomControls = true
+            displayZoomControls = false
+            setSupportZoom(true)
+            mediaPlaybackRequiresUserGesture = true
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            allowFileAccess = false
+            allowContentAccess = true
+            setGeolocationEnabled(true)
+        }
+        applyUserAgent(view, tab.desktopMode)
+        // Le mode sombre des pages est celui de TitanFox (script) : pas celui de la WebView.
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(view.settings, false)
+        }
+        // Clés d'accès (passkeys) des sites, par le gestionnaire choisi dans Android
+        // (Google, Bitwarden…) ; certains gestionnaires n'acceptent que les navigateurs qu'ils ont validés.
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_AUTHENTICATION)) {
+            WebSettingsCompat.setWebAuthenticationSupport(view.settings, WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_FOR_BROWSER)
+        }
+        browser.content?.let { installScript(view, tab, it) }
+        // Messages du script des pages (couleur de thème, rapport du mode sombre).
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(view, "ipc", setOf("*")) { _, message, _, isMainFrame, _ ->
+                val data = message.data
+                if (isMainFrame && data != null) browser.onPageMessage(tab, data)
+            }
+        }
+        CookieManager.getInstance().setAcceptThirdPartyCookies(view, settings.thirdPartyCookies)
+        view.webViewClient = PageClient(tab, browser)
+        view.webChromeClient = ChromeClient(tab, browser)
+        view.setDownloadListener { url, agent, disposition, mime, _ -> download(view.context, browser, url, agent, disposition, mime) }
+        view.setFindListener { current, total, _ -> browser.onFindResult(if (total == 0) 0 else current + 1, total) }
+        view.setOnScrollChangeListener { v, _, y, _, oldY -> browser.onScroll(v as WebView, y - oldY, y) }
+        view.setOnLongClickListener { longPress(view, tab, browser) }
+        view.isVerticalScrollBarEnabled = true
+        return view
+    }
+
+    /** Script de chaque document, exécuté avant son premier rendu (remplace l'ancien). */
+    fun installScript(view: WebView, tab: Tab, content: ContentFilter) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+        tab.scriptHandler?.remove()
+        tab.scriptHandler = content.script.takeIf { it.isNotEmpty() }?.let { WebViewCompat.addDocumentStartJavaScript(view, it, setOf("*")) }
+    }
+
+    /** Appui long : menu des liens et des images (comme Chrome). */
+    private fun longPress(view: WebView, tab: Tab, browser: Browser): Boolean {
+        val hit = view.hitTestResult
+        when (hit.type) {
+            WebView.HitTestResult.SRC_ANCHOR_TYPE -> {
+                browser.linkMenu = LinkMenu(hit.extra, null, tab.incognito)
+                return true
+            }
+            WebView.HitTestResult.IMAGE_TYPE -> {
+                browser.linkMenu = LinkMenu(null, hit.extra, tab.incognito)
+                return true
+            }
+            WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> {
+                val image = hit.extra
+                val message = Handler(Looper.getMainLooper()) { msg ->
+                    val link = msg.data.getString("url")
+                    browser.linkMenu = LinkMenu(link, image, tab.incognito)
+                    true
+                }.obtainMessage()
+                view.requestFocusNodeHref(message)
+                return true
+            }
+        }
+        return false
+    }
+
+    fun download(context: Context, browser: Browser, url: String, agent: String, disposition: String?, mime: String?) {
+        if (!url.startsWith("http")) {
+            browser.messages.tryEmit("Ce téléchargement n'est pas pris en charge.")
+            return
+        }
+        runCatching {
+            val name = URLUtil.guessFileName(url, disposition, mime)
+            val request = DownloadManager.Request(Uri.parse(url))
+                .setTitle(name)
+                .setMimeType(mime)
+                .addRequestHeader("User-Agent", agent)
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
+            CookieManager.getInstance().getCookie(url)?.let { request.addRequestHeader("Cookie", it) }
+            context.getSystemService(DownloadManager::class.java).enqueue(request)
+            browser.messages.tryEmit("Téléchargement de « $name »…")
+        }.onFailure { browser.messages.tryEmit("Téléchargement impossible : ${it.message}") }
+    }
+
+    /** Couleur CSS simple (#rgb, #rrggbb, rgb(), nom) en ARGB, sinon null. */
+    fun parseCssColor(value: String): Int? {
+        val text = value.trim().trim('"').trim().lowercase()
+        if (text.isEmpty()) return null
+        Regex("""^#([0-9a-f]{3})$""").find(text)?.let { m ->
+            val (r, g, b) = m.groupValues[1].map { "$it$it".toInt(16) }
+            return Color.rgb(r, g, b)
+        }
+        Regex("""^rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)""").find(text)?.let { m ->
+            val (r, g, b) = m.groupValues.drop(1).map { it.toInt().coerceIn(0, 255) }
+            return Color.rgb(r, g, b)
+        }
+        return runCatching { Color.parseColor(text) }.getOrNull()?.let { it or (0xFF shl 24) }
+    }
+
+    /** Couleur dominante d'une icône (à défaut de couleur de thème du site). */
+    fun faviconColor(icon: Bitmap): Int? {
+        val small = Bitmap.createScaledBitmap(icon, 16, 16, true)
+        var r = 0L
+        var g = 0L
+        var b = 0L
+        var weight = 0L
+        for (y in 0 until 16) for (x in 0 until 16) {
+            val p = small.getPixel(x, y)
+            if (Color.alpha(p) < 200) continue
+            val hsv = FloatArray(3)
+            Color.colorToHSV(p, hsv)
+            // Les couleurs vives comptent plus que le blanc, le noir et les gris.
+            val w = (hsv[1] * hsv[2] * 100).toLong() + 1
+            r += Color.red(p) * w
+            g += Color.green(p) * w
+            b += Color.blue(p) * w
+            weight += w
+        }
+        if (weight < 200) return null
+        return Color.rgb((r / weight).toInt(), (g / weight).toInt(), (b / weight).toInt())
+    }
+
+    const val THEME_COLOR_JS =
+        "(function(){var m=document.querySelectorAll('meta[name=\"theme-color\"]');" +
+            "for(var i=0;i<m.length;i++){var q=m[i].getAttribute('media');" +
+            "if(!q||window.matchMedia(q).matches)return m[i].content;}return '';})()"
+}
+
+private class PageClient(private val tab: Tab, private val browser: Browser) : WebViewClient() {
+    /** Page qui émet les requêtes (exceptions du bloqueur, requêtes tierces). */
+    @Volatile private var page: String = tab.url
+
+    /** Bloqueur de publicités : appelé depuis les fils réseau de la WebView. */
+    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+        val url = request.url.toString()
+        if (request.isForMainFrame) {
+            page = url
+            return null
+        }
+        if (!url.startsWith("http")) return null
+        val content = browser.content ?: return null
+        val headers = request.requestHeaders
+        val accept = headers["Accept"] ?: headers["accept"].orEmpty()
+        val dest = headers["Sec-Fetch-Dest"] ?: headers["sec-fetch-dest"].orEmpty()
+        if (!content.shouldBlock(url, page, accept, dest)) return null
+        val media = dest == "image" || dest == "iframe" || accept.startsWith("image/") || accept.startsWith("text/html")
+        browser.onBlocked(tab, url, media)
+        return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+    }
+
+    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+        val uri = request.url
+        when (uri.scheme?.lowercase()) {
+            "http", "https" -> {
+                // Paramètres de pistage (utm_…, fbclid…) retirés des liens suivis, comme sur ordinateur.
+                val cleaned = if (request.isForMainFrame && !request.isRedirect) browser.content?.clean(uri.toString()) else null
+                if (cleaned != null && cleaned != uri.toString()) {
+                    view.loadUrl(cleaned)
+                    return true
+                }
+                return false
+            }
+            "about", "data", "javascript", "blob", "file" -> return false
+        }
+        // Autre application (mail, téléphone, intent://) : seulement après un geste
+        // de l'utilisateur ou une redirection (retour de connexion), comme Chrome.
+        if (!request.hasGesture() && !request.isRedirect) return true
+        val host = browser.host ?: return true
+        if (uri.scheme.equals("intent", ignoreCase = true)) {
+            val intent = runCatching { Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME) }.getOrNull() ?: return true
+            intent.addCategory(Intent.CATEGORY_BROWSABLE)
+            intent.component = null
+            intent.selector = null
+            if (host.openExternal(intent)) return true
+            val fallback = intent.getStringExtra("browser_fallback_url")
+            if (fallback != null && (fallback.startsWith("https://") || fallback.startsWith("http://"))) {
+                view.loadUrl(fallback)
+            } else if (intent.`package` != null) {
+                host.openExternal(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=${intent.`package`}")))
+            }
+            return true
+        }
+        if (!host.openExternal(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))) {
+            browser.messages.tryEmit("Aucune application ne sait ouvrir ce lien.")
+        }
+        return true
+    }
+
+    override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+        page = url
+        tab.blocked = 0
+        tab.pageIsDark = false
+        tab.darkApplied = false
+        // WebView trop ancienne pour les scripts de document : injecté au plus tôt ici.
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            browser.content?.script?.takeIf { it.isNotEmpty() }?.let { view.evaluateJavascript(it, null) }
+        }
+        tab.url = url
+        tab.loading = true
+        tab.error = null
+        tab.themeColor = null
+        tab.favicon = favicon
+        if (view === browser.active?.webView) browser.barsHidden = false
+        browser.changed()
+    }
+
+    override fun onPageFinished(view: WebView, url: String) {
+        tab.loading = false
+        tab.canGoBack = view.canGoBack()
+        tab.canGoForward = view.canGoForward()
+        view.evaluateJavascript(Pages.THEME_COLOR_JS) { value ->
+            val color = value?.let(Pages::parseCssColor)
+            tab.themeColor = color ?: tab.favicon?.let(Pages::faviconColor)
+        }
+        browser.onVisited(tab)
+        browser.changed()
+    }
+
+    override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+        if (tab.url != url) {
+            tab.url = url
+            browser.changed()
+        }
+        tab.canGoBack = view.canGoBack()
+        tab.canGoForward = view.canGoForward()
+    }
+
+    @SuppressLint("WebViewClientOnReceivedSslError")
+    override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+        handler.cancel()
+        tab.error = "Connexion non sécurisée : le certificat de ${Uri.parse(error.url).host ?: "ce site"} n'est pas valable."
+    }
+
+    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+        browser.onCrashed(view)
+        return true
+    }
+}
+
+private class ChromeClient(private val tab: Tab, private val browser: Browser) : WebChromeClient() {
+    override fun onProgressChanged(view: WebView, newProgress: Int) {
+        tab.progress = newProgress
+        tab.loading = newProgress < 100
+    }
+
+    override fun onReceivedTitle(view: WebView, title: String?) {
+        tab.title = title.orEmpty()
+        browser.onTitle(tab)
+    }
+
+    override fun onReceivedIcon(view: WebView, icon: Bitmap?) {
+        tab.favicon = icon
+        if (tab.themeColor == null && icon != null) tab.themeColor = Pages.faviconColor(icon)
+    }
+
+    /** Fenêtre surgissante (connexion Google, paiement…) : un onglet, comme Chrome. */
+    override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
+        if (!isUserGesture) {
+            browser.messages.tryEmit("Fenêtre surgissante bloquée.")
+            return false
+        }
+        val child = browser.newTab(url = "", select = true, incognito = tab.incognito, openerId = tab.id)
+        val page = browser.pageFor(child, view.context, blank = true) ?: return false
+        (resultMsg.obj as WebView.WebViewTransport).webView = page
+        resultMsg.sendToTarget()
+        return true
+    }
+
+    override fun onCloseWindow(window: WebView) {
+        browser.tabOf(window)?.let { browser.close(it, remember = false) }
+    }
+
+    override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+        val host = browser.host ?: return callback.onCustomViewHidden()
+        browser.fullscreen = true
+        host.showFullscreen(view, callback)
+    }
+
+    override fun onHideCustomView() {
+        browser.fullscreen = false
+        browser.host?.hideFullscreen()
+    }
+
+    override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean =
+        browser.host?.chooseFiles(params, callback) ?: false
+
+    override fun onPermissionRequest(request: PermissionRequest) {
+        val wanted = request.resources.toSet()
+        val granted = mutableListOf<String>()
+        val android = mutableListOf<String>()
+        val labels = mutableListOf<String>()
+        if (PermissionRequest.RESOURCE_VIDEO_CAPTURE in wanted) {
+            granted += PermissionRequest.RESOURCE_VIDEO_CAPTURE
+            android += Manifest.permission.CAMERA
+            labels += "la caméra"
+        }
+        if (PermissionRequest.RESOURCE_AUDIO_CAPTURE in wanted) {
+            granted += PermissionRequest.RESOURCE_AUDIO_CAPTURE
+            android += Manifest.permission.RECORD_AUDIO
+            labels += "le micro"
+        }
+        // Vidéos protégées (DRM) : accordé, comme dans Chrome.
+        if (PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID in wanted) granted += PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
+        if (labels.isEmpty()) {
+            if (granted.isEmpty()) request.deny() else request.grant(granted.toTypedArray())
+            return
+        }
+        browser.permissionPrompt = PermissionPrompt(request.origin.host ?: request.origin.toString(), labels.joinToString(" et "), android.toTypedArray()) { ok ->
+            if (ok) request.grant(granted.toTypedArray()) else request.deny()
+        }
+    }
+
+    override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) {
+        val host = Uri.parse(origin).host ?: origin
+        browser.permissionPrompt = PermissionPrompt(
+            host,
+            "votre position",
+            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+        ) { ok -> callback.invoke(origin, ok, false) }
+    }
+}

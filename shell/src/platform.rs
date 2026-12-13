@@ -8,21 +8,8 @@
 use std::path::{Path, PathBuf};
 
 use gpui::Window;
-use serde::{Deserialize, Serialize};
 
-/// GPU demandé pour TitanFox. Le système applique ce choix au lancement des
-/// processus : il prend effet au prochain démarrage du navigateur.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum GpuPreference {
-    /// Laisser le système choisir.
-    #[default]
-    Auto,
-    /// GPU économe (en général le circuit intégré).
-    PowerSaving,
-    /// GPU le plus puissant (en général la carte dédiée).
-    HighPerformance,
-}
+pub use titanfox_core::store::GpuPreference;
 
 #[cfg(windows)]
 mod imp {
@@ -261,6 +248,7 @@ mod imp {
         arguments: &str,
         icon: &Path,
         description: &str,
+        app_user_model_id: Option<&str>,
     ) -> anyhow::Result<()> {
         use windows::Win32::System::Com::{
             CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
@@ -282,7 +270,89 @@ mod imp {
             }
             link.SetIconLocation(&HSTRING::from(icon.as_os_str()), 0)?;
             link.SetDescription(&HSTRING::from(description))?;
+            // Même identité que la fenêtre de l'application : le raccourci et
+            // la fenêtre ouverte forment un seul bouton dans la barre des tâches.
+            if let Some(id) = app_user_model_id {
+                use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+                use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
+                let store: IPropertyStore = link.cast()?;
+                let mut value = string_variant(id);
+                store.SetValue(&PKEY_AppUserModel_ID, &value)?;
+                let _ = windows::Win32::System::Com::StructuredStorage::PropVariantClear(&mut value);
+                store.Commit()?;
+            }
             link.cast::<IPersistFile>()?.Save(&HSTRING::from(path.as_os_str()), true)?;
+        }
+        Ok(())
+    }
+
+    /// Chaîne dans un PROPVARIANT (VT_LPWSTR), à libérer par `PropVariantClear`.
+    ///
+    /// # Safety
+    /// La mémoire de la chaîne est allouée par COM ; l'appelant libère la variante.
+    unsafe fn string_variant(value: &str) -> windows::Win32::System::Com::StructuredStorage::PROPVARIANT {
+        use windows::Win32::System::Com::CoTaskMemAlloc;
+        use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+        use windows::Win32::System::Variant::VT_LPWSTR;
+        use windows::core::PWSTR;
+
+        let wide: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut variant = PROPVARIANT::default();
+        // SAFETY: tampon alloué à la bonne taille puis rempli ; la variante
+        // en devient propriétaire.
+        unsafe {
+            let buffer = CoTaskMemAlloc(wide.len() * 2).cast::<u16>();
+            if buffer.is_null() {
+                return variant;
+            }
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), buffer, wide.len());
+            let inner = &mut *variant.Anonymous.Anonymous;
+            inner.vt = VT_LPWSTR;
+            inner.Anonymous.pwszVal = PWSTR(buffer);
+        }
+        variant
+    }
+
+    /// Fenêtre d'une application web : identité propre dans la barre des
+    /// tâches (bouton séparé du navigateur, avec l'icône de l'application),
+    /// et épinglage autonome : le raccourci épinglé relance l'application.
+    pub fn set_app_identity(window: isize, app_user_model_id: &str, relaunch: &str, name: &str, icon: &Path, icon_png: &[u8]) -> anyhow::Result<()> {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::Storage::EnhancedStorage::{
+            PKEY_AppUserModel_ID, PKEY_AppUserModel_RelaunchCommand, PKEY_AppUserModel_RelaunchDisplayNameResource,
+            PKEY_AppUserModel_RelaunchIconResource,
+        };
+        use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
+        use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateIconFromResourceEx, ICON_BIG, ICON_SMALL, LR_DEFAULTCOLOR, SendMessageW, WM_SETICON,
+        };
+
+        let hwnd = HWND(window as *mut core::ffi::c_void);
+        let icon_resource = format!("{},0", icon.display());
+        // SAFETY: fenêtre vivante de ce processus ; chaque variante est
+        // libérée après usage ; les icônes créées restent à la fenêtre.
+        unsafe {
+            let store: IPropertyStore = SHGetPropertyStoreForWindow(hwnd)?;
+            for (key, value) in [
+                (&PKEY_AppUserModel_ID, app_user_model_id),
+                (&PKEY_AppUserModel_RelaunchCommand, relaunch),
+                (&PKEY_AppUserModel_RelaunchDisplayNameResource, name),
+                (&PKEY_AppUserModel_RelaunchIconResource, icon_resource.as_str()),
+            ] {
+                let mut variant = string_variant(value);
+                let result = store.SetValue(key, &variant);
+                let _ = PropVariantClear(&mut variant);
+                result?;
+            }
+            store.Commit()?;
+            // Icône de la fenêtre (barre de titre, Alt+Tab, barre des tâches) ;
+            // Windows accepte directement une image PNG.
+            for (kind, size) in [(ICON_BIG, 32), (ICON_SMALL, 16)] {
+                if let Ok(handle) = CreateIconFromResourceEx(icon_png, true, 0x0003_0000, size, size, LR_DEFAULTCOLOR) {
+                    SendMessageW(hwnd, WM_SETICON, Some(WPARAM(kind as usize)), Some(LPARAM(handle.0 as isize)));
+                }
+            }
         }
         Ok(())
     }
@@ -486,8 +556,12 @@ mod imp {
         None
     }
 
-    pub fn create_shortcut(_: &Path, _: &Path, _: &str, _: &Path, _: &str) -> anyhow::Result<()> {
+    pub fn create_shortcut(_: &Path, _: &Path, _: &str, _: &Path, _: &str, _: Option<&str>) -> anyhow::Result<()> {
         anyhow::bail!("les raccourcis d'application ne sont pas encore disponibles ici")
+    }
+
+    pub fn set_app_identity(_: isize, _: &str, _: &str, _: &str, _: &Path, _: &[u8]) -> anyhow::Result<()> {
+        Ok(())
     }
 
     pub fn is_default_browser() -> bool {
@@ -541,9 +615,30 @@ pub fn launch_at_login() -> Option<String> {
     imp::launch_at_login()
 }
 
-/// Crée un raccourci (.lnk) vers `target`.
-pub fn create_shortcut(path: &Path, target: &Path, arguments: &str, icon: &Path, description: &str) -> anyhow::Result<()> {
-    imp::create_shortcut(path, target, arguments, icon, description)
+/// Crée un raccourci (.lnk) vers `target`, avec l'identité de barre des
+/// tâches `app_user_model_id` (application web).
+pub fn create_shortcut(
+    path: &Path,
+    target: &Path,
+    arguments: &str,
+    icon: &Path,
+    description: &str,
+    app_user_model_id: Option<&str>,
+) -> anyhow::Result<()> {
+    imp::create_shortcut(path, target, arguments, icon, description, app_user_model_id)
+}
+
+/// Identité de barre des tâches d'une fenêtre d'application web (Windows) :
+/// son propre bouton, son icône, et un épinglage qui relance `relaunch`.
+pub fn set_app_identity(
+    window: isize,
+    app_user_model_id: &str,
+    relaunch: &str,
+    name: &str,
+    icon: &Path,
+    icon_png: &[u8],
+) -> anyhow::Result<()> {
+    imp::set_app_identity(window, app_user_model_id, relaunch, name, icon, icon_png)
 }
 
 /// Lit une valeur « GpuPreference=N; » du registre de Windows.

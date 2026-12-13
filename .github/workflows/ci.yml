@@ -8,6 +8,11 @@ on:
     branches: [develop]
   pull_request:
   workflow_dispatch:
+    inputs:
+      android:
+        description: "Vérifier aussi l'application Android"
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -89,6 +94,53 @@ jobs:
           path: dist
           if-no-files-found: error
 
-  # Android : pas encore de job. GPUI 0.3 n'a pas de backend Android, donc le
-  # shell ne peut pas y être compilé ; seul Servo le peut. Il faudra une
-  # interface dédiée (ou un backend GPUI Android) avant d'ajouter ce build.
+  # Application Android : seulement sur demande ([android] dans le message du
+  # commit, ou l'option du lancement manuel). APK de test (clé de débogage)
+  # et captures d'écran de l'interface (téléphone, pliable déplié, modes
+  # table et livre).
+  android:
+    name: Android
+    if: contains(github.event.head_commit.message, '[android]') || inputs.android
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Toolchain Rust
+        run: |
+          rustup show
+          rustup target add aarch64-linux-android x86_64-linux-android
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: SDK et NDK Android
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses > /dev/null
+          "$sdkmanager" "platforms;android-37.2" "build-tools;37.0.0" "ndk;29.0.14206865" > /dev/null
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android
+
+      - name: Tests du pont Rust
+        run: cargo test -p titanfox-core-ffi
+
+      - name: APK et captures d'écran
+        working-directory: android
+        run: ./gradlew --no-daemon :app:assembleDebug :app:testDebugUnitTest -Proborazzi.test.record=true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TitanFox-android-debug
+          path: |
+            android/app/build/outputs/apk/debug/*.apk
+            android/app/src/test/snapshots/*.png
+          if-no-files-found: error

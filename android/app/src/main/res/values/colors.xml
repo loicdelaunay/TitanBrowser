@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Fond de l'icône : crème chaud, assorti au renard. -->
+    <color name="launcher_background">#FFF6EC</color>
+    <color name="splash_dark">#141218</color>
+    <color name="splash_light">#FEF7FF</color>
+</resources>

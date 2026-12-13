@@ -81,15 +81,33 @@ mod devices {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::settings::{SyncSettings, TabsSync};
+    use std::sync::{Arc, Mutex};
+
     use crate::store::Store;
     use crate::sync::account::Credentials;
-    use crate::sync::data::{self, TabEntry, TabSet};
+    use crate::sync::data::{self, SharedSettings, TabEntry, TabSet};
+    use crate::sync::{SyncSettings, TabsSync};
+
+    /// Réglages partagés d'un appareil simulé.
+    #[derive(Default)]
+    struct Settings(Mutex<serde_json::Value>);
+
+    impl SharedSettings for Settings {
+        fn read(&self) -> anyhow::Result<serde_json::Value> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+
+        fn write(&self, shared: &serde_json::Value) -> anyhow::Result<()> {
+            *self.0.lock().unwrap() = shared.clone();
+            Ok(())
+        }
+    }
     use crate::sync::engine::{self, Effect, Input, LocalTab, MirrorState, Outgoing, Output};
 
     /// Un appareil simulé : son profil, sa base et sa connexion.
     struct Device {
         dir: PathBuf,
+        shared: Arc<Settings>,
         credentials: Credentials,
         settings: SyncSettings,
         mirror: MirrorState,
@@ -101,7 +119,15 @@ mod devices {
         fn new(name: &str, credentials: Credentials) -> Self {
             let dir = std::env::temp_dir().join(format!("titanfox-sync-device-{name}-{}", super::unique_login()));
             std::fs::create_dir_all(&dir).unwrap();
-            Self { dir, credentials, settings: SyncSettings::default(), mirror: MirrorState::default(), tabs: None, mirror_tabs: None }
+            Self {
+                dir,
+                shared: Arc::new(Settings::default()),
+                credentials,
+                settings: SyncSettings::default(),
+                mirror: MirrorState::default(),
+                tabs: None,
+                mirror_tabs: None,
+            }
         }
 
         fn store(&self) -> Store {
@@ -111,7 +137,7 @@ mod devices {
         fn sync(&mut self, pending: Vec<Outgoing>) -> Output {
             let output = engine::run(Input {
                 database: self.dir.join("titanfox.db"),
-                profile_dir: self.dir.clone(),
+                shared_settings: self.shared.clone(),
                 credentials: self.credentials.clone(),
                 settings: self.settings.clone(),
                 device_name: "Essai".into(),

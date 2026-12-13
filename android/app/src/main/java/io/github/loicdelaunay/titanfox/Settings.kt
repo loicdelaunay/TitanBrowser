@@ -1,0 +1,211 @@
+package io.github.loicdelaunay.titanfox
+
+import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+/** Où se place la barre d'adresse. */
+@Serializable
+enum class BarPosition { @SerialName("top") TOP, @SerialName("bottom") BOTTOM }
+
+/** Comment s'affichent les onglets. */
+@Serializable
+enum class TabsLayout {
+    /** Grille plein écran derrière le bouton des onglets (comme Chrome sur téléphone). */
+    @SerialName("grid") GRID,
+
+    /** Barre d'onglets horizontale (comme sur ordinateur et tablette). */
+    @SerialName("strip") STRIP,
+
+    /** Colonne d'onglets sur le côté (onglets verticaux de l'ordinateur). */
+    @SerialName("side") SIDE,
+}
+
+/** Disposition d'un type d'écran : barre d'adresse et onglets. */
+@Serializable
+data class LayoutPrefs(
+    val bar: BarPosition = BarPosition.TOP,
+    val tabs: TabsLayout = TabsLayout.GRID,
+    /** Barre d'onglets (STRIP) : au-dessus ou en dessous de la page. */
+    val tabsPosition: BarPosition = BarPosition.TOP,
+)
+
+/** Réglages de la synchronisation (mêmes clés que `SyncSettings` du cœur Rust). */
+@Serializable
+data class SyncPrefs(
+    val server: String = "",
+    @SerialName("device_name") val deviceName: String = "",
+    /** « off », « devices » ou « mirror ». */
+    val tabs: String = "devices",
+    val history: Boolean = true,
+    @SerialName("history_days") val historyDays: Int = 90,
+    val bookmarks: Boolean = true,
+    val settings: Boolean = true,
+    val sites: Boolean = true,
+    val apps: Boolean = false,
+    val snapshots: Boolean = true,
+    @SerialName("snapshot_minutes") val snapshotMinutes: Int = 60,
+    @SerialName("snapshot_keep") val snapshotKeep: Int = 10,
+    val sessions: Boolean = true,
+)
+
+/** Règle du mode sombre pour un site (comme sur ordinateur). */
+@Serializable
+data class SiteDarkRule(
+    /** « auto », « force_on » ou « force_off ». */
+    val state: String = "auto",
+    val mode: String? = null,
+    val brightness: Int? = null,
+    val contrast: Int? = null,
+    val sepia: Int? = null,
+    val grayscale: Int? = null,
+)
+
+/**
+ * Mode sombre des pages (style Dark Reader) et anti-flashs blancs : mêmes
+ * réglages et même format que sur ordinateur (clé `dark_mode`, synchronisée).
+ */
+@Serializable
+data class DarkModePrefs(
+    /** Mode sombre sur les sites clairs. */
+    val enabled: Boolean = false,
+    /** Ne pas toucher aux sites déjà sombres. */
+    @SerialName("auto_detect_dark") val autoDetectDark: Boolean = true,
+    @SerialName("anti_white_flash") val antiWhiteFlash: Boolean = false,
+    /** « dynamic », « filter », « filter_plus », « static » ou « dim ». */
+    val mode: String = "dynamic",
+    val brightness: Int = 100,
+    val contrast: Int = 100,
+    val sepia: Int = 0,
+    val grayscale: Int = 0,
+    @SerialName("schedule_enabled") val scheduleEnabled: Boolean = false,
+    /** Minutes depuis minuit. */
+    @SerialName("schedule_start_minutes") val scheduleStart: Int = 20 * 60,
+    @SerialName("schedule_end_minutes") val scheduleEnd: Int = 7 * 60,
+    val sites: Map<String, SiteDarkRule> = emptyMap(),
+)
+
+/** Algorithmes du mode sombre (les mêmes que sur ordinateur). */
+val DARK_MODES = listOf(
+    "dynamic" to "Dynamique",
+    "filter" to "Filtre",
+    "filter_plus" to "Filtre+",
+    "static" to "Statique",
+    "dim" to "Atténué",
+)
+
+/** Réglages de l'application (enregistrés en JSON). */
+@Serializable
+data class AppSettings(
+    /** « system », « light » ou « dark ». */
+    val themeMode: String = "system",
+    /** Couleur source 0xRRGGBB ; absente : couleurs du fond d'écran (Material You). */
+    val seed: Int? = null,
+    /** « tonal », « vibrant », « expressive », « neutral » ou « monochrome ». */
+    val style: String = "tonal",
+    /** « standard », « medium » ou « high ». */
+    val contrast: String = "standard",
+    /** Teinter la barre d'outils et l'onglet actif de la couleur du site. */
+    val tabThemeColor: Boolean = true,
+    /** « duck_duck_go », « qwant », « brave », « google » ou « bing ». */
+    val searchEngine: String = "duck_duck_go",
+    val searchSuggestions: Boolean = true,
+    /** Écran étroit : téléphone, ou pliable replié. */
+    val narrow: LayoutPrefs = LayoutPrefs(),
+    /** Écran large (pliable déplié, tablette) : réglages propres, ou ceux de l'écran étroit. */
+    val wideOwnLayout: Boolean = true,
+    val wide: LayoutPrefs = LayoutPrefs(tabs = TabsLayout.STRIP),
+    /** Pliable à moitié ouvert, à plat sur une table : page en haut, commandes en bas. */
+    val tabletop: Boolean = true,
+    /** Pliable ouvert comme un livre : ne rien poser sous la charnière. */
+    val avoidHinge: Boolean = true,
+    /** Masquer les barres en faisant défiler la page vers le bas. */
+    val hideBarsOnScroll: Boolean = true,
+    val restoreSession: Boolean = true,
+    val thirdPartyCookies: Boolean = false,
+    /** Bloqueur de publicités et de traqueurs. */
+    val adblockEnabled: Boolean = true,
+    /** Adresses des listes de filtres ; absentes : celles du catalogue activées par défaut. */
+    val filterLists: List<String>? = null,
+    /** Sites où rien n'est bloqué (noms d'hôte). */
+    val adblockExceptions: List<String> = emptyList(),
+    val darkMode: DarkModePrefs = DarkModePrefs(),
+    /** Confidentialité réglée sur ordinateur (clé `privacy`, reçue par la synchronisation). */
+    val privacy: kotlinx.serialization.json.JsonObject? = null,
+    val updateCheck: Boolean = true,
+    val updateHours: Int = 1,
+    val sync: SyncPrefs = SyncPrefs(),
+) {
+    /** Disposition à appliquer selon la largeur de l'écran. */
+    fun layout(wide: Boolean): LayoutPrefs = if (wide && wideOwnLayout) this.wide else narrow
+
+    /** Adresse de recherche (la requête encodée s'ajoute à la fin). */
+    fun searchPrefix(): String = SEARCH_ENGINES.firstOrNull { it.id == searchEngine }?.query ?: SEARCH_ENGINES[0].query
+}
+
+/** Moteur de recherche : mêmes choix que sur ordinateur. */
+data class SearchEngine(val id: String, val name: String, val query: String, val suggest: String)
+
+val SEARCH_ENGINES = listOf(
+    SearchEngine("duck_duck_go", "DuckDuckGo", "https://duckduckgo.com/?q=", "https://duckduckgo.com/ac/?type=list&q="),
+    SearchEngine("qwant", "Qwant", "https://www.qwant.com/?q=", "https://api.qwant.com/v3/suggest?locale=fr_FR&q="),
+    SearchEngine("brave", "Brave Search", "https://search.brave.com/search?q=", "https://search.brave.com/api/suggest?q="),
+    SearchEngine("google", "Google", "https://www.google.com/search?q=", "https://suggestqueries.google.com/complete/search?client=firefox&q="),
+    SearchEngine("bing", "Bing", "https://www.bing.com/search?q=", "https://api.bing.com/osjson.aspx?query="),
+)
+
+/** Couleurs sources proposées (les mêmes que sur ordinateur). */
+val SEED_PRESETS = listOf(
+    "Violet" to 0x6750A4,
+    "Bleu" to 0x0061A4,
+    "Sarcelle" to 0x006A60,
+    "Vert" to 0x386A20,
+    "Jaune" to 0x695F00,
+    "Orange" to 0x8B5000,
+    "Rouge" to 0xBA1A1A,
+    "Rose" to 0x984061,
+)
+
+val JSON = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+    explicitNulls = false
+}
+
+/** Réglages enregistrés dans les préférences de l'application. */
+class SettingsStore(context: Context) {
+    private val prefs = context.getSharedPreferences("titanfox", Context.MODE_PRIVATE)
+    private val state = MutableStateFlow(load())
+    val settings: StateFlow<AppSettings> = state
+
+    /** Appelé après chaque changement fait par l'utilisateur (synchronisation des réglages partagés). */
+    var onChanged: ((before: AppSettings, after: AppSettings) -> Unit)? = null
+
+    private fun load(): AppSettings =
+        prefs.getString(KEY, null)?.let { runCatching { JSON.decodeFromString<AppSettings>(it) }.getOrNull() } ?: AppSettings()
+
+    val current: AppSettings get() = state.value
+
+    fun update(change: (AppSettings) -> AppSettings) {
+        val before = state.value
+        val after = change(before)
+        if (after == before) return
+        state.value = after
+        prefs.edit().putString(KEY, JSON.encodeToString(after)).apply()
+        onChanged?.invoke(before, after)
+    }
+
+    /** Applique des réglages reçus d'un autre appareil (sans les renvoyer). */
+    fun replaceFromSync(after: AppSettings) {
+        if (after == state.value) return
+        state.value = after
+        prefs.edit().putString(KEY, JSON.encodeToString(after)).apply()
+    }
+
+    private companion object {
+        const val KEY = "settings"
+    }
+}

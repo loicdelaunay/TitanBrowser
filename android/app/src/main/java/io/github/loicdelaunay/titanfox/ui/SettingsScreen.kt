@@ -1,0 +1,423 @@
+package io.github.loicdelaunay.titanfox.ui
+
+import android.app.role.RoleManager
+import android.content.Intent
+import android.net.Uri
+import android.webkit.CookieManager
+import android.webkit.WebStorage
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import io.github.loicdelaunay.titanfox.AppModel
+import io.github.loicdelaunay.titanfox.AppSettings
+import io.github.loicdelaunay.titanfox.BarPosition
+import io.github.loicdelaunay.titanfox.LayoutPrefs
+import io.github.loicdelaunay.titanfox.R
+import io.github.loicdelaunay.titanfox.SEARCH_ENGINES
+import io.github.loicdelaunay.titanfox.SEED_PRESETS
+import io.github.loicdelaunay.titanfox.TabsLayout
+import io.github.loicdelaunay.titanfox.update.Updater
+
+/** Rubrique des réglages. */
+private data class Section(val id: String, val icon: Int, val title: String, val subtitle: String)
+
+private val SECTIONS = listOf(
+    Section("sync", R.drawable.ic_cloud, "Synchronisation", "Compte, appareils, ce qui est synchronisé"),
+    Section("appearance", R.drawable.ic_palette, "Apparence", "Thème, couleurs, teinte des sites"),
+    Section("adblock", R.drawable.ic_shield, "Bloqueur de publicités", "Listes de filtres, sites sans blocage"),
+    Section("dark", R.drawable.ic_dark_mode, "Mode sombre des pages", "Algorithme, luminosité, plage horaire, sites"),
+    Section("layout", R.drawable.ic_dock_to_bottom, "Disposition et pliables", "Barre d'adresse, onglets, écran déplié"),
+    Section("search", R.drawable.ic_search, "Recherche", "Moteur, suggestions"),
+    Section("privacy", R.drawable.ic_shield, "Confidentialité", "Cookies, données des sites, navigateur par défaut"),
+    Section("updates", R.drawable.ic_update, "Mises à jour", "Vérification automatique"),
+    Section("about", R.drawable.ic_info, "À propos", "Version, licence"),
+)
+
+/**
+ * Réglages : liste des rubriques puis la rubrique ; sur écran large (pliable
+ * déplié, tablette), les deux côte à côte.
+ */
+@Composable
+fun SettingsScreen(model: AppModel, ui: UiState, onClose: () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val twoPanes = maxWidth >= 720.dp
+        val current = ui.settingsSection
+        if (twoPanes) {
+            Row(Modifier.fillMaxSize()) {
+                Column(Modifier.width(340.dp).fillMaxHeight()) {
+                    ScreenBar("Réglages", onClose)
+                    SectionList(current ?: "sync") { ui.settingsSection = it }
+                }
+                VerticalDivider()
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                    val section = SECTIONS.first { it.id == (current ?: "sync") }
+                    TopAppBar(title = { Text(section.title) })
+                    SectionContent(model, section.id)
+                }
+            }
+        } else if (current == null) {
+            Column(Modifier.fillMaxSize()) {
+                ScreenBar("Réglages", onClose)
+                SectionList(null) { ui.settingsSection = it }
+            }
+        } else {
+            Column(Modifier.fillMaxSize()) {
+                ScreenBar(SECTIONS.first { it.id == current }.title, { ui.settingsSection = null })
+                SectionContent(model, current)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionList(selected: String?, onSelect: (String) -> Unit) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp)) {
+        SECTIONS.forEach { s ->
+            val active = s.id == selected
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp))
+                    .background(if (active) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                    .clickable { onSelect(s.id) }.padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TfIcon(s.icon, null, tint = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.width(20.dp))
+                Column {
+                    Text(s.title, style = MaterialTheme.typography.titleMedium)
+                    Text(s.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionContent(model: AppModel, id: String) {
+    val settings by model.settings.settings.collectAsState()
+    val update: ((AppSettings) -> AppSettings) -> Unit = { model.settings.update(it) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
+        when (id) {
+            "sync" -> SyncSection(model)
+            "appearance" -> AppearanceSection(settings, update)
+            "adblock" -> AdblockSection(model, settings, update)
+            "dark" -> DarkModeSection(settings, update)
+            "layout" -> LayoutSection(settings, update)
+            "search" -> SearchSection(settings, update)
+            "privacy" -> PrivacySection(model, settings, update)
+            "updates" -> UpdatesSection(model, settings, update)
+            "about" -> AboutSection(model)
+        }
+    }
+}
+
+// --- Éléments ------------------------------------------------------------------------
+
+@Composable
+fun Group(title: String?, content: @Composable ColumnScope.() -> Unit) {
+    if (title != null) SectionTitle(title, Modifier.padding(start = 24.dp, end = 24.dp, top = 20.dp, bottom = 6.dp))
+    Surface(Modifier.padding(horizontal = 16.dp).fillMaxWidth(), shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Column(Modifier.padding(vertical = 4.dp), content = content)
+    }
+}
+
+@Composable
+fun SwitchRow(title: String, subtitle: String? = null, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(enabled = enabled) { onChange(!checked) }.padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = if (enabled) Color.Unspecified else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f))
+            subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(checked = checked, onCheckedChange = onChange, enabled = enabled)
+    }
+}
+
+/** Choix parmi quelques valeurs (boutons segmentés). */
+@Composable
+fun <T> SegmentRow(title: String, subtitle: String? = null, options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+        Text(title, style = MaterialTheme.typography.bodyLarge)
+        subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        Spacer(Modifier.height(8.dp))
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            options.forEachIndexed { index, (value, label) ->
+                SegmentedButton(
+                    selected = value == selected,
+                    onClick = { onSelect(value) },
+                    shape = SegmentedButtonDefaults.itemShape(index, options.size),
+                ) { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            }
+        }
+    }
+}
+
+/** Choix dans une liste (menu déroulant). */
+@Composable
+fun <T> ChoiceRow(title: String, options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Row(Modifier.fillMaxWidth().clickable { open = true }.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.bodyLarge)
+                Text(options.firstOrNull { it.first == selected }?.second.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
+            TfIcon(R.drawable.ic_expand_more, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            options.forEach { (value, label) ->
+                DropdownMenuItem(
+                    text = { Text(label) },
+                    trailingIcon = { if (value == selected) TfIcon(R.drawable.ic_check, null) },
+                    onClick = {
+                        open = false
+                        onSelect(value)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ActionRow(title: String, subtitle: String? = null, icon: Int? = null, color: Color = Color.Unspecified, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        icon?.let {
+            TfIcon(it, null, tint = if (color == Color.Unspecified) MaterialTheme.colorScheme.onSurfaceVariant else color)
+            Spacer(Modifier.width(16.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = color)
+            subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+    }
+}
+
+// --- Rubriques ------------------------------------------------------------------------
+
+@Composable
+private fun AppearanceSection(s: AppSettings, update: ((AppSettings) -> AppSettings) -> Unit) {
+    Group("Thème") {
+        SegmentRow("Mode", options = listOf("system" to "Système", "light" to "Clair", "dark" to "Sombre"), selected = s.themeMode) { v -> update { it.copy(themeMode = v) } }
+    }
+    Group("Couleur") {
+        Column(Modifier.padding(16.dp)) {
+            Text("Couleur source", style = MaterialTheme.typography.bodyLarge)
+            Spacer(Modifier.height(12.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Swatch(null, "Fond d'écran", s.seed == null) { update { it.copy(seed = null) } }
+                SEED_PRESETS.forEach { (name, seed) -> Swatch(seed, name, s.seed == seed) { update { it.copy(seed = seed) } } }
+            }
+        }
+        ChoiceRow(
+            "Style",
+            listOf("tonal" to "Tonal", "vibrant" to "Vif", "expressive" to "Expressif", "neutral" to "Neutre", "monochrome" to "Monochrome"),
+            s.style,
+        ) { v -> update { it.copy(style = v) } }
+        SegmentRow("Contraste", options = listOf("standard" to "Standard", "medium" to "Moyen", "high" to "Élevé"), selected = s.contrast) { v -> update { it.copy(contrast = v) } }
+    }
+    Group("Onglets") {
+        SwitchRow("Colorer selon le site", "La barre d'outils et l'onglet actif prennent une teinte légère de la couleur du site", s.tabThemeColor) { v ->
+            update { it.copy(tabThemeColor = v) }
+        }
+    }
+}
+
+@Composable
+private fun Swatch(seed: Int?, name: String, selected: Boolean, onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(64.dp).clickable(onClick = onClick)) {
+        Box(
+            Modifier.size(44.dp).clip(CircleShape)
+                .background(if (seed == null) cs.primary else Color(seed or 0xFF000000.toInt()))
+                .border(if (selected) 3.dp else 0.dp, if (selected) cs.onSurface else Color.Transparent, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (seed == null) TfIcon(R.drawable.ic_image, null, tint = cs.onPrimary, size = 20.dp)
+            else if (selected) TfIcon(R.drawable.ic_check, null, tint = Color.White, size = 20.dp)
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(name, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun LayoutEditor(prefs: LayoutPrefs, wide: Boolean, onChange: (LayoutPrefs) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.Center) { LayoutPreview(prefs, wide) }
+    SegmentRow("Barre d'adresse", options = listOf(BarPosition.TOP to "En haut", BarPosition.BOTTOM to "En bas"), selected = prefs.bar) { onChange(prefs.copy(bar = it)) }
+    SegmentRow(
+        "Onglets",
+        options = listOf(TabsLayout.GRID to "Grille", TabsLayout.STRIP to "Barre", TabsLayout.SIDE to "Côté"),
+        selected = prefs.tabs,
+    ) { onChange(prefs.copy(tabs = it)) }
+    if (prefs.tabs == TabsLayout.STRIP) {
+        SegmentRow("Barre d'onglets", options = listOf(BarPosition.TOP to "En haut", BarPosition.BOTTOM to "En bas"), selected = prefs.tabsPosition) {
+            onChange(prefs.copy(tabsPosition = it))
+        }
+    }
+}
+
+/** Petit schéma de la disposition choisie. */
+@Composable
+private fun LayoutPreview(prefs: LayoutPrefs, wide: Boolean) {
+    val cs = MaterialTheme.colorScheme
+    val width = if (wide) 200.dp else 110.dp
+    val height = if (wide) 150.dp else 200.dp
+    @Composable
+    fun bar(h: Int, color: Color) = Box(Modifier.fillMaxWidth().height(h.dp).background(color))
+    Box(Modifier.size(width, height).clip(RoundedCornerShape(14.dp)).border(2.dp, cs.outline, RoundedCornerShape(14.dp)).padding(4.dp)) {
+        Column(Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp))) {
+            val strip = prefs.tabs == TabsLayout.STRIP
+            if (strip && prefs.tabsPosition == BarPosition.TOP) bar(10, cs.surfaceContainerHighest)
+            if (prefs.bar == BarPosition.TOP) bar(18, cs.primaryContainer)
+            Row(Modifier.weight(1f)) {
+                if (prefs.tabs == TabsLayout.SIDE) Box(Modifier.fillMaxHeight().width(if (wide) 44.dp else 26.dp).background(cs.surfaceContainerHighest))
+                Box(Modifier.fillMaxSize().background(cs.surfaceContainerLow), contentAlignment = Alignment.Center) {
+                    Text("Page", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                }
+            }
+            if (strip && prefs.tabsPosition == BarPosition.BOTTOM) bar(10, cs.surfaceContainerHighest)
+            if (prefs.bar == BarPosition.BOTTOM) bar(18, cs.primaryContainer)
+        }
+    }
+}
+
+@Composable
+private fun LayoutSection(s: AppSettings, update: ((AppSettings) -> AppSettings) -> Unit) {
+    Group("Écran étroit (téléphone, pliable replié)") {
+        LayoutEditor(s.narrow, wide = false) { v -> update { it.copy(narrow = v) } }
+    }
+    Group("Écran large (pliable déplié, tablette)") {
+        SwitchRow(
+            "Disposition propre à l'écran déplié",
+            "Sinon, l'écran déplié reprend la disposition de l'écran étroit",
+            s.wideOwnLayout,
+        ) { v -> update { it.copy(wideOwnLayout = v) } }
+        if (s.wideOwnLayout) LayoutEditor(s.wide, wide = true) { v -> update { it.copy(wide = v) } }
+    }
+    Group("Téléphone pliable") {
+        SwitchRow("Mode table", "À moitié plié et posé : la page en haut, la barre et les onglets en bas", s.tabletop) { v -> update { it.copy(tabletop = v) } }
+        SwitchRow("Mode livre", "À moitié plié et tenu comme un livre : les onglets à gauche, la page à droite, rien sous la charnière", s.avoidHinge) { v ->
+            update { it.copy(avoidHinge = v) }
+        }
+    }
+    Group("Défilement") {
+        SwitchRow("Masquer les barres en défilant", "Plus de place pour la page ; elles reviennent en remontant", s.hideBarsOnScroll) { v -> update { it.copy(hideBarsOnScroll = v) } }
+    }
+}
+
+@Composable
+private fun SearchSection(s: AppSettings, update: ((AppSettings) -> AppSettings) -> Unit) {
+    Group(null) {
+        ChoiceRow("Moteur de recherche", SEARCH_ENGINES.map { it.id to it.name }, s.searchEngine) { v -> update { it.copy(searchEngine = v) } }
+        SwitchRow("Suggestions de recherche", "Le moteur reçoit ce que vous tapez dans la barre d'adresse", s.searchSuggestions) { v -> update { it.copy(searchSuggestions = v) } }
+    }
+}
+
+@Composable
+private fun PrivacySection(model: AppModel, s: AppSettings, update: ((AppSettings) -> AppSettings) -> Unit) {
+    val context = LocalContext.current
+    var confirm by remember { mutableStateOf(false) }
+    val roles = context.getSystemService(RoleManager::class.java)
+    var isDefault by remember { mutableStateOf(roles?.isRoleHeld(RoleManager.ROLE_BROWSER) == true) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        isDefault = roles?.isRoleHeld(RoleManager.ROLE_BROWSER) == true
+    }
+    Group("Navigateur par défaut") {
+        if (isDefault) {
+            ActionRow("TitanFox est votre navigateur par défaut", icon = R.drawable.ic_check_circle) {}
+        } else {
+            ActionRow("Définir comme navigateur par défaut", "Les liens des autres applications s'ouvriront dans TitanFox", R.drawable.ic_public) {
+                roles?.takeIf { it.isRoleAvailable(RoleManager.ROLE_BROWSER) }?.let { launcher.launch(it.createRequestRoleIntent(RoleManager.ROLE_BROWSER)) }
+            }
+        }
+    }
+    Group("Cookies") {
+        SwitchRow("Cookies tiers", "Utiles à certaines connexions intégrées ; aussi au pistage publicitaire", s.thirdPartyCookies) { v ->
+            update { it.copy(thirdPartyCookies = v) }
+            model.browser.tabs.forEach { tab -> tab.webView?.let { view -> CookieManager.getInstance().setAcceptThirdPartyCookies(view, v) } }
+        }
+        SwitchRow("Rouvrir les onglets au démarrage", checked = s.restoreSession) { v -> update { it.copy(restoreSession = v) } }
+    }
+    Group("Données") {
+        ActionRow("Effacer les cookies et les données des sites", "Vous serez déconnecté de la plupart des sites", R.drawable.ic_delete, MaterialTheme.colorScheme.error) { confirm = true }
+    }
+    if (confirm) {
+        AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("Effacer les données des sites ?") },
+            text = { Text("Cookies, stockage local et cache de tous les sites. L'historique et les favoris sont gardés.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirm = false
+                    CookieManager.getInstance().removeAllCookies(null)
+                    WebStorage.getInstance().deleteAllData()
+                    model.browser.tabs.firstNotNullOfOrNull { it.webView }?.clearCache(true)
+                    model.browser.messages.tryEmit("Données des sites effacées.")
+                }) { Text("Effacer") }
+            },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Annuler") } },
+        )
+    }
+}
+
+@Composable
+private fun UpdatesSection(model: AppModel, s: AppSettings, update: ((AppSettings) -> AppSettings) -> Unit) {
+    val state by model.updater.state.collectAsState()
+    Group(null) {
+        SwitchRow("Rechercher automatiquement", "Au démarrage puis régulièrement ; la nouvelle version se télécharge seule", s.updateCheck) { v ->
+            update { it.copy(updateCheck = v) }
+        }
+        ChoiceRow("Fréquence", listOf(1 to "Toutes les heures", 3 to "Toutes les 3 heures", 6 to "Toutes les 6 heures", 12 to "Toutes les 12 heures", 24 to "Une fois par jour"), s.updateHours) { v ->
+            update { it.copy(updateHours = v) }
+            model.updater.start()
+        }
+    }
+    Group("Version ${model.updater.currentVersion}") {
+        val status = when (val st = state) {
+            Updater.State.Idle -> null
+            Updater.State.Checking -> "Recherche en cours…"
+            Updater.State.UpToDate -> "TitanFox est à jour."
+            is Updater.State.Available -> "Version ${st.release.version} disponible."
+            is Updater.State.Downloading -> "Téléchargement de la version ${st.release.version} : ${(st.progress * 100).toInt()} %"
+            is Updater.State.Ready -> "Version ${st.release.version} prête à installer."
+            is Updater.State.Failed -> st.message
+        }
+        ActionRow("Rechercher une mise à jour", status, R.drawable.ic_refresh) { model.updater.check(manual = true) }
+        if (state is Updater.State.Ready) ActionRow("Installer la mise à jour", icon = R.drawable.ic_download, color = MaterialTheme.colorScheme.primary) { model.updater.install() }
+        if (state is Updater.State.Available || state is Updater.State.Ready || state is Updater.State.Downloading) {
+            ActionRow("Voir les nouveautés", icon = R.drawable.ic_new_releases) { model.updater.showToast() }
+        }
+    }
+}
+
+@Composable
+private fun AboutSection(model: AppModel) {
+    val context = LocalContext.current
+    Group(null) {
+        ActionRow("TitanFox ${model.updater.currentVersion}", "Le navigateur TitanFox pour Android : moteur WebView d'Android, même synchronisation que sur ordinateur", R.drawable.ic_info) {}
+        ActionRow("Code source et versions", "github.com/loicdelaunay/TitanBrowser", R.drawable.ic_code) {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/loicdelaunay/TitanBrowser")).setPackage(context.packageName))
+        }
+        ActionRow("Licence", "Mozilla Public License 2.0", R.drawable.ic_description) {}
+    }
+}
+

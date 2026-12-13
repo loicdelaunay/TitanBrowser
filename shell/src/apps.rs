@@ -292,8 +292,28 @@ pub fn write_shortcut(data_dir: &Path, app_id: i64, name: &str, icon_png: &[u8])
     fs::create_dir_all(&dir)?;
     let shortcut = dir.join(shortcut_file_name(name));
     let exe = std::env::current_exe()?;
-    crate::platform::create_shortcut(&shortcut, &exe, &format!("--app={app_id}"), &icon, name)?;
+    crate::platform::create_shortcut(&shortcut, &exe, &format!("--app={app_id}"), &icon, name, Some(&app_user_model_id(app_id)))?;
     Ok(shortcut)
+}
+
+/// Identité d'une application dans la barre des tâches de Windows : chaque
+/// application web a son propre bouton, séparé de celui du navigateur.
+pub fn app_user_model_id(app_id: i64) -> String {
+    format!("TitanFox.App.{app_id}")
+}
+
+/// Donne à la fenêtre d'une application son icône et sa propre place dans
+/// la barre des tâches ; épinglée, elle relance directement l'application.
+pub fn apply_taskbar_identity(data_dir: &Path, app: &crate::store::InstalledApp, window: isize) -> Result<()> {
+    let icons = data_dir.join("apps");
+    fs::create_dir_all(&icons)?;
+    let icon = icons.join(format!("{}.ico", app.id));
+    if !icon.exists() {
+        fs::write(&icon, ico_from_png(&app.icon_png)?)?;
+    }
+    let exe = std::env::current_exe()?;
+    let relaunch = format!("\"{}\" --app={}", exe.display(), app.id);
+    crate::platform::set_app_identity(window, &app_user_model_id(app.id), &relaunch, &app.name, &icon, &app.icon_png)
 }
 
 pub fn remove_shortcut(data_dir: &Path, app_id: i64, name: &str) {

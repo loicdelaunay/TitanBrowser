@@ -16,10 +16,11 @@ name: Release
 # La même Release contient le serveur de synchronisation (server/), pour
 # Windows et Linux, avec le même numéro de version.
 #
-# macOS (aperçu) : seulement sur demande, avec [macos] dans le message du
-# commit poussé sur main (ou l'option du lancement manuel). Il est ajouté à
-# la Release une fois Windows publié, sans jamais la bloquer. Android : pas
-# de build possible (GPUI n'a pas de version Android).
+# macOS (aperçu) et Android : seulement sur demande, avec [macos] ou
+# [android] dans le message du commit poussé sur main (ou les options du
+# lancement manuel). Ils sont ajoutés à la Release une fois Windows publié,
+# sans jamais la bloquer. L'APK Android est signé avec la clé fixe des
+# secrets ANDROID_KEYSTORE et ANDROID_KEYSTORE_PASSWORD (android/README.md).
 #
 # Pousser sans publier : ajouter [skip ci] au message du commit.
 
@@ -35,6 +36,10 @@ on:
     inputs:
       macos:
         description: "Construire aussi l'aperçu macOS"
+        type: boolean
+        default: false
+      android:
+        description: "Construire aussi l'application Android"
         type: boolean
         default: false
 
@@ -291,4 +296,99 @@ jobs:
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           files: dist/TitanFox-macos-arm64.zip
+          fail_on_unmatched_files: true
+
+  android:
+    name: Android (APK)
+    needs: prepare
+    if: needs.prepare.outputs.skip != 'true' && (contains(github.event.head_commit.message, '[android]') || inputs.android)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-info
+          path: release
+
+      - name: Version ${{ needs.prepare.outputs.version }}
+        run: |
+          version='${{ needs.prepare.outputs.version }}'
+          perl -0pi -e "s/^version = \".*?\"/version = \"$version\"/m" shell/Cargo.toml
+          grep -q "^version = \"$version\"" shell/Cargo.toml
+
+      # Toujours la même clé : Android n'installe une mise à jour que si sa
+      # signature est celle de la version installée.
+      - name: Clé de signature
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE" ] || [ -z "$PASSWORD" ]; then
+            echo "::error::Secrets ANDROID_KEYSTORE et ANDROID_KEYSTORE_PASSWORD absents : voir android/README.md, section Signature."
+            exit 1
+          fi
+          echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/titanfox.jks"
+          {
+            echo "TITANFOX_KEYSTORE=$RUNNER_TEMP/titanfox.jks"
+            echo "TITANFOX_KEY_ALIAS=titanfox"
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Toolchain Rust
+        run: |
+          rustup show
+          rustup target add aarch64-linux-android x86_64-linux-android
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: SDK et NDK Android
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses > /dev/null
+          "$sdkmanager" "platforms;android-37.2" "build-tools;37.0.0" "ndk;29.0.14206865" > /dev/null
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android
+
+      - name: APK
+        working-directory: android
+        env:
+          TITANFOX_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          TITANFOX_KEY_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          ./gradlew --no-daemon :app:assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk ../TitanFox-android.apk
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs ../TitanFox-android.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: titanfox-android
+          path: TitanFox-android.apk
+          if-no-files-found: error
+
+  android-publish:
+    name: Publication Android
+    needs: [prepare, publish, android]
+    if: always() && needs.publish.result == 'success' && needs.android.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: titanfox-android
+          path: dist
+
+      # Ajoute l'APK à la Release déjà publiée : les téléphones le trouvent dans l'heure.
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          files: dist/TitanFox-android.apk
           fail_on_unmatched_files: true
