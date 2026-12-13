@@ -581,6 +581,10 @@ impl Engine {
             | ShellMsg::SetPerformance(_)
             | ShellMsg::SetDarkMode(_)
             | ShellMsg::SuspendBackgroundTabs => {},
+            // Pas d'extensions avec Servo : leurs réglages ne peuvent pas être lus.
+            ShellMsg::ExtensionSettings { folder, .. } => {
+                self.outbox.send(&EngineMsg::ExtensionSettings { folder, json: None });
+            },
             ShellMsg::PermissionResult { request, allow } => {
                 if let Some(pending) = self.permissions.borrow_mut().remove(&request) {
                     if allow { pending.allow() } else { pending.deny() }
