@@ -1239,7 +1239,7 @@ impl Browser {
         let mut exceptions = div().flex().flex_col().gap(px(4.));
         if settings.adblock_exceptions.is_empty() {
             exceptions = exceptions.child(div().body_small().text_color(theme.on_surface_variant).child(
-                "Aucune. Le panneau du bouclier, dans la barre d'outils, désactive le bloqueur sur le site affiché.",
+                "Aucune. Le panneau du bouclier, dans la barre d'outils, désactive le bloqueur et les protections (empreinte, balises) sur le site affiché.",
             ));
         }
         for (index, host) in settings.adblock_exceptions.iter().enumerate() {
@@ -1327,6 +1327,14 @@ impl Browser {
             id: "downloads",
             title: "Téléchargements",
             rows: vec![
+                Row::new(
+                    "Toujours demander où enregistrer",
+                    "Chaque fichier passe par la boîte « Enregistrer sous » ; sinon, il va dans le dossier ci-dessous.",
+                )
+                .keywords("demander emplacement enregistrer sous dossier")
+                .control(switch("download-ask", settings.download_ask, theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.update_settings(cx, |s| s.download_ask = !s.download_ask);
+                }))),
                 Row::new("Dossier des téléchargements", folder).keywords("dossier emplacement enregistrer").control(folder_controls),
                 Row::new(
                     "Connexions par fichier",

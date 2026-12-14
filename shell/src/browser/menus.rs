@@ -895,7 +895,7 @@ impl Browser {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().body_medium().child("Bloquer sur ce site"))
+                            .child(div().body_medium().child("Bloqueur et protections sur ce site"))
                             .child(div().truncate().body_small().text_color(theme.on_surface_variant).child(host)),
                     )
                     .child(switch("adblock-panel-site", !excepted, &theme).on_click(cx.listener(move |this, _, _, cx| {
@@ -936,6 +936,7 @@ impl Browser {
             }
         });
         self.send(ShellMsg::SetAdblockExceptions { hosts: self.settings().adblock_exceptions.clone() });
+        self.send_privacy_settings();
         if self.tabs[self.active].content == TabContent::Web {
             self.reload(cx);
         }

@@ -71,6 +71,12 @@ fun PageArea(model: AppModel, ui: UiState, tab: Tab?, modifier: Modifier = Modif
                 }
             }
         }
+        // Mode lecture : thème, taille et police de l'article.
+        if (tab != null && tab.readerMode && tab.id == browser.activeId) {
+            SmallFloatingActionButton(onClick = { ui.readerSheet = true }, Modifier.align(Alignment.BottomEnd).padding(16.dp)) {
+                Text("Aa", style = MaterialTheme.typography.titleMedium)
+            }
+        }
         // Deux pages côte à côte : la recherche est dans celle de l'onglet actif.
         if (tab != null && tab.id == browser.activeId) browser.find?.let { FindBar(model, Modifier.align(Alignment.TopCenter)) }
     }
@@ -128,8 +134,11 @@ fun NewTabPage(model: AppModel, ui: UiState, tab: Tab) {
     val cs = MaterialTheme.colorScheme
     val sync by model.sync.state.collectAsState()
     var top by remember { mutableStateOf(emptyList<Shortcut>()) }
+    var recent by remember { mutableStateOf(emptyList<uniffi.titanfox_core_ffi.HistoryEntry>()) }
     LaunchedEffect(sync.dataRevision) {
         top = model.library.topSites(12).map { Shortcut(it.title.ifBlank { hostOf(it.url) }, it.url) }
+        // Derniers sites visités : un par site.
+        recent = model.library.history("", 60).distinctBy { hostOf(it.url) }.take(6)
     }
     val shortcuts = (sync.shortcuts.map { Shortcut(it.first, it.second) } + top).distinctBy { hostOf(it.url) }.take(8)
     var now by remember { mutableStateOf(Date()) }
@@ -162,6 +171,15 @@ fun NewTabPage(model: AppModel, ui: UiState, tab: Tab) {
                 Spacer(Modifier.width(14.dp))
                 Text("Rechercher ou saisir une adresse", color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
             }
+            if (model.browser.incognitoSupported) {
+                Spacer(Modifier.height(12.dp))
+                // Comme Chrome : la navigation privée en un geste depuis l'accueil.
+                OutlinedButton(onClick = { model.browser.newTab(incognito = true) }) {
+                    TfIcon(R.drawable.ic_domino_mask, null, size = 18.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Navigation privée")
+                }
+            }
             if (shortcuts.isNotEmpty()) {
                 Spacer(Modifier.height(32.dp))
                 Box(Modifier.widthIn(max = 560.dp).fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(cs.surfaceContainerLow).padding(vertical = 16.dp, horizontal = 8.dp)) {
@@ -169,22 +187,50 @@ fun NewTabPage(model: AppModel, ui: UiState, tab: Tab) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         shortcuts.chunked(columns).forEach { row ->
                             Row(Modifier.fillMaxWidth()) {
-                                row.forEach { s -> ShortcutTile(s, Modifier.weight(1f)) { model.browser.load(tab, s.url) } }
+                                row.forEach { s -> ShortcutTile(model, s, Modifier.weight(1f)) { model.browser.load(tab, s.url) } }
                                 repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                             }
                         }
                     }
                 }
             }
+            if (recent.isNotEmpty()) {
+                Spacer(Modifier.height(16.dp))
+                RecentSites(model, recent) { url -> model.browser.load(tab, url) }
+            }
+        }
+    }
+}
+
+/** Carte « Derniers sites » de l'accueil : un par site, avec son icône et quand. */
+@Composable
+private fun RecentSites(model: AppModel, entries: List<uniffi.titanfox_core_ffi.HistoryEntry>, open: (String) -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(cs.surfaceContainerLow).padding(vertical = 8.dp)) {
+        Text("Derniers sites", Modifier.padding(horizontal = 20.dp, vertical = 8.dp), style = MaterialTheme.typography.titleSmall, color = cs.onSurfaceVariant)
+        entries.forEach { entry ->
+            Row(
+                Modifier.fillMaxWidth().clickable { open(entry.url) }.padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                StoredSiteIcon(model, entry.url, size = 24.dp)
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(entry.title.ifBlank { hostOf(entry.url) }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                    Text(hostOf(entry.url), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(ago(entry.lastVisit * 1000), style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+            }
         }
     }
 }
 
 @Composable
-private fun ShortcutTile(shortcut: Shortcut, modifier: Modifier, onClick: () -> Unit) {
+private fun ShortcutTile(model: AppModel, shortcut: Shortcut, modifier: Modifier, onClick: () -> Unit) {
     Column(modifier.clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.size(48.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest), contentAlignment = Alignment.Center) {
-            SiteIcon(null, hostOf(shortcut.url), size = 28.dp)
+            StoredSiteIcon(model, shortcut.url, size = 28.dp)
         }
         Spacer(Modifier.height(6.dp))
         Text(shortcut.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 4.dp))

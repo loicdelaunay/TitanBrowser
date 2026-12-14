@@ -11,6 +11,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -455,7 +457,22 @@ fun TabGrid(model: AppModel, ui: UiState, modifier: Modifier = Modifier) {
                 )
             }
         } else {
+            // Ouverte sur l'onglet actif (ou son groupe), un peu sous le haut de l'écran.
+            val gridState = rememberLazyGridState()
+            LaunchedEffect(openGroup?.id, private) {
+                val index = entries.indexOfFirst { entry ->
+                    when (entry) {
+                        is GridEntry.TabItem -> entry.tab.id == browser.activeId
+                        is GridEntry.GroupItem -> entry.members.any { it.id == browser.activeId }
+                    }
+                }
+                if (index > 0) {
+                    gridState.scrollToItem(index)
+                    gridState.scrollBy(-gridState.layoutInfo.viewportSize.height / 4f)
+                }
+            }
             LazyVerticalGrid(
+                state = gridState,
                 columns = GridCells.Adaptive(164.dp),
                 contentPadding = PaddingValues(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),

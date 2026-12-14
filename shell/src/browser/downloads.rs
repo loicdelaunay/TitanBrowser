@@ -92,12 +92,39 @@ impl Browser {
             manager.add_torrent(TorrentSource::Magnet(request.url), None);
         } else if is_torrent_file {
             manager.add_torrent(TorrentSource::Url(request.url), None);
+        } else if self.settings().download_ask && request.dir.is_none() {
+            // « Toujours demander où enregistrer » : boîte « Enregistrer sous » du système.
+            self.ask_download_path(request, cx);
+            return;
         } else {
             manager.add_http(request);
         }
         self.downloads_seen = true;
         self.open_downloads_panel(window, cx);
         cx.notify();
+    }
+
+    /// Demande où enregistrer le fichier, puis le télécharge là (rien si on annule).
+    fn ask_download_path(&mut self, mut request: HttpRequest, cx: &mut Context<Self>) {
+        let folder = self.settings().download_dir.as_ref().map(PathBuf::from).unwrap_or_else(platform::downloads_dir);
+        let suggested = request.filename.clone().or_else(|| {
+            url::Url::parse(&request.url)
+                .ok()
+                .and_then(|u| u.path_segments().and_then(|mut s| s.next_back().map(str::to_owned)))
+                .filter(|name| !name.is_empty())
+        });
+        let receiver = cx.prompt_for_new_path(&folder, suggested.as_deref());
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = receiver.await else { return };
+            request.filename = path.file_name().map(|name| name.to_string_lossy().into_owned());
+            request.dir = path.parent().map(PathBuf::from);
+            let _ = this.update(cx, |this, cx| {
+                manager(cx).add_http(request);
+                this.downloads_seen = true;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Adresse ou lien magnet saisi sur la page des téléchargements.

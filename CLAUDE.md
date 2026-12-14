@@ -15,5 +15,10 @@
 - Pour une version choisie : changer `version` dans `shell/Cargo.toml` et ajouter sa section `## X.Y.Z — AAAA-MM-JJ` en tête de `CHANGELOG.md` (un paragraphe de résumé, affiché dans la notification de mise à jour, puis les sections `###`).
 - Détails : `README_TECHNICAL.md`, section « Publication automatique ».
 
+## Compte rendu
+- Après toute modification, terminer la réponse en disant quelles plateformes sont touchées : Windows, macOS, Android, serveur de synchronisation (Windows et Linux) ; « aucune » pour la seule documentation.
+- Pour chacune, dire si c'est déjà publié ou seulement sur `develop` (publication : « commit sur main » ; macOS et Android : seulement si demandés).
+- Repères : `shell/`, `webview/` → ordinateur (Windows ; macOS pour `shell/src/webkit.rs` et le code commun du shell) ; `engine/` → moteur Servo (Windows, macOS) ; `android/` → Android ; `server/` → serveur ; `shared/core`, `shared/core-ffi`, `shared/pages` → ordinateur et Android ; `shared/ipc`, `shared/host` → ordinateur.
+
 ## Langue
 - Code commenté, messages de commit, interface et documentation en français.

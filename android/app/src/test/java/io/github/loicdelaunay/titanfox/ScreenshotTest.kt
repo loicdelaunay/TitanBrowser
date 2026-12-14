@@ -498,4 +498,46 @@ class ScreenshotTest {
         compose.waitForIdle()
         org.junit.Assert.assertFalse("réglage désactivé : pas de saisie", ui.editing)
     }
+
+    // --- Menu au doigt, téléchargements, autorisations, mode lecture ------------------
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-xxhdpi")
+    fun phone_link_menu_finger() {
+        val m = model()
+        show(m)
+        compose.runOnIdle { m.browser.linkMenu = io.github.loicdelaunay.titanfox.browser.LinkMenu("https://fr.wikipedia.org/wiki/Renard_polaire", null, false, 380, 1100) }
+        compose.waitForIdle()
+        screen("phone_link_menu_finger")
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-xxhdpi")
+    fun phone_downloads() {
+        show(model(), ui = UiState().apply { screen = Screen.DOWNLOADS })
+        shot("phone_downloads")
+    }
+
+    @Test
+    @Config(qualifiers = "w841dp-h701dp-xhdpi")
+    fun unfolded_settings_downloads() {
+        show(model(AppSettings(downloadAsk = true)), ui = UiState().apply { screen = Screen.SETTINGS; settingsSection = "downloads" })
+        shot("unfolded_settings_downloads")
+    }
+
+    @Test
+    @Config(qualifiers = "w841dp-h701dp-xhdpi")
+    fun unfolded_settings_reader() {
+        show(model(AppSettings(readerSites = listOf("www.lemonde.fr"))), ui = UiState().apply { screen = Screen.SETTINGS; settingsSection = "reader" })
+        shot("unfolded_settings_reader")
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-xxhdpi")
+    fun phone_reader_button() {
+        val m = model()
+        m.browser.active?.readerable = true
+        show(m)
+        shot("phone_reader_button")
+    }
 }

@@ -8,6 +8,7 @@ import kotlinx.coroutines.withContext
 import uniffi.titanfox_core_ffi.Bookmark
 import uniffi.titanfox_core_ffi.Core
 import uniffi.titanfox_core_ffi.HistoryEntry
+import uniffi.titanfox_core_ffi.SitePermissionRecord
 
 /** Historique et favoris (base locale du cœur Rust, partagée avec la synchronisation). */
 interface Library : BrowserStorage {
@@ -20,6 +21,12 @@ interface Library : BrowserStorage {
     suspend fun removeBookmark(url: String)
     suspend fun deleteHistory(id: Long)
     suspend fun clearHistory()
+
+    /** Icône enregistrée d'un site (PNG), clé : l'hôte exact de ses pages. */
+    suspend fun favicon(host: String): ByteArray? = null
+
+    suspend fun removePermission(origin: String, kind: String) {}
+    suspend fun permissions(): List<SitePermissionRecord> = emptyList()
 }
 
 class CoreLibrary(private val core: () -> Core?, private val scope: CoroutineScope, private val onChange: () -> Unit) : Library {
@@ -73,4 +80,24 @@ class CoreLibrary(private val core: () -> Core?, private val scope: CoroutineSco
         io(Unit) { it.clearHistory() }
         onChange()
     }
+
+    override fun saveFavicon(host: String, png: ByteArray) {
+        scope.launch { io(Unit) { it.setFavicon(host, png) } }
+    }
+
+    override suspend fun favicon(host: String): ByteArray? = io(null) { it.favicon(host) }
+
+    override suspend fun permission(origin: String, kind: String): Boolean? = io(null) { it.permission(origin, kind) }
+
+    override suspend fun setPermission(origin: String, kind: String, allow: Boolean) {
+        io(Unit) { it.setPermission(origin, kind, allow) }
+        onChange()
+    }
+
+    override suspend fun removePermission(origin: String, kind: String) {
+        io(Unit) { it.removePermission(origin, kind) }
+        onChange()
+    }
+
+    override suspend fun permissions(): List<SitePermissionRecord> = io(emptyList()) { it.permissions() }
 }

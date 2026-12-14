@@ -39,6 +39,12 @@ class Tab internal constructor(
     var crashed by mutableStateOf(false)
     /** Avertissement de sécurité (certificat refusé…). */
     var error by mutableStateOf<String?>(null)
+    /** La page ressemble à un article : le mode lecture est proposé. */
+    var readerable by mutableStateOf(false)
+    /** L'article est affiché en mode lecture. */
+    var readerMode by mutableStateOf(false)
+    /** Dernier endroit touché dans la page, en pixels de la fenêtre (menu d'appui long). */
+    internal var lastTouch: Pair<Int, Int>? = null
     /** Groupe d'onglets ([TabGroup.id]) ; null : hors groupe. */
     var groupId by mutableStateOf<Long?>(null)
     var lastActive: Long = System.currentTimeMillis()

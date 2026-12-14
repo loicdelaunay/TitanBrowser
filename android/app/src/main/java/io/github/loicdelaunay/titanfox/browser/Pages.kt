@@ -112,10 +112,19 @@ internal object Pages {
         CookieManager.getInstance().setAcceptThirdPartyCookies(view, settings.thirdPartyCookies)
         view.webViewClient = PageClient(tab, browser)
         view.webChromeClient = ChromeClient(tab, browser)
-        view.setDownloadListener { url, agent, disposition, mime, _ -> download(view.context, browser, url, agent, disposition, mime) }
+        view.setDownloadListener { url, agent, disposition, mime, _ -> download(view.context, browser, url, agent, disposition, mime, referrer = tab.url) }
         view.setFindListener { current, total, _ -> browser.onFindResult(if (total == 0) 0 else current + 1, total) }
         view.setOnScrollChangeListener { v, _, y, _, oldY -> browser.onScroll(v as WebView, y - oldY, y) }
         view.setOnLongClickListener { longPress(view, tab, browser) }
+        // Où le doigt se pose : le menu d'appui long peut s'ouvrir à cet endroit.
+        @Suppress("ClickableViewAccessibility")
+        view.setOnTouchListener { v, event ->
+            if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+                val origin = IntArray(2).also(v::getLocationInWindow)
+                tab.lastTouch = (origin[0] + event.x.toInt()) to (origin[1] + event.y.toInt())
+            }
+            false
+        }
         view.isVerticalScrollBarEnabled = true
         return view
     }
@@ -132,18 +141,18 @@ internal object Pages {
         val hit = view.hitTestResult
         when (hit.type) {
             WebView.HitTestResult.SRC_ANCHOR_TYPE -> {
-                browser.linkMenu = LinkMenu(hit.extra, null, tab.incognito)
+                browser.linkMenu = LinkMenu(hit.extra, null, tab.incognito, tab.lastTouch?.first, tab.lastTouch?.second)
                 return true
             }
             WebView.HitTestResult.IMAGE_TYPE -> {
-                browser.linkMenu = LinkMenu(null, hit.extra, tab.incognito)
+                browser.linkMenu = LinkMenu(null, hit.extra, tab.incognito, tab.lastTouch?.first, tab.lastTouch?.second)
                 return true
             }
             WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> {
                 val image = hit.extra
                 val message = Handler(Looper.getMainLooper()) { msg ->
                     val link = msg.data.getString("url")
-                    browser.linkMenu = LinkMenu(link, image, tab.incognito)
+                    browser.linkMenu = LinkMenu(link, image, tab.incognito, tab.lastTouch?.first, tab.lastTouch?.second)
                     true
                 }.obtainMessage()
                 view.requestFocusNodeHref(message)
@@ -153,9 +162,32 @@ internal object Pages {
         return false
     }
 
-    fun download(context: Context, browser: Browser, url: String, agent: String, disposition: String?, mime: String?) {
+    fun download(context: Context, browser: Browser, url: String, agent: String, disposition: String?, mime: String?, referrer: String? = null) {
         if (!url.startsWith("http")) {
             browser.messages.tryEmit("Ce téléchargement n'est pas pris en charge.")
+            return
+        }
+        val downloader = browser.downloader
+        if (downloader != null) {
+            // Android 13+ : la notification d'avancement demande une autorisation (une fois).
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                browser.host?.requestAndroidPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS)) {}
+            }
+            // Fichier .torrent : le torrent lui-même est téléchargé (librqbit).
+            val torrent = mime == "application/x-bittorrent" || url.substringBefore('?').lowercase().endsWith(".torrent")
+            if (torrent) {
+                downloader.torrent(url)
+            } else {
+                val name = URLUtil.guessFileName(url, disposition, mime)
+                val cookies = CookieManager.getInstance().getCookie(url)
+                val from = referrer?.takeIf { it.startsWith("http") }
+                // « Toujours demander où enregistrer » : nom et dossier choisis avant de commencer.
+                if (browser.askDownloads) {
+                    browser.downloadPrompt = DownloadPrompt(url, name, from, cookies, agent)
+                } else {
+                    downloader.http(url, from, cookies, agent, name)
+                }
+            }
             return
         }
         runCatching {
@@ -170,6 +202,15 @@ internal object Pages {
             context.getSystemService(DownloadManager::class.java).enqueue(request)
             browser.messages.tryEmit("Téléchargement de « $name »…")
         }.onFailure { browser.messages.tryEmit("Téléchargement impossible : ${it.message}") }
+    }
+
+    /** Origine d'une adresse, comme sur ordinateur : « https://exemple.fr » (port gardé s'il n'est pas celui par défaut). */
+    fun originOf(url: String): String {
+        val uri = Uri.parse(url)
+        val scheme = uri.scheme ?: return url.trimEnd('/')
+        val host = uri.host ?: return url.trimEnd('/')
+        val port = uri.port.takeIf { it != -1 && !(scheme == "https" && it == 443) && !(scheme == "http" && it == 80) }
+        return "$scheme://$host" + (port?.let { ":$it" } ?: "")
     }
 
     /** Couleur CSS simple (#rgb, #rrggbb, rgb(), nom) en ARGB, sinon null. */
@@ -251,6 +292,11 @@ private class PageClient(private val tab: Tab, private val browser: Browser) : W
                 return false
             }
             "about", "data", "javascript", "blob", "file" -> return false
+            // Lien magnet : torrent ajouté aux téléchargements de TitanFox.
+            "magnet" -> browser.downloader?.let { downloader ->
+                downloader.torrent(uri.toString())
+                return true
+            }
         }
         // Autre application (mail, téléphone, intent://) : seulement après un geste
         // de l'utilisateur ou une redirection (retour de connexion), comme Chrome.
@@ -279,6 +325,8 @@ private class PageClient(private val tab: Tab, private val browser: Browser) : W
     override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
         page = url
         tab.blocked = 0
+        tab.readerable = false
+        tab.readerMode = false
         tab.pageIsDark = false
         tab.darkApplied = false
         // WebView trop ancienne pour les scripts de document : injecté au plus tôt ici.
@@ -303,6 +351,7 @@ private class PageClient(private val tab: Tab, private val browser: Browser) : W
             tab.themeColor = color ?: tab.favicon?.let(Pages::faviconColor)
         }
         browser.onVisited(tab)
+        browser.onPageReady(tab, view)
         browser.changed()
     }
 
@@ -341,6 +390,7 @@ private class ChromeClient(private val tab: Tab, private val browser: Browser) :
     override fun onReceivedIcon(view: WebView, icon: Bitmap?) {
         tab.favicon = icon
         if (tab.themeColor == null && icon != null) tab.themeColor = Pages.faviconColor(icon)
+        if (icon != null) browser.onFavicon(tab, icon)
     }
 
     /** Fenêtre surgissante (connexion Google, paiement…) : un onglet, comme Chrome. */
@@ -379,15 +429,18 @@ private class ChromeClient(private val tab: Tab, private val browser: Browser) :
         val granted = mutableListOf<String>()
         val android = mutableListOf<String>()
         val labels = mutableListOf<String>()
+        val kinds = mutableListOf<String>()
         if (PermissionRequest.RESOURCE_VIDEO_CAPTURE in wanted) {
             granted += PermissionRequest.RESOURCE_VIDEO_CAPTURE
             android += Manifest.permission.CAMERA
             labels += "la caméra"
+            kinds += "camera"
         }
         if (PermissionRequest.RESOURCE_AUDIO_CAPTURE in wanted) {
             granted += PermissionRequest.RESOURCE_AUDIO_CAPTURE
             android += Manifest.permission.RECORD_AUDIO
             labels += "le micro"
+            kinds += "microphone"
         }
         // Vidéos protégées (DRM) : accordé, comme dans Chrome.
         if (PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID in wanted) granted += PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
@@ -395,16 +448,16 @@ private class ChromeClient(private val tab: Tab, private val browser: Browser) :
             if (granted.isEmpty()) request.deny() else request.grant(granted.toTypedArray())
             return
         }
-        browser.permissionPrompt = PermissionPrompt(request.origin.host ?: request.origin.toString(), labels.joinToString(" et "), android.toTypedArray()) { ok ->
+        val origin = Pages.originOf(request.origin.toString())
+        browser.askPermission(tab, origin, request.origin.host ?: origin, kinds, labels.joinToString(" et "), android.toTypedArray()) { ok ->
             if (ok) request.grant(granted.toTypedArray()) else request.deny()
         }
     }
 
     override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) {
-        val host = Uri.parse(origin).host ?: origin
-        browser.permissionPrompt = PermissionPrompt(
-            host,
-            "votre position",
+        val key = Pages.originOf(origin)
+        browser.askPermission(
+            tab, key, Uri.parse(origin).host ?: origin, listOf("geolocation"), "votre position",
             arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
         ) { ok -> callback.invoke(origin, ok, false) }
     }

@@ -19,16 +19,26 @@ interface BrowserHost {
     fun openExternal(intent: Intent): Boolean
 }
 
-/** Menu d'un appui long sur un lien ou une image. */
-data class LinkMenu(val link: String?, val image: String?, val incognito: Boolean)
+/**
+ * Menu d'un appui long sur un lien ou une image ; `x`, `y` : où le doigt
+ * s'est posé, en pixels de la fenêtre (menu contextuel à cet endroit).
+ */
+data class LinkMenu(val link: String?, val image: String?, val incognito: Boolean, val x: Int? = null, val y: Int? = null)
 
-/** Demande d'autorisation d'une page (caméra, micro, position). */
+/**
+ * Demande d'autorisation d'une page (caméra, micro, position) ; `canRemember` :
+ * la décision peut être mémorisée pour ce site (pas en navigation privée).
+ */
 class PermissionPrompt(
     val origin: String,
     val what: String,
     val androidPermissions: Array<String>,
-    val onResult: (Boolean) -> Unit,
+    val canRemember: Boolean = false,
+    val onResult: (allow: Boolean, remember: Boolean) -> Unit,
 )
+
+/** Téléchargement à confirmer : nom proposé, puis dossier choisi. */
+data class DownloadPrompt(val url: String, val name: String, val referrer: String?, val cookies: String?, val userAgent: String?)
 
 /** Recherche dans la page. */
 data class FindState(val query: String = "", val current: Int = 0, val total: Int = 0)

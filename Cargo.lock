@@ -7705,6 +7705,7 @@ dependencies = [
  "serde",
  "serde_json",
  "titanfox-core",
+ "titanfox-downloads",
  "titanfox-ipc",
  "titanfox-pages",
  "uniffi",

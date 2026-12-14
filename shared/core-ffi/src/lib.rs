@@ -21,8 +21,10 @@ use titanfox_core::sync::SyncSettings;
 
 uniffi::setup_scaffolding!();
 
+mod downloads;
 mod pages;
 mod theme;
+pub use downloads::*;
 pub use pages::*;
 pub use theme::{Palette, palette};
 
@@ -148,6 +150,39 @@ impl Core {
 
     pub fn history(&self, query: String, limit: u32) -> Result<Vec<HistoryEntry>> {
         Ok(self.store().history(&query, limit as usize)?.into_iter().map(history_entry).collect())
+    }
+
+    /// Icône d'un site (PNG), enregistrée quand une de ses pages l'a donnée.
+    pub fn set_favicon(&self, host: String, png: Vec<u8>) -> Result<()> {
+        Ok(self.store().set_favicon(&host, &png, now())?)
+    }
+
+    pub fn favicon(&self, host: String) -> Result<Option<Vec<u8>>> {
+        Ok(self.store().favicon(&host)?)
+    }
+
+    /// Décision mémorisée pour un site (`origin` : « https://exemple.fr ») et un
+    /// type (« camera », « microphone », « geolocation »…), comme sur ordinateur.
+    pub fn permission(&self, origin: String, kind: String) -> Result<Option<bool>> {
+        Ok(self.store().permission(&origin, &kind)?)
+    }
+
+    pub fn set_permission(&self, origin: String, kind: String, allow: bool) -> Result<()> {
+        Ok(self.store().set_permission(&origin, &kind, allow, now())?)
+    }
+
+    pub fn remove_permission(&self, origin: String, kind: String) -> Result<()> {
+        Ok(self.store().remove_permission(&origin, &kind)?)
+    }
+
+    /// Toutes les décisions mémorisées, par site.
+    pub fn permissions(&self) -> Result<Vec<SitePermissionRecord>> {
+        Ok(self
+            .store()
+            .permissions()?
+            .into_iter()
+            .map(|p| SitePermissionRecord { origin: p.origin, kind: p.kind, allow: p.allow })
+            .collect())
     }
 
     pub fn top_sites(&self, limit: u32) -> Result<Vec<HistoryEntry>> {
@@ -312,6 +347,18 @@ impl Core {
     fn store(&self) -> std::sync::MutexGuard<'_, Store> {
         self.store.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+}
+
+/// Décision d'autorisation mémorisée pour un site.
+#[derive(uniffi::Record)]
+pub struct SitePermissionRecord {
+    pub origin: String,
+    pub kind: String,
+    pub allow: bool,
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
 fn history_entry(e: titanfox_core::store::HistoryEntry) -> HistoryEntry {

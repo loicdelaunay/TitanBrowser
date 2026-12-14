@@ -16,6 +16,7 @@ import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewFeature
 import io.github.loicdelaunay.titanfox.AppSettings
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import uniffi.titanfox_core_ffi.SessionGroupRecord
@@ -77,6 +78,37 @@ class Browser(
     val revision: StateFlow<Long> = revisionFlow
 
     var host: BrowserHost? = null
+
+    /** Téléchargements gérés par TitanFox (sinon, le gestionnaire d'Android). */
+    var downloader: Downloader? = null
+
+    internal val askDownloads: Boolean get() = settings().downloadAsk
+
+    /** « Toujours demander où enregistrer » : téléchargement en attente du nom et du dossier. */
+    var downloadPrompt by mutableStateOf<DownloadPrompt?>(null)
+
+    /** Tâches du navigateur sur le fil principal (autorisations mémorisées…). */
+    private val scope = kotlinx.coroutines.MainScope()
+
+    /**
+     * Demande d'autorisation d'une page : décision mémorisée pour ce site et ces
+     * types (« camera », « microphone », « geolocation », comme sur ordinateur),
+     * sinon la question, mémorisée si l'utilisateur le veut (jamais en privé).
+     */
+    fun askPermission(tab: Tab, origin: String, label: String, kinds: List<String>, what: String, android: Array<String>, done: (Boolean) -> Unit) {
+        scope.launch {
+            val known = if (tab.incognito) emptyList() else kinds.map { storage.permission(origin, it) }
+            val remembered = known.takeIf { it.isNotEmpty() && it.all { decision -> decision != null } }?.all { it == true }
+            when (remembered) {
+                true -> host?.requestAndroidPermissions(android, done) ?: done(false)
+                false -> done(false)
+                null -> permissionPrompt = PermissionPrompt(label, what, android, canRemember = !tab.incognito) { allow, remember ->
+                    if (remember) scope.launch { kinds.forEach { storage.setPermission(origin, it, allow) } }
+                    done(allow)
+                }
+            }
+        }
+    }
 
     /** Bloqueur et script des pages (absent dans les tests). */
     var content: ContentFilter? = null
@@ -349,7 +381,7 @@ class Browser(
     /** Télécharge une adresse (image du menu des liens). */
     fun download(url: String) {
         val view = active?.webView ?: return
-        Pages.download(view.context, this, url, view.settings.userAgentString, null, null)
+        Pages.download(view.context, this, url, view.settings.userAgentString, null, null, referrer = active?.url)
     }
 
     // --- Recherche dans la page -------------------------------------------------
@@ -592,6 +624,51 @@ class Browser(
         storage.recordVisit(tab.url, tab.title)
     }
 
+    // --- Mode lecture ----------------------------------------------------------
+
+    /** Page chargée : article ? Ouvert directement en lecture si le site est mémorisé. */
+    internal fun onPageReady(tab: Tab, view: android.webkit.WebView) {
+        if (!tab.url.startsWith("http")) return
+        runCatching {
+            Reader.check(view) { readerable ->
+                tab.readerable = readerable
+                val host = runCatching { android.net.Uri.parse(tab.url).host }.getOrNull()
+                if (readerable && host != null && host in settings().readerSites) Reader.enter(view, settings()) { tab.readerMode = it }
+            }
+        }
+    }
+
+    /** Entre en mode lecture, ou en sort (la page d'origine est rechargée). */
+    fun toggleReader(tab: Tab) {
+        val view = tab.webView ?: return
+        if (tab.readerMode) {
+            tab.readerMode = false
+            view.reload()
+            return
+        }
+        Reader.enter(view, settings()) { ok ->
+            tab.readerMode = ok
+            if (!ok) messages.tryEmit("Aucun article à afficher en mode lecture.")
+        }
+    }
+
+    /** Thème, taille ou police du mode lecture changés : appliqués aux articles ouverts. */
+    fun applyReaderStyle() {
+        tabs.filter { it.readerMode }.forEach { tab -> tab.webView?.let { Reader.style(it, settings()) } }
+    }
+
+    /** Hôtes dont l'icône a déjà été enregistrée depuis le lancement. */
+    private val savedIcons = mutableSetOf<String>()
+
+    /** Icône reçue d'une page : gardée pour la page d'accueil et l'historique (hors navigation privée). */
+    internal fun onFavicon(tab: Tab, icon: android.graphics.Bitmap) {
+        if (tab.incognito || tab.url.lowercase().substringBefore('?').endsWith(".pdf")) return
+        val host = runCatching { android.net.Uri.parse(tab.url).host }.getOrNull() ?: return
+        if (!savedIcons.add(host)) return
+        val png = java.io.ByteArrayOutputStream().also { icon.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        storage.saveFavicon(host, png)
+    }
+
     internal fun onTitle(tab: Tab) {
         if (tab.incognito || !tab.url.startsWith("http")) return
         storage.setTitle(tab.url, tab.title)
@@ -602,7 +679,21 @@ class Browser(
 }
 
 /** Accès à la base locale (historique) hors du fil principal. */
+/** Gestionnaire de téléchargements (multi-segments, torrents). */
+interface Downloader {
+    /** `dir` : dossier choisi pour ce fichier (sinon le dossier des réglages). */
+    fun http(url: String, referrer: String?, cookies: String?, userAgent: String?, filename: String?, dir: String? = null)
+    /** Lien magnet, adresse d'un .torrent ou chemin local. */
+    fun torrent(source: String)
+}
+
 interface BrowserStorage {
     fun recordVisit(url: String, title: String)
     fun setTitle(url: String, title: String)
+    /** Icône d'un site, gardée pour la page d'accueil et l'historique. */
+    fun saveFavicon(host: String, png: ByteArray) {}
+
+    /** Décision mémorisée (origine « https://exemple.fr », type « camera »…), null : demander. */
+    suspend fun permission(origin: String, kind: String): Boolean? = null
+    suspend fun setPermission(origin: String, kind: String, allow: Boolean) {}
 }

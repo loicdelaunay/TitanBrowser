@@ -387,6 +387,8 @@ pub struct Settings {
     pub zoom_per_site: bool,
     /// Dossier des téléchargements (`None` : « Téléchargements » de l'utilisateur).
     pub download_dir: Option<String>,
+    /// Demander où enregistrer chaque fichier (sinon, le dossier des téléchargements).
+    pub download_ask: bool,
     /// Connexions simultanées par fichier (1 à 16).
     pub download_segments: u8,
     /// Téléchargements menés en même temps ; les autres attendent.
@@ -461,6 +463,7 @@ impl Default for Settings {
             default_zoom: 1.0,
             zoom_per_site: true,
             download_dir: None,
+            download_ask: false,
             download_segments: 8,
             download_concurrent: 3,
             address_bar_width: AddressBarWidth::default(),

@@ -245,6 +245,13 @@ const RUNTIME_JS: &str = r#"(() => {
   function applyPrivacyBoot(p) {
     if (privacyBooted || !p || !isWeb) return;
     privacyBooted = true;
+    const host = location.hostname.toLowerCase();
+    const onHost = (h) => host === h || host.endsWith('.' + h);
+    // Protections désactivées sur ce site (« sites sans blocage ») : rien n'est retouché.
+    if ((p.exempt_hosts || []).some(onHost)) return;
+    // Pages de connexion : leurs contrôles anti-robot refusent un navigateur dont
+    // l'empreinte (canvas, WebGL, matériel) a été retouchée ; elle y reste intacte.
+    const fingerprintSafe = !['accounts.google.com', 'appleid.apple.com', 'login.microsoftonline.com', 'login.live.com', 'x.com', 'twitter.com'].some(onHost);
     try {
       if (p.send_gpc) {
         Object.defineProperty(Navigator.prototype, 'globalPrivacyControl', {
@@ -270,7 +277,7 @@ const RUNTIME_JS: &str = r#"(() => {
         window.RTCPeerConnection.prototype = OrigRTC.prototype;
       }
       const fp = p.fingerprint_protection || 'off';
-      if (fp === 'standard' || fp === 'strict') {
+      if ((fp === 'standard' || fp === 'strict') && fingerprintSafe) {
         const strict = fp === 'strict';
         const seed = (Math.floor(Math.random() * 0x7fffffff) || 1337) & 0x7fffffff;
         const hashBit = (idx) => (((seed ^ (idx * 2654435761)) >>> 16) & 1) ? 1 : -1;
@@ -1064,6 +1071,16 @@ const RUNTIME_JS: &str = r#"(() => {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn sites_without_blocking_and_sign_in_pages_are_left_untouched() {
+        let privacy = PrivacyConfig { exempt_hosts: vec!["x.com".into()], ..PrivacyConfig::default() };
+        let script = build_document_script(&privacy, &PerformanceConfig::default(), &DarkModeConfig::default());
+        assert!(script.contains("\"exempt_hosts\":[\"x.com\"]"));
+        assert!(script.contains("accounts.google.com"));
+        assert!(script.contains("fingerprintSafe"));
+    }
+
     use super::*;
 
     #[test]
