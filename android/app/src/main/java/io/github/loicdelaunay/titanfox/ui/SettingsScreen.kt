@@ -35,6 +35,7 @@ import io.github.loicdelaunay.titanfox.SEARCH_ENGINES
 import io.github.loicdelaunay.titanfox.SEED_PRESETS
 import io.github.loicdelaunay.titanfox.Side
 import io.github.loicdelaunay.titanfox.TabletopStyle
+import kotlinx.coroutines.launch
 import io.github.loicdelaunay.titanfox.TabsLayout
 import io.github.loicdelaunay.titanfox.update.Updater
 
@@ -49,6 +50,9 @@ private val SECTIONS = listOf(
     Section("layout", R.drawable.ic_dock_to_bottom, "Disposition et pliables", "Barre d'adresse, onglets, écran déplié"),
     Section("search", R.drawable.ic_search, "Recherche", "Moteur, suggestions"),
     Section("privacy", R.drawable.ic_shield, "Confidentialité", "Cookies, données des sites, navigateur par défaut"),
+    Section("permissions", R.drawable.ic_shield_lock, "Autorisations des sites", "Caméra, micro, position, par site"),
+    Section("downloads", R.drawable.ic_download, "Téléchargements", "Segments, téléchargements simultanés, dossier"),
+    Section("reader", R.drawable.ic_description, "Mode lecture", "Thème, taille du texte, sites ouverts en lecture"),
     Section("performance", R.drawable.ic_memory, "Performances", "Économie de mémoire"),
     Section("updates", R.drawable.ic_update, "Mises à jour", "Vérification automatique"),
     Section("about", R.drawable.ic_info, "À propos", "Version, licence"),
@@ -126,6 +130,9 @@ private fun SectionContent(model: AppModel, id: String) {
             "search" -> SearchSection(settings, update)
             "privacy" -> PrivacySection(model, settings, update)
             "performance" -> PerformanceSection(model, settings, update)
+            "permissions" -> PermissionsSection(model)
+            "downloads" -> DownloadsSection(model, settings, update)
+            "reader" -> ReaderSection(settings, update)
             "updates" -> UpdatesSection(model, settings, update)
             "about" -> AboutSection(model)
         }
@@ -402,6 +409,16 @@ private fun LayoutSection(s: AppSettings, update: ((AppSettings) -> AppSettings)
             s.focusAddressOnNewTab,
         ) { v -> update { it.copy(focusAddressOnNewTab = v) } }
         SwitchRow(
+            "Glisser pour changer d'onglet",
+            "Glisser sur la barre d'adresse vers la gauche ou la droite ouvre l'onglet voisin",
+            s.swipeTabs,
+        ) { v -> update { it.copy(swipeTabs = v) } }
+        SwitchRow(
+            "Menu des liens à l'endroit du doigt",
+            "Appui long sur un lien ou une image : menu contextuel là où le doigt s'est posé, plutôt que par le bas",
+            s.linkMenuAtFinger,
+        ) { v -> update { it.copy(linkMenuAtFinger = v) } }
+        SwitchRow(
             "Appui long sur les onglets",
             "Menu de l'onglet : afficher à côté, grouper, fermer ; et menu des groupes",
             s.tabLongPress,
@@ -565,3 +582,112 @@ private fun AboutSection(model: AppModel) {
     }
 }
 
+/** Autorisations mémorisées, par site (synchronisées avec l'ordinateur). */
+@Composable
+private fun PermissionsSection(model: AppModel) {
+    val scope = rememberCoroutineScope()
+    var revision by remember { mutableIntStateOf(0) }
+    var all by remember { mutableStateOf(emptyList<uniffi.titanfox_core_ffi.SitePermissionRecord>()) }
+    LaunchedEffect(revision) { all = model.library.permissions() }
+    val labels = mapOf("camera" to "Caméra", "microphone" to "Micro", "geolocation" to "Position", "notifications" to "Notifications")
+    Group(null) {
+        Text(
+            "Ce que vous avez répondu aux sites (« Mémoriser pour ce site »). Désactiver bloque, « Oublier » fait redemander.",
+            Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    if (all.isEmpty()) {
+        Group(null) {
+            Text("Aucune autorisation mémorisée.", Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        return
+    }
+    all.groupBy { it.origin }.forEach { (origin, decisions) ->
+        Group(android.net.Uri.parse(origin).host ?: origin) {
+            decisions.forEach { decision ->
+                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(labels[decision.kind] ?: decision.kind, style = MaterialTheme.typography.bodyLarge)
+                        Text(if (decision.allow) "Autorisé" else "Bloqué", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = decision.allow, onCheckedChange = { allow ->
+                        scope.launch {
+                            model.library.setPermission(decision.origin, decision.kind, allow)
+                            revision++
+                        }
+                    })
+                    TextButton(onClick = {
+                        scope.launch {
+                            model.library.removePermission(decision.origin, decision.kind)
+                            revision++
+                        }
+                    }) { Text("Oublier") }
+                }
+            }
+        }
+    }
+}
+
+/** Téléchargements : segments, téléchargements simultanés, dossier. */
+@Composable
+private fun DownloadsSection(model: AppModel, s: AppSettings, update: ((AppSettings) -> AppSettings) -> Unit) {
+    Group(null) {
+        SwitchRow(
+            "Toujours demander où enregistrer",
+            "Nom et dossier choisis pour chaque fichier ; sinon, il va dans le dossier ci-dessous",
+            s.downloadAsk,
+        ) { v -> update { it.copy(downloadAsk = v) } }
+        ChoiceRow("Dossier des téléchargements", io.github.loicdelaunay.titanfox.download.DownloadCenter.FOLDERS, s.downloadFolder) { v ->
+            update { it.copy(downloadFolder = v) }
+        }
+        SegmentRow(
+            "Segments par fichier",
+            "Un fichier est téléchargé en plusieurs morceaux à la fois, quand le serveur le permet ; reprise après une coupure",
+            listOf(1 to "1", 4 to "4", 8 to "8", 16 to "16"),
+            s.downloadSegments,
+        ) { v -> update { it.copy(downloadSegments = v) } }
+        SegmentRow(
+            "Téléchargements simultanés",
+            "Les suivants attendent leur tour",
+            listOf(1 to "1", 2 to "2", 3 to "3", 5 to "5"),
+            s.downloadConcurrent,
+        ) { v -> update { it.copy(downloadConcurrent = v) } }
+        model.downloads?.folder?.let { folder ->
+            Text(
+                "Emplacement : ${folder.path.substringAfter("/emulated/0/")}",
+                Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Text(
+            "Torrents : liens magnet et fichiers .torrent, ouverts depuis une page ou une autre application. Les fichiers terminés restent partagés tant que TitanFox les garde dans sa liste.",
+            Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** Mode lecture : apparence et sites ouverts toujours en lecture. */
+@Composable
+private fun ReaderSection(s: AppSettings, update: ((AppSettings) -> AppSettings) -> Unit) {
+    Group(null) {
+        Text(
+            "Sur un article, le bouton de lecture de la barre d'adresse l'affiche sans publicité ni menu ; « Aa » règle l'apparence.",
+            Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        ReaderOptions(s, update)
+    }
+    Group("Sites ouverts en mode lecture") {
+        if (s.readerSites.isEmpty()) {
+            Text("Aucun. Dans un article, « Aa » puis « Toujours ouvrir ce site en mode lecture ».", Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        s.readerSites.forEach { host ->
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(host, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                TextButton(onClick = { update { it.copy(readerSites = it.readerSites - host) } }) { Text("Retirer") }
+            }
+        }
+    }
+}

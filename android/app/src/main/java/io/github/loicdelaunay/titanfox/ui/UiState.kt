@@ -8,7 +8,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import io.github.loicdelaunay.titanfox.browser.Tab
 
 /** Écrans posés sur le navigateur. */
-enum class Screen { TABS, HISTORY, BOOKMARKS, SYNCED, SETTINGS }
+enum class Screen { TABS, HISTORY, BOOKMARKS, SYNCED, SETTINGS, DOWNLOADS }
 
 /** État de l'interface (hors onglets) : écran ouvert, saisie d'adresse, dialogues. */
 class UiState {
@@ -25,6 +25,8 @@ class UiState {
     var saveSessionDialog by mutableStateOf(false)
     /** Panneau du site affiché (bloqueur, mode sombre). */
     var siteSheet by mutableStateOf(false)
+    /** Réglages du mode lecture (thème, taille, police) ouverts sur l'article. */
+    var readerSheet by mutableStateOf(false)
     /** Mode livre à deux pages : l'onglet actif est dans la page de gauche. */
     var splitActiveLeft by mutableStateOf(false)
     /** Groupe d'onglets dont on modifie le nom et la couleur. */

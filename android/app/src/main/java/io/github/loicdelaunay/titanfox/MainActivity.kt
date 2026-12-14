@@ -33,12 +33,17 @@ import io.github.loicdelaunay.titanfox.browser.BrowserHost
 import io.github.loicdelaunay.titanfox.theme.TitanFoxTheme
 import io.github.loicdelaunay.titanfox.ui.BrowserApp
 import io.github.loicdelaunay.titanfox.ui.Posture
+import io.github.loicdelaunay.titanfox.ui.Screen
+import io.github.loicdelaunay.titanfox.ui.UiState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** L'unique activité : le navigateur. */
 class MainActivity : ComponentActivity(), BrowserHost {
     private val model: AppModel get() = (application as TitanFoxApp).model
+    /** État de l'interface, gardé ici pour y répondre aux intentions (notification des téléchargements). */
+    private val ui = UiState()
     private val posture = MutableStateFlow(Posture())
 
     private var fullscreenView: View? = null
@@ -85,7 +90,7 @@ class MainActivity : ComponentActivity(), BrowserHost {
             val settings by model.settings.settings.collectAsState()
             val current by posture.collectAsState()
             TitanFoxTheme(settings) {
-                BrowserApp(model, current, onExit = { moveTaskToBack(true) })
+                BrowserApp(model, current, onExit = { moveTaskToBack(true) }, ui = ui)
             }
         }
         if (savedInstanceState == null) handle(intent)
@@ -101,11 +106,42 @@ class MainActivity : ComponentActivity(), BrowserHost {
         intent ?: return
         val browser = model.browser
         when (intent.action) {
-            Intent.ACTION_VIEW -> intent.dataString?.takeIf { it.startsWith("http://") || it.startsWith("https://") }?.let { browser.openUrl(it) }
+            ACTION_SHOW_DOWNLOADS -> ui.open(Screen.DOWNLOADS)
+            Intent.ACTION_VIEW -> {
+                val data = intent.dataString
+                when {
+                    data == null -> {}
+                    data.startsWith("http://") || data.startsWith("https://") -> browser.openUrl(data)
+                    // Lien magnet ou fichier .torrent ouvert depuis une autre application.
+                    data.startsWith("magnet:") -> {
+                        browser.downloader?.torrent(data)
+                        ui.open(Screen.DOWNLOADS)
+                    }
+                    data.startsWith("content:") || data.startsWith("file:") -> openTorrentFile(intent)
+                }
+            }
             Intent.ACTION_WEB_SEARCH -> intent.getStringExtra(SearchManager.QUERY)?.let { browser.navigate(it, null) }
             Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)?.let { text ->
                 val url = Regex("""https?://\S+""").find(text)?.value
                 if (url != null) browser.openUrl(url) else browser.navigate(text, null)
+            }
+        }
+    }
+
+    /** Fichier .torrent reçu : copié dans le cache, puis ajouté aux téléchargements. */
+    private fun openTorrentFile(intent: Intent) {
+        val uri = intent.data ?: return
+        lifecycleScope.launch {
+            val file = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val target = java.io.File(cacheDir, "torrent-${System.currentTimeMillis()}.torrent")
+                    contentResolver.openInputStream(uri)?.use { input -> target.outputStream().use { input.copyTo(it) } }
+                    target
+                }.getOrNull()
+            }
+            if (file != null && file.length() > 0) {
+                model.browser.downloader?.torrent(file.path)
+                ui.open(Screen.DOWNLOADS)
             }
         }
     }
@@ -195,5 +231,10 @@ class MainActivity : ComponentActivity(), BrowserHost {
         false
     } catch (_: SecurityException) {
         false
+    }
+
+    companion object {
+        /** Notification des téléchargements : ouvre leur écran. */
+        const val ACTION_SHOW_DOWNLOADS = "io.github.loicdelaunay.titanfox.SHOW_DOWNLOADS"
     }
 }

@@ -104,6 +104,9 @@ d'adresse en haut ou en bas.
   moitié plié, déplié, ou sur tout écran large, au choix. Posé à moitié
   plié, le bas de l'écran devient un pupitre : commandes de la vidéo de la
   page, actions et onglets.
+- **Téléchargements** en plusieurs segments avec reprise et **torrents**,
+  comme sur ordinateur ; **mode lecture** ; autorisations des sites
+  mémorisées et synchronisées.
 - **Groupes d'onglets et appui long** comme Chrome (afficher à côté,
   grouper, fermer) ; deux onglets côte à côte sur écran large ; onglets à
   gauche ou à droite, ou barre « à portée de pouce » tout en bas.

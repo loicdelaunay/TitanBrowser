@@ -12,6 +12,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import kotlinx.coroutines.launch
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -106,7 +111,7 @@ fun Toolbar(
                 } else {
                     Spacer(Modifier.width(8.dp))
                 }
-                AddressField(model, ui, tab, colors, wide, Modifier.weight(1f))
+                AddressField(model, ui, tab, colors, wide, Modifier.weight(1f).swipeBetweenTabs(model, ui, tab))
                 if (!ui.editing) {
                     if (showTabsButton) {
                         TabsCountButton(browser.tabs.count { it.incognito == (tab?.incognito == true) }) {
@@ -213,6 +218,15 @@ private fun AddressField(model: AppModel, ui: UiState, tab: Tab?, colors: FrameC
                 }
                 Text(styled, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
             }
+            // Mode lecture : proposé sur les articles.
+            if (tab != null && (tab.readerable || tab.readerMode)) {
+                TfIconButton(
+                    R.drawable.ic_description,
+                    if (tab.readerMode) "Quitter le mode lecture" else "Mode lecture",
+                    { model.browser.toggleReader(tab) },
+                    tint = if (tab.readerMode) MaterialTheme.colorScheme.primary else colors.onFrameVariant,
+                )
+            }
             if (tab != null && !tab.isNewTab && tab.url.startsWith("http")) ShieldButton(tab, settings, colors) { ui.siteSheet = true }
             if (wide && tab != null && !tab.isNewTab) BookmarkStar(model, tab, colors)
         }
@@ -271,4 +285,39 @@ fun TabsCountButton(count: Int, onClick: () -> Unit) {
             Text(if (count > 99) ":D" else count.toString(), fontSize = if (count > 9) 10.sp else 12.sp, fontWeight = FontWeight.Bold, color = color)
         }
     }
+}
+
+/**
+ * Glisser sur la barre d'adresse (comme Chrome) : vers la gauche, l'onglet
+ * suivant ; vers la droite, le précédent. Réglable (« glisser pour changer d'onglet »).
+ */
+@Composable
+private fun Modifier.swipeBetweenTabs(model: AppModel, ui: UiState, tab: Tab?): Modifier {
+    val settings by model.settings.settings.collectAsState()
+    if (!settings.swipeTabs || tab == null || ui.editing) return this
+    val browser = model.browser
+    val offset = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val threshold = with(LocalDensity.current) { 72.dp.toPx() }
+    return this
+        .graphicsLayer { translationX = offset.value }
+        .pointerInput(tab.id) {
+            detectHorizontalDragGestures(
+                onDragEnd = {
+                    val delta = offset.value
+                    scope.launch {
+                        if (kotlin.math.abs(delta) > threshold) {
+                            val tabs = browser.tabs.filter { it.incognito == tab.incognito }
+                            val index = tabs.indexOfFirst { it.id == tab.id }
+                            tabs.getOrNull(if (delta < 0) index + 1 else index - 1)?.let(browser::select)
+                        }
+                        offset.animateTo(0f)
+                    }
+                },
+                onDragCancel = { scope.launch { offset.animateTo(0f) } },
+            ) { change, amount ->
+                change.consume()
+                scope.launch { offset.snapTo(offset.value + amount * 0.6f) }
+            }
+        }
 }

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Fichiers téléchargés, ouverts avec d'autres applications (FileProvider). -->
+<paths>
+    <external-path name="download" path="Download/" />
+    <external-path name="documents" path="Documents/" />
+    <external-files-path name="download_app" path="Download/" />
+</paths>

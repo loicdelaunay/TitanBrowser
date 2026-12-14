@@ -60,7 +60,7 @@ fun BrowserApp(model: AppModel, posture: Posture, onExit: () -> Unit, ui: UiStat
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
+    CompositionLocalProvider(LocalAppModel provides model) { Box(Modifier.fillMaxSize()) {
         BrowserLayout(model, ui, posture)
         AnimatedVisibility(ui.screen != null, enter = fadeIn() + slideInVertically { it / 12 }, exit = fadeOut() + slideOutVertically { it / 12 }) {
             val close = { ui.screen = null }
@@ -72,6 +72,7 @@ fun BrowserApp(model: AppModel, posture: Posture, onExit: () -> Unit, ui: UiStat
                         Screen.BOOKMARKS -> BookmarksScreen(model, close)
                         Screen.SYNCED -> SyncedTabsScreen(model, ui, close)
                         Screen.SETTINGS -> SettingsScreen(model, ui, close)
+                        Screen.DOWNLOADS -> DownloadsScreen(model, ui, close)
                         null -> {}
                     }
                 }
@@ -80,5 +81,5 @@ fun BrowserApp(model: AppModel, posture: Posture, onExit: () -> Unit, ui: UiStat
         UpdateToast(model, Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.safeDrawing))
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(bottom = 64.dp))
         Dialogs(model, ui)
-    }
+    } }
 }

@@ -176,6 +176,25 @@ data class AppSettings(
     val tabLongPress: Boolean = true,
     /** Un onglet ouvert depuis un onglet groupé rejoint son groupe, comme Chrome. */
     val groupNewTabs: Boolean = true,
+    /** Glisser sur la barre d'adresse vers la gauche ou la droite : onglet voisin. */
+    val swipeTabs: Boolean = true,
+    /** Appui long sur un lien ou une image : menu à l'endroit du doigt (sinon par le bas). */
+    val linkMenuAtFinger: Boolean = true,
+    /** Mode lecture : sites ouverts toujours en mode lecture (noms d'hôte). */
+    val readerSites: List<String> = emptyList(),
+    /** Mode lecture : « auto » (thème de TitanFox), « light », « sepia » ou « dark ». */
+    val readerTheme: String = "auto",
+    /** Mode lecture : taille du texte, en pixels CSS. */
+    val readerFontSize: Int = 19,
+    val readerSerif: Boolean = true,
+    /** Téléchargements : demander le nom et le dossier de chaque fichier. */
+    val downloadAsk: Boolean = false,
+    /** Dossier des téléchargements : « titanfox » (Téléchargements/TitanFox), « download » ou « documents ». */
+    val downloadFolder: String = "titanfox",
+    /** Téléchargements : segments téléchargés en parallèle par fichier. */
+    val downloadSegments: Int = 8,
+    /** Téléchargements menés en même temps (les autres attendent). */
+    val downloadConcurrent: Int = 3,
     /** Mode livre : quand il se déclenche ; rien n'est posé sous la charnière. */
     val bookTrigger: BookTrigger = BookTrigger.HALF_OPENED,
     /** Mode livre : onglets et page, ou deux pages côte à côte. */

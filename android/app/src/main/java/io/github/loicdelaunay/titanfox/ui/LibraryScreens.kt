@@ -153,7 +153,8 @@ fun BookmarksScreen(model: AppModel, onClose: () -> Unit) {
 @Composable
 fun LinkRow(title: String, url: String, onClick: () -> Unit, trailing: @Composable () -> Unit = {}) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        SiteIcon(null, hostOf(url), size = 32.dp)
+        val model = LocalAppModel.current
+        if (model != null) StoredSiteIcon(model, url, size = 32.dp) else SiteIcon(null, hostOf(url), size = 32.dp)
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
             Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)

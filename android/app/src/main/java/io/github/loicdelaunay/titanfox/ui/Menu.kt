@@ -49,10 +49,7 @@ fun BrowserMenu(model: AppModel, ui: UiState, tab: Tab?, wide: Boolean) {
                     enabled = web,
                     tint = if (marked) MaterialTheme.colorScheme.primary else LocalContentColor.current,
                 )
-                TfIconButton(R.drawable.ic_download, "Téléchargements", {
-                    context.startActivity(Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    close()
-                })
+                TfIconButton(R.drawable.ic_download, "Téléchargements", { ui.open(Screen.DOWNLOADS) })
                 if (tab?.loading == true) {
                     TfIconButton(R.drawable.ic_close, "Arrêter", { browser.stop(); close() })
                 } else {

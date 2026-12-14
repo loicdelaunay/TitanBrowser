@@ -56,7 +56,11 @@ class PageContent(cacheDir: File) : ContentFilter {
         blocker?.configure(settings.adblockEnabled, settings.filterLists ?: defaultLists(), settings.adblockExceptions)
         strip = settings.privacy?.get("strip_tracking_params")?.jsonPrimitive?.booleanOrNull ?: true
         val minutes = nowMinutes().toUShort()
-        val privacy = settings.privacy?.toString() ?: "{}"
+        // Sites sans blocage : les protections du script des pages y sont aussi coupées.
+        val privacy = kotlinx.serialization.json.JsonObject(
+            (settings.privacy ?: kotlinx.serialization.json.JsonObject(emptyMap())) +
+                ("exempt_hosts" to kotlinx.serialization.json.JsonArray(settings.adblockExceptions.map { kotlinx.serialization.json.JsonPrimitive(it) })),
+        ).toString()
         val dark = JSON.encodeToString(settings.darkMode)
         val next = runCatching { pageScript(privacy, dark, minutes) }.getOrDefault("")
         darkNow = runCatching { darkActive(dark, minutes) }.getOrDefault(false)

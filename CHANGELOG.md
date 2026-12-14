@@ -6,7 +6,16 @@ page des mises à jour, suivi du détail par sections.
 ## 0.5.3 — 2026-12-14
 
 Se connecter à X (ou ailleurs) avec un compte Google refonctionne, et
-désactiver le bloqueur sur un site y coupe aussi les autres protections.
+TitanFox pour Android gagne les téléchargements en plusieurs segments et
+les torrents, le mode lecture et la gestion des autorisations.
+
+### Nouveautés
+- Ordinateur et Android : option « Toujours demander où enregistrer » pour les téléchargements (sinon, le dossier choisi).
+- Android : téléchargements comme sur ordinateur, en plusieurs segments à la fois avec reprise, et torrents (liens magnet, fichiers .torrent, aussi depuis d'autres applications) ; écran Téléchargements, notification d'avancement, dossier au choix.
+- Android : mode lecture sur les articles (thème clair, sépia ou sombre, taille, police) et « Toujours ouvrir ce site en mode lecture ».
+- Android : autorisations des sites (caméra, micro, position) mémorisées et synchronisées avec l'ordinateur ; écran « Autorisations des sites » pour les changer ou les oublier.
+- Android : glisser sur la barre d'adresse pour changer d'onglet ; grille des onglets ouverte sur l'onglet actif ; menu des liens à l'endroit du doigt (réglable).
+- Android : page d'accueil avec un bouton Navigation privée, une carte « Derniers sites » et les vraies icônes des sites.
 
 ### Corrections
 - Pages de connexion (Google, Apple, Microsoft, X) : la protection contre le pistage par empreinte n'y retouche plus rien ; leurs contrôles anti-robot refusaient la connexion (« Une erreur inattendue est survenue » sur X).

@@ -30,6 +30,8 @@ class AppModel(
     val updater: Updater,
     /** Bloqueur et script des pages (absent dans les tests d'interface). */
     val content: PageContent? = null,
+    /** Téléchargements multi-segments et torrents (absent dans les tests d'interface). */
+    val downloads: io.github.loicdelaunay.titanfox.download.DownloadCenter? = null,
 )
 
 class TitanFoxApp : Application() {
@@ -55,7 +57,13 @@ class TitanFoxApp : Application() {
         browser.content = content
         sync = SyncManager(this, { core }, settings, browser, scope)
         val updater = Updater(this, settings, scope)
-        model = AppModel(settings, browser, library, sync, updater, content)
+        val downloads = io.github.loicdelaunay.titanfox.download.DownloadCenter(this, scope)
+        downloads.apply(settings.current)
+        browser.downloader = downloads
+        scope.launch { downloads.messages.collect { browser.messages.tryEmit(it) } }
+        scope.launch { settings.settings.drop(1).collect { downloads.apply(it) } }
+        scope.launch { settings.settings.drop(1).collect { browser.applyReaderStyle() } }
+        model = AppModel(settings, browser, library, sync, updater, content, downloads)
 
         scope.launch {
             settings.settings.drop(1).collect { s ->

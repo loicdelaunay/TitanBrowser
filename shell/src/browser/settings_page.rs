@@ -1327,6 +1327,14 @@ impl Browser {
             id: "downloads",
             title: "Téléchargements",
             rows: vec![
+                Row::new(
+                    "Toujours demander où enregistrer",
+                    "Chaque fichier passe par la boîte « Enregistrer sous » ; sinon, il va dans le dossier ci-dessous.",
+                )
+                .keywords("demander emplacement enregistrer sous dossier")
+                .control(switch("download-ask", settings.download_ask, theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.update_settings(cx, |s| s.download_ask = !s.download_ask);
+                }))),
                 Row::new("Dossier des téléchargements", folder).keywords("dossier emplacement enregistrer").control(folder_controls),
                 Row::new(
                     "Connexions par fichier",
