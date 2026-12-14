@@ -94,6 +94,10 @@ pub struct PrivacyConfig {
     pub block_beacons: bool,
     #[serde(default)]
     pub block_webrtc_leak: bool,
+    /// Sites sans protections (« désactivé sur ce site », comme les sites sans
+    /// blocage) : le script des pages n'y retouche rien. Rempli à l'envoi au moteur.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exempt_hosts: Vec<String>,
 }
 
 impl Default for PrivacyConfig {
@@ -110,6 +114,7 @@ impl Default for PrivacyConfig {
             block_third_party_scripts: false,
             block_beacons: true,
             block_webrtc_leak: false,
+            exempt_hosts: Vec::new(),
         }
     }
 }

@@ -1239,7 +1239,7 @@ impl Browser {
         let mut exceptions = div().flex().flex_col().gap(px(4.));
         if settings.adblock_exceptions.is_empty() {
             exceptions = exceptions.child(div().body_small().text_color(theme.on_surface_variant).child(
-                "Aucune. Le panneau du bouclier, dans la barre d'outils, désactive le bloqueur sur le site affiché.",
+                "Aucune. Le panneau du bouclier, dans la barre d'outils, désactive le bloqueur et les protections (empreinte, balises) sur le site affiché.",
             ));
         }
         for (index, host) in settings.adblock_exceptions.iter().enumerate() {

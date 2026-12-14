@@ -3,6 +3,15 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.3 — 2026-12-14
+
+Se connecter à X (ou ailleurs) avec un compte Google refonctionne, et
+désactiver le bloqueur sur un site y coupe aussi les autres protections.
+
+### Corrections
+- Pages de connexion (Google, Apple, Microsoft, X) : la protection contre le pistage par empreinte n'y retouche plus rien ; leurs contrôles anti-robot refusaient la connexion (« Une erreur inattendue est survenue » sur X).
+- « Bloqueur et protections sur ce site » (panneau du bouclier) : un site sans blocage n'a plus non plus de retouches d'empreinte, de balises ni de signaux GPC/DNT.
+
 ## 0.5.2 — 2026-12-13
 
 TitanFox pour Android gagne les groupes d'onglets et l'appui long comme

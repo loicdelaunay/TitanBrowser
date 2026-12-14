@@ -30,7 +30,10 @@ pub(super) fn current_day_minutes() -> u16 {
 
 impl Browser {
     pub(super) fn send_privacy_settings(&self) {
-        self.send(ShellMsg::SetPrivacy(self.settings().privacy.clone()));
+        let mut privacy = self.settings().privacy.clone();
+        // Sites sans blocage : les protections du script des pages y sont aussi coupées.
+        privacy.exempt_hosts = self.settings().adblock_exceptions.clone();
+        self.send(ShellMsg::SetPrivacy(privacy));
     }
 
     pub(super) fn send_performance_settings(&self) {
