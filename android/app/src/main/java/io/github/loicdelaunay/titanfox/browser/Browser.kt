@@ -577,7 +577,8 @@ class Browser(
     // --- Session ----------------------------------------------------------------
 
     /** Onglets à garder (les onglets privés ne le sont jamais). */
-    fun sessionTabs(): List<SessionTabRecord> = tabs.filter { !it.incognito }.map {
+    /** Onglets gardés pour la prochaine fois (pas les fichiers ouverts depuis une autre application). */
+    fun sessionTabs(): List<SessionTabRecord> = tabs.filter { !it.incognito && !it.url.startsWith("content:") }.map {
         SessionTabRecord(url = it.url, title = it.title, active = it.id == activeId, groupId = it.groupId?.toULong())
     }
 

@@ -495,6 +495,13 @@ private fun PrivacySection(model: AppModel, s: AppSettings, update: ((AppSetting
                 roles?.takeIf { it.isRoleAvailable(RoleManager.ROLE_BROWSER) }?.let { launcher.launch(it.createRequestRoleIntent(RoleManager.ROLE_BROWSER)) }
             }
         }
+        ActionRow(
+            "Applications par défaut d'Android",
+            "Fichiers (pages, images, vidéos…) : dans « Ouvrir avec », choisissez TitanFox puis « Toujours »",
+            R.drawable.ic_apps,
+        ) {
+            runCatching { context.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) }
+        }
     }
     Group("Cookies") {
         SwitchRow("Cookies tiers", "Utiles à certaines connexions intégrées ; aussi au pistage publicitaire", s.thirdPartyCookies) { v ->

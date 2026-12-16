@@ -187,6 +187,8 @@ data class AppSettings(
     /** Mode lecture : taille du texte, en pixels CSS. */
     val readerFontSize: Int = 19,
     val readerSerif: Boolean = true,
+    /** Accueil : proposer de faire de TitanFox le navigateur par défaut (jusqu'à refus). */
+    val defaultBrowserCard: Boolean = true,
     /** Téléchargements : demander le nom et le dossier de chaque fichier. */
     val downloadAsk: Boolean = false,
     /** Dossier des téléchargements : « titanfox » (Téléchargements/TitanFox), « download » ou « documents ». */

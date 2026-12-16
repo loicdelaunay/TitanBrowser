@@ -117,7 +117,16 @@ class MainActivity : ComponentActivity(), BrowserHost {
                         browser.downloader?.torrent(data)
                         ui.open(Screen.DOWNLOADS)
                     }
-                    data.startsWith("content:") || data.startsWith("file:") -> openTorrentFile(intent)
+                    data.startsWith("content:") -> {
+                        // Fichier ouvert avec TitanFox : un .torrent va aux téléchargements, le reste dans un onglet.
+                        val type = intent.type ?: runCatching { contentResolver.getType(intent.data!!) }.getOrNull()
+                        if (type == "application/x-bittorrent" || data.substringBefore('?').lowercase().endsWith(".torrent")) {
+                            openTorrentFile(intent)
+                        } else {
+                            browser.openUrl(data)
+                        }
+                    }
+                    data.startsWith("file:") -> openTorrentFile(intent)
                 }
             }
             Intent.ACTION_WEB_SEARCH -> intent.getStringExtra(SearchManager.QUERY)?.let { browser.navigate(it, null) }
