@@ -97,6 +97,12 @@ private fun DownloadRow(model: AppModel, record: DownloadRecord) {
                         runCatching { context.startActivity(open) }
                     })
                 }
+                if (open != null) {
+                    DropdownMenuItem(text = { Text("Ouvrir avec…") }, leadingIcon = { TfIcon(R.drawable.ic_apps, null) }, onClick = {
+                        menu = false
+                        openWithApp(context, open, excludeSelf = false)
+                    })
+                }
                 DropdownMenuItem(text = { Text("Copier l'adresse") }, leadingIcon = { TfIcon(R.drawable.ic_content_copy, null) }, onClick = {
                     menu = false
                     context.getSystemService(android.content.ClipboardManager::class.java)

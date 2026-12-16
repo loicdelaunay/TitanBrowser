@@ -3,6 +3,17 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.4 — 2026-12-16
+
+TitanFox pour Android apparaît dans « Ouvrir avec » pour les pages, les
+images, les vidéos et les sons, et ouvre lui-même pages, liens et
+téléchargements avec l'application de votre choix.
+
+### Nouveautés
+- Android : TitanFox est proposé dans « Ouvrir avec » pour les fichiers des autres applications (pages, textes, images, vidéos, sons) ; « Toujours » en fait l'application par défaut.
+- Android : « Ouvrir avec une application… » pour la page affichée (menu), un lien (appui long) et un fichier téléchargé.
+- Android : l'accueil propose de faire de TitanFox le navigateur par défaut (jusqu'à refus) ; raccourci vers les applications par défaut d'Android dans *Confidentialité*.
+
 ## 0.5.3 — 2026-12-14
 
 Se connecter à X (ou ailleurs) avec un compte Google refonctionne, et

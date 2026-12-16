@@ -194,11 +194,38 @@ fun NewTabPage(model: AppModel, ui: UiState, tab: Tab) {
                     }
                 }
             }
+            DefaultBrowserCard(model)
             if (recent.isNotEmpty()) {
                 Spacer(Modifier.height(16.dp))
                 RecentSites(model, recent) { url -> model.browser.load(tab, url) }
             }
         }
+    }
+}
+
+/** Accueil : proposer de faire de TitanFox le navigateur par défaut, jusqu'à ce qu'il le soit ou qu'on refuse. */
+@Composable
+private fun DefaultBrowserCard(model: AppModel) {
+    val settings by model.settings.settings.collectAsState()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val roles = remember { context.getSystemService(android.app.role.RoleManager::class.java) }
+    var held by remember { mutableStateOf(roles?.isRoleHeld(android.app.role.RoleManager.ROLE_BROWSER) != false) }
+    val launcher = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) {
+        held = roles?.isRoleHeld(android.app.role.RoleManager.ROLE_BROWSER) != false
+    }
+    if (held || !settings.defaultBrowserCard || roles?.isRoleAvailable(android.app.role.RoleManager.ROLE_BROWSER) != true) return
+    val cs = MaterialTheme.colorScheme
+    Spacer(Modifier.height(16.dp))
+    Row(
+        Modifier.widthIn(max = 560.dp).fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(cs.primaryContainer).padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("TitanFox par défaut", style = MaterialTheme.typography.titleSmall, color = cs.onPrimaryContainer)
+            Text("Les liens des autres applications s'ouvriront ici", style = MaterialTheme.typography.bodySmall, color = cs.onPrimaryContainer)
+        }
+        TextButton(onClick = { launcher.launch(roles.createRequestRoleIntent(android.app.role.RoleManager.ROLE_BROWSER)) }) { Text("Définir") }
+        TfIconButton(R.drawable.ic_close, "Ne plus proposer", { model.settings.update { it.copy(defaultBrowserCard = false) } }, tint = cs.onPrimaryContainer)
     }
 }
 

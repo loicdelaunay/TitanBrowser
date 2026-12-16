@@ -74,6 +74,7 @@ fun BrowserMenu(model: AppModel, ui: UiState, tab: Tab?, wide: Boolean) {
                 context.startActivity(Intent.createChooser(send, "Partager").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 close()
             }
+            Item(R.drawable.ic_apps, "Ouvrir avec une application…") { openUrlWithApp(context, tab.url); close() }
             if (sync.signedIn && sync.devices.any { !it.current }) {
                 Item(R.drawable.ic_smartphone, "Envoyer vers un appareil") { ui.sendUrl = tab.url; close() }
             }

@@ -102,3 +102,23 @@ data class Posture(
 fun SectionTitle(text: String, modifier: Modifier = Modifier) {
     Text(text, modifier, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
 }
+
+/**
+ * « Ouvrir avec une application » : Android propose les applications qui
+ * savent ouvrir l'adresse ou le fichier (TitanFox exclu si `excludeSelf`).
+ */
+fun openWithApp(context: android.content.Context, intent: android.content.Intent, excludeSelf: Boolean = true) {
+    val chooser = android.content.Intent.createChooser(intent, "Ouvrir avec")
+        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+    if (excludeSelf) {
+        chooser.putExtra(
+            android.content.Intent.EXTRA_EXCLUDE_COMPONENTS,
+            arrayOf(android.content.ComponentName(context, io.github.loicdelaunay.titanfox.MainActivity::class.java)),
+        )
+    }
+    runCatching { context.startActivity(chooser) }
+}
+
+/** Adresse web à ouvrir avec une autre application. */
+fun openUrlWithApp(context: android.content.Context, url: String) =
+    openWithApp(context, android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)).addCategory(android.content.Intent.CATEGORY_BROWSABLE))

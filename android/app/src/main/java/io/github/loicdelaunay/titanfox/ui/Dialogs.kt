@@ -138,6 +138,7 @@ private fun linkActions(model: AppModel, menu: LinkMenu, onDismiss: () -> Unit):
         }
         actions += LinkAction(R.drawable.ic_content_copy, "Copier l'adresse du lien") { copy("Lien", link) }
         actions += LinkAction(R.drawable.ic_download, "Télécharger le lien") { browser.download(link) }
+        actions += LinkAction(R.drawable.ic_apps, "Ouvrir avec une application…") { openUrlWithApp(context, link) }
         actions += LinkAction(R.drawable.ic_open_in_new, "Partager le lien") {
             val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link)
             context.startActivity(Intent.createChooser(send, "Partager").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
