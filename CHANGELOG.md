@@ -3,6 +3,27 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.5 — 2026-12-17
+
+Les applications web (YouTube Music…) ont maintenant le bloqueur, les
+extensions et le mode sombre dans leur barre, et les publicités des vidéos
+YouTube sont retirées. Sur Android, changer d'onglet reste fluide même avec
+beaucoup d'onglets, les aperçus des vidéos se lancent au toucher, et la
+navigation privée peut avoir ses propres réglages.
+
+### Nouveautés
+- Ordinateur : la barre des applications web a le bouclier du bloqueur, les extensions (épinglées et bouton Extensions) et le mode sombre, comme le navigateur ; les pages de TitanFox ouvertes depuis une application (extensions, réglages) s'affichent dans la fenêtre principale.
+- Ordinateur et Android : publicités des vidéos YouTube et YouTube Music retirées quand le bloqueur est actif (le bloqueur réseau ne les voit pas) ; une publicité qui passe quand même est coupée et passée ; emplacements publicitaires masqués.
+- Ordinateur : touches multimédia du clavier (lecture, pause, piste suivante) pour la musique et les vidéos des pages.
+- Android : lecture automatique des vidéos réglable : « Sans son seulement » (par défaut, comme Chrome : aperçus des vidéos au toucher), « Toujours » ou « Jamais sans toucher la page ».
+- Android : réglages propres à la navigation privée (moteur de recherche, suggestions, bloqueur, mode sombre, cookies tiers, lecture automatique), dans *Réglages › Navigation privée*.
+- Android : glisser vers le haut sur le bouton des onglets ferme l'onglet affiché (réglable dans *Disposition › Avancé*).
+
+### Corrections
+- Android : changer d'onglet ne fige plus l'interface quand il y a beaucoup d'onglets : l'aperçu de la page est copié par le processeur graphique au lieu d'être redessiné, et les pages en trop s'endorment après l'affichage de l'onglet.
+- Android : les aperçus de vidéos des sites (au toucher, au survol) ne se lançaient pas : la WebView bloquait même la lecture sans son.
+- Ordinateur : une application web n'est plus mise en économie de mémoire automatique sur batterie (la lecture de musique pouvait en souffrir).
+
 ## 0.5.4 — 2026-12-16
 
 TitanFox pour Android apparaît dans « Ouvrir avec » pour les pages, les

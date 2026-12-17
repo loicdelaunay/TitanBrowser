@@ -60,6 +60,9 @@ fun BrowserApp(model: AppModel, posture: Posture, onExit: () -> Unit, ui: UiStat
         }
     }
 
+    // Grille des onglets, réglages… : la page est cachée, pas d'aperçu à en prendre.
+    SideEffect { browser.pageCovered = { ui.screen != null } }
+
     CompositionLocalProvider(LocalAppModel provides model) { Box(Modifier.fillMaxSize()) {
         BrowserLayout(model, ui, posture)
         AnimatedVisibility(ui.screen != null, enter = fadeIn() + slideInVertically { it / 12 }, exit = fadeOut() + slideOutVertically { it / 12 }) {

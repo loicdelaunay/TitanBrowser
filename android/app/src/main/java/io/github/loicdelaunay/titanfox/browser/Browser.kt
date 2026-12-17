@@ -3,7 +3,6 @@ package io.github.loicdelaunay.titanfox.browser
 import android.content.Context
 import android.content.MutableContextWrapper
 import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.os.Bundle
 import android.view.ViewGroup
 import android.webkit.WebView
@@ -30,6 +29,9 @@ private const val MAX_LIVE_PAGES = 6
 
 /** … et en économie de mémoire (Android en économie d'énergie). */
 private const val SAVER_LIVE_PAGES = 2
+
+/** Taille des aperçus de la grille des onglets, par rapport à la page. */
+private const val THUMBNAIL_SCALE = 0.35f
 
 /** Onglets fermés qu'on peut rouvrir. */
 private const val MAX_CLOSED = 25
@@ -257,9 +259,13 @@ class Browser(
         barsHidden = false
         find = null
         if (tab.crashed) reloadCrashed(tab)
-        sleepExtraPages()
+        // Les pages en trop s'endorment une fois l'onglet affiché, pas pendant le changement.
+        main.removeCallbacks(sleepLater)
+        main.postDelayed(sleepLater, 800)
         changed()
     }
+
+    private val sleepLater = Runnable { sleepExtraPages() }
 
     fun close(tab: Tab, remember: Boolean = true) {
         val index = tabs.indexOf(tab)
@@ -307,7 +313,7 @@ class Browser(
 
     /** Ce qui a été tapé dans la barre d'adresse. */
     fun navigate(input: String, tab: Tab? = active) {
-        val url = Address.resolve(input, settings().searchPrefix())
+        val url = Address.resolve(input, settings().forTab(tab?.incognito == true).searchPrefix())
         if (tab == null) newTab(url) else load(tab, url)
     }
 
@@ -443,6 +449,8 @@ class Browser(
     private fun destroyPage(tab: Tab) {
         val view = tab.webView ?: return
         tab.webView = null
+        tab.scriptHandler = null
+        tab.autoplayHandler = null
         (view.parent as? ViewGroup)?.removeView(view)
         view.stopLoading()
         view.destroy()
@@ -451,7 +459,7 @@ class Browser(
     /** Endort une page : son historique est gardé, la WebView libérée. */
     private fun sleep(tab: Tab) {
         val view = tab.webView ?: return
-        captureThumbnail(tab)
+        // Pas d'aperçu ici : la page est cachée ; celui pris en la quittant reste.
         tab.savedState = Bundle().also { view.saveState(it) }
         destroyPage(tab)
     }
@@ -533,26 +541,67 @@ class Browser(
         tabs.forEach { tab ->
             val view = tab.webView ?: return@forEach
             Pages.installScript(view, tab, content)
-            if (content.liveScript.isNotEmpty()) view.evaluateJavascript(content.liveScript, null)
+            val live = content.liveScript(tab.incognito)
+            if (live.isNotEmpty()) view.evaluateJavascript(live, null)
         }
     }
 
-    /** Aperçu de la page pour la grille des onglets. */
+    /** Lecture automatique ou cookies tiers changés : les pages ouvertes suivent. */
+    fun applyTabSettings() {
+        val s = settings()
+        tabs.forEach { tab -> tab.webView?.let { Pages.applyTabSettings(it, tab, s) } }
+    }
+
+    /** L'interface couvre la page (grille des onglets, réglages…) : rien à capturer. */
+    var pageCovered: () -> Boolean = { false }
+
+    /** Fil des aperçus : réduction et conversion hors du fil de l'interface. */
+    private val thumbnails by lazy {
+        android.os.HandlerThread("titanfox-apercus").apply { start() }.let { android.os.Handler(it.looper) }
+    }
+
+    /**
+     * Aperçu de la page pour la grille des onglets : copie de ce qui est à
+     * l'écran par le processeur graphique (PixelCopy), sans bloquer
+     * l'interface (l'ancien dessin de la page en logiciel figeait chaque
+     * changement d'onglet). Une page cachée garde son dernier aperçu.
+     */
     fun captureThumbnail(tab: Tab) {
         val view = tab.webView ?: return
-        if (view.width <= 0 || view.height <= 0) return
-        try {
-            val scale = 0.4f
-            val bitmap = Bitmap.createBitmap((view.width * scale).toInt().coerceAtLeast(1), (view.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bitmap)
-            canvas.scale(scale, scale)
-            canvas.translate(-view.scrollX.toFloat(), -view.scrollY.toFloat())
-            view.draw(canvas)
-            tab.thumbnail = bitmap
-        } catch (_: RuntimeException) {
-            // Page en cours de destruction : l'ancien aperçu reste.
+        if (!view.isAttachedToWindow || !view.isShown || view.width <= 0 || view.height <= 0 || pageCovered()) return
+        val window = activityOf(view.context)?.window ?: return
+        val decor = window.decorView
+        val origin = IntArray(2).also(view::getLocationInWindow)
+        val rect = android.graphics.Rect(origin[0], origin[1], origin[0] + view.width, origin[1] + view.height)
+        if (!rect.intersect(0, 0, decor.width, decor.height) || rect.isEmpty) return
+        val width = (rect.width() * THUMBNAIL_SCALE).toInt().coerceAtLeast(1)
+        val height = (rect.height() * THUMBNAIL_SCALE).toInt().coerceAtLeast(1)
+        val bitmap = try {
+            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         } catch (_: OutOfMemoryError) {
+            return
         }
+        val url = tab.url
+        try {
+            android.view.PixelCopy.request(window, rect, bitmap, { result ->
+                // Moitié moins de mémoire par aperçu (les pages n'ont pas de transparence).
+                val small = if (result == android.view.PixelCopy.SUCCESS) bitmap.copy(Bitmap.Config.RGB_565, false) else null
+                bitmap.recycle()
+                if (small != null) main.post { if (tab.url == url && tab in tabs) tab.thumbnail = small }
+            }, thumbnails)
+        } catch (_: IllegalArgumentException) {
+            // Fenêtre sans surface (en train de se fermer) : l'ancien aperçu reste.
+            bitmap.recycle()
+        }
+    }
+
+    private fun activityOf(context: Context): android.app.Activity? {
+        var current: Context? = context
+        while (current is android.content.ContextWrapper) {
+            if (current is android.app.Activity) return current
+            current = current.baseContext
+        }
+        return null
     }
 
     private fun forgetIncognito() {
@@ -630,6 +679,8 @@ class Browser(
     /** Page chargée : article ? Ouvert directement en lecture si le site est mémorisé. */
     internal fun onPageReady(tab: Tab, view: android.webkit.WebView) {
         if (!tab.url.startsWith("http")) return
+        // Aperçu à jour pour la grille des onglets, une fois la page dessinée.
+        main.postDelayed({ if (tab.id == activeId || tab.id == splitId) captureThumbnail(tab) }, 1_200)
         runCatching {
             Reader.check(view) { readerable ->
                 tab.readerable = readerable

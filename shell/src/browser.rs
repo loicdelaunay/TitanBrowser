@@ -1422,6 +1422,8 @@ impl Browser {
         };
         self.adblock_rules = None;
         self.send(msg);
+        // Les publicités des vidéos YouTube suivent le bloqueur (script des pages).
+        self.send_privacy_settings();
     }
 
     /// Crée l'onglet côté moteur s'il ne l'est pas encore. Un onglet en
@@ -3065,6 +3067,12 @@ impl Browser {
     /// Affiche une page interne : dans son onglet si elle est déjà ouverte,
     /// à la place d'un « Nouvel onglet » vide, sinon dans un nouvel onglet.
     fn show_page(&mut self, page: InternalPage, window: &mut Window, cx: &mut Context<Self>) {
+        // Fenêtre d'application (PWA) : sans onglets, les pages de TitanFox
+        // (extensions, réglages…) s'ouvrent dans la fenêtre principale.
+        if self.is_app() && page != InternalPage::NewTab {
+            crate::open_in_main_window(page.url().to_owned(), cx);
+            return;
+        }
         let existing = self.tabs.iter().position(|tab| tab.content == TabContent::Page(page));
         if let Some(index) = existing {
             self.activate(index, window, cx);

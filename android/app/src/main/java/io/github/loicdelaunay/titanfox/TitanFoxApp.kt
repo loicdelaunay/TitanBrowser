@@ -63,6 +63,8 @@ class TitanFoxApp : Application() {
         scope.launch { downloads.messages.collect { browser.messages.tryEmit(it) } }
         scope.launch { settings.settings.drop(1).collect { downloads.apply(it) } }
         scope.launch { settings.settings.drop(1).collect { browser.applyReaderStyle() } }
+        // Lecture automatique et cookies tiers (classiques ou privés) : les pages ouvertes suivent.
+        scope.launch { settings.settings.drop(1).collect { browser.applyTabSettings() } }
         model = AppModel(settings, browser, library, sync, updater, content, downloads)
 
         scope.launch {

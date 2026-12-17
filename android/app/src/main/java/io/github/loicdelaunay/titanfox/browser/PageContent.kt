@@ -17,12 +17,15 @@ import uniffi.titanfox_core_ffi.requestKind
 
 /** Ce que les pages reçoivent de TitanFox : bloqueur et script injecté. */
 interface ContentFilter {
-    /** Script de chaque document (mode sombre, anti-flashs blancs, confidentialité, couleur de thème). */
-    val script: String
+    /**
+     * Script de chaque document (mode sombre, anti-flashs blancs, confidentialité,
+     * couleur de thème) ; `incognito` : celui de la navigation privée.
+     */
+    fun script(incognito: Boolean): String
     /** Même réglages, appliqués à une page déjà chargée. */
-    val liveScript: String
+    fun liveScript(incognito: Boolean): String
     /** Appelé depuis les fils réseau de la WebView. */
-    fun shouldBlock(url: String, page: String, accept: String, dest: String): Boolean
+    fun shouldBlock(url: String, page: String, accept: String, dest: String, incognito: Boolean): Boolean
     /** Adresse sans paramètres de pistage, si elle en avait (et si c'est demandé). */
     fun clean(url: String): String?
 }
@@ -39,13 +42,21 @@ class PageContent(cacheDir: File) : ContentFilter {
 
     fun defaultLists(): List<String> = catalog.filter { it.defaultEnabled }.map { it.url }
 
-    @Volatile override var script: String = ""
-        private set
+    /** Scripts de la navigation classique, puis de la privée (les mêmes sans réglages propres). */
+    @Volatile private var scripts = Scripts("", "")
+    @Volatile private var privateScripts = Scripts("", "")
 
-    @Volatile override var liveScript: String = ""
-        private set
+    /** Bloqueur actif en navigation classique, et en navigation privée. */
+    @Volatile private var blockNormal = true
+    @Volatile private var blockPrivate = true
 
     @Volatile private var strip = true
+
+    private data class Scripts(val document: String, val live: String)
+
+    override fun script(incognito: Boolean): String = (if (incognito) privateScripts else scripts).document
+
+    override fun liveScript(incognito: Boolean): String = (if (incognito) privateScripts else scripts).live
 
     /** Mode sombre global actif (manuel ou plage horaire), au dernier calcul. */
     var darkNow = false
@@ -53,24 +64,42 @@ class PageContent(cacheDir: File) : ContentFilter {
 
     /** Applique les réglages ; vrai si le script des pages a changé. */
     fun apply(settings: AppSettings): Boolean {
-        blocker?.configure(settings.adblockEnabled, settings.filterLists ?: defaultLists(), settings.adblockExceptions)
+        val private = settings.forTab(incognito = true)
+        blockNormal = settings.adblockEnabled
+        blockPrivate = private.adblockEnabled
+        // Un seul moteur de blocage : chargé si l'une des deux navigations s'en sert.
+        blocker?.configure(blockNormal || blockPrivate, settings.filterLists ?: defaultLists(), settings.adblockExceptions)
         strip = settings.privacy?.get("strip_tracking_params")?.jsonPrimitive?.booleanOrNull ?: true
         val minutes = nowMinutes().toUShort()
         // Sites sans blocage : les protections du script des pages y sont aussi coupées.
-        val privacy = kotlinx.serialization.json.JsonObject(
+        // Publicités des vidéos YouTube : retirées par le script quand le bloqueur est actif.
+        fun privacyFor(s: AppSettings) = kotlinx.serialization.json.JsonObject(
             (settings.privacy ?: kotlinx.serialization.json.JsonObject(emptyMap())) +
-                ("exempt_hosts" to kotlinx.serialization.json.JsonArray(settings.adblockExceptions.map { kotlinx.serialization.json.JsonPrimitive(it) })),
+                ("exempt_hosts" to kotlinx.serialization.json.JsonArray(settings.adblockExceptions.map { kotlinx.serialization.json.JsonPrimitive(it) })) +
+                ("block_video_ads" to kotlinx.serialization.json.JsonPrimitive(s.adblockEnabled)),
         ).toString()
+        val privacy = privacyFor(settings)
         val dark = JSON.encodeToString(settings.darkMode)
-        val next = runCatching { pageScript(privacy, dark, minutes) }.getOrDefault("")
         darkNow = runCatching { darkActive(dark, minutes) }.getOrDefault(false)
-        if (next == script) return false
-        script = next
-        liveScript = runCatching { pageLiveScript(privacy, dark, minutes) }.getOrDefault("")
+        val next = scriptsFor(privacy, dark, minutes, scripts)
+        val privatePrivacy = privacyFor(private)
+        val privateDark = JSON.encodeToString(private.darkMode)
+        val nextPrivate = if (privatePrivacy == privacy && privateDark == dark) next else scriptsFor(privatePrivacy, privateDark, minutes, privateScripts)
+        if (next == scripts && nextPrivate == privateScripts) return false
+        scripts = next
+        privateScripts = nextPrivate
         return true
     }
 
-    override fun shouldBlock(url: String, page: String, accept: String, dest: String): Boolean {
+    /** Scripts pour ces réglages ; ceux d'avant s'ils n'ont pas changé (pas de recalcul du script en direct). */
+    private fun scriptsFor(privacy: String, dark: String, minutes: UShort, previous: Scripts): Scripts {
+        val document = runCatching { pageScript(privacy, dark, minutes) }.getOrDefault("")
+        if (document == previous.document) return previous
+        return Scripts(document, runCatching { pageLiveScript(privacy, dark, minutes) }.getOrDefault(""))
+    }
+
+    override fun shouldBlock(url: String, page: String, accept: String, dest: String, incognito: Boolean): Boolean {
+        if (!(if (incognito) blockPrivate else blockNormal)) return false
         val blocker = blocker ?: return false
         return try {
             blocker.shouldBlock(url, page, requestKind(url, accept, dest))

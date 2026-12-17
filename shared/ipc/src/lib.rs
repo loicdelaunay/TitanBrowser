@@ -98,6 +98,11 @@ pub struct PrivacyConfig {
     /// blocage) : le script des pages n'y retouche rien. Rempli à l'envoi au moteur.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exempt_hosts: Vec<String>,
+    /// Publicités des vidéos YouTube et YouTube Music, que le bloqueur réseau
+    /// ne voit pas : retirées par le script des pages. Rempli à l'envoi au
+    /// moteur (bloqueur de publicités activé).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub block_video_ads: bool,
 }
 
 impl Default for PrivacyConfig {
@@ -115,6 +120,7 @@ impl Default for PrivacyConfig {
             block_beacons: true,
             block_webrtc_leak: false,
             exempt_hosts: Vec::new(),
+            block_video_ads: false,
         }
     }
 }

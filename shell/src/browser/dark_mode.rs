@@ -33,13 +33,18 @@ impl Browser {
         let mut privacy = self.settings().privacy.clone();
         // Sites sans blocage : les protections du script des pages y sont aussi coupées.
         privacy.exempt_hosts = self.settings().adblock_exceptions.clone();
+        // Publicités des vidéos YouTube (et YouTube Music) : avec le bloqueur.
+        privacy.block_video_ads = self.settings().adblock_enabled;
         self.send(ShellMsg::SetPrivacy(privacy));
     }
 
     pub(super) fn send_performance_settings(&self) {
         let mut performance = self.settings().performance.clone();
         // Économie de mémoire automatique : sur batterie ou en économie d'énergie.
-        performance.low_memory_mode |= self.memory_saver_active();
+        // Pas pour une application web (YouTube Music…) : sa seule page est
+        // celle qu'on utilise, et WebView2 réserve le niveau « bas » aux pages
+        // inactives (la lecture pourrait en souffrir).
+        performance.low_memory_mode |= self.memory_saver_active() && !self.is_app();
         self.send(ShellMsg::SetPerformance(performance));
     }
 

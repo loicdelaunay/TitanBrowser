@@ -801,7 +801,9 @@ fn favicon_png(bytes: &[u8]) -> Option<String> {
 /// l'environnement, donc au premier onglet.
 fn browser_args(gpu: &str, smooth_scrolling: bool, engine_flags: &str) -> String {
     // Options par défaut de wry (voir `with_additional_browser_args`).
-    let mut args = vec!["--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"];
+    // Touches multimédia du clavier et commandes de Windows (lecture, piste
+    // suivante) pour la musique et les vidéos des pages, comme dans Edge.
+    let mut args = vec!["--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection", "--enable-features=HardwareMediaKeyHandling"];
     match gpu {
         "high_performance" => args.push("--force_high_performance_gpu"),
         "power_saving" => args.push("--force_low_power_gpu"),
@@ -3035,7 +3037,10 @@ mod tests {
 
     #[test]
     fn options_and_data_folders_follow_the_gpu_and_scrolling() {
-        assert_eq!(browser_args("auto", true, ""), "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection");
+        assert_eq!(
+            browser_args("auto", true, ""),
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --enable-features=HardwareMediaKeyHandling"
+        );
         assert!(browser_args("high_performance", true, "").ends_with("--force_high_performance_gpu"));
         assert!(browser_args("power_saving", false, "").contains("--force_low_power_gpu --disable-smooth-scrolling"));
         assert!(browser_args("auto", true, "gpu_raster,webrtc_block").contains("--enable-gpu-rasterization"));

@@ -14,6 +14,9 @@ import androidx.compose.runtime.*
 import kotlinx.coroutines.launch
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -114,7 +117,7 @@ fun Toolbar(
                 AddressField(model, ui, tab, colors, wide, Modifier.weight(1f).swipeBetweenTabs(model, ui, tab))
                 if (!ui.editing) {
                     if (showTabsButton) {
-                        TabsCountButton(browser.tabs.count { it.incognito == (tab?.incognito == true) }) {
+                        TabsCountButton(browser.tabs.count { it.incognito == (tab?.incognito == true) }, Modifier.swipeUpToClose(model, tab)) {
                             tab?.let(browser::captureThumbnail)
                             ui.privateTabs = tab?.incognito == true
                             ui.open(Screen.TABS)
@@ -197,7 +200,7 @@ private fun AddressField(model: AppModel, ui: UiState, tab: Tab?, colors: FrameC
             }
             TfIcon(icon, if (secure) "Connexion sécurisée" else null, tint = if (tab?.error != null) MaterialTheme.colorScheme.error else colors.onFrameVariant, size = 18.dp)
             Spacer(Modifier.width(10.dp))
-            val terms = tab?.let { Address.searchTerms(it.url, settings.searchPrefix()) }
+            val terms = tab?.let { Address.searchTerms(it.url, settings.forTab(it.incognito).searchPrefix()) }
             val text = when {
                 tab == null || tab.isNewTab -> ""
                 terms != null -> terms
@@ -227,7 +230,7 @@ private fun AddressField(model: AppModel, ui: UiState, tab: Tab?, colors: FrameC
                     tint = if (tab.readerMode) MaterialTheme.colorScheme.primary else colors.onFrameVariant,
                 )
             }
-            if (tab != null && !tab.isNewTab && tab.url.startsWith("http")) ShieldButton(tab, settings, colors) { ui.siteSheet = true }
+            if (tab != null && !tab.isNewTab && tab.url.startsWith("http")) ShieldButton(tab, settings.forTab(tab.incognito), colors) { ui.siteSheet = true }
             if (wide && tab != null && !tab.isNewTab) BookmarkStar(model, tab, colors)
         }
     }
@@ -275,8 +278,8 @@ fun isExcepted(settings: AppSettings, host: String): Boolean {
 
 /** Bouton des onglets : leur nombre dans un carré arrondi (comme Chrome). */
 @Composable
-fun TabsCountButton(count: Int, onClick: () -> Unit) {
-    IconButton(onClick = onClick) {
+fun TabsCountButton(count: Int, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = modifier) {
         val color = LocalContentColor.current
         Box(
             Modifier.size(22.dp).border(2.dp, color, RoundedCornerShape(6.dp)),
@@ -285,6 +288,54 @@ fun TabsCountButton(count: Int, onClick: () -> Unit) {
             Text(if (count > 99) ":D" else count.toString(), fontSize = if (count > 9) 10.sp else 12.sp, fontWeight = FontWeight.Bold, color = color)
         }
     }
+}
+
+/**
+ * Glisser vers le haut sur le bouton des onglets : ferme l'onglet affiché
+ * (le bouton suit le doigt et s'efface). Réglable (« glisser vers le haut pour fermer »).
+ */
+@Composable
+private fun Modifier.swipeUpToClose(model: AppModel, tab: Tab?): Modifier {
+    val settings by model.settings.settings.collectAsState()
+    if (!settings.swipeUpCloseTab || tab == null) return this
+    val browser = model.browser
+    val offset = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+    val threshold = with(LocalDensity.current) { 36.dp.toPx() }
+    return this
+        .graphicsLayer {
+            translationY = offset.value
+            alpha = 1f - (-offset.value / (threshold * 2)).coerceIn(0f, 0.75f)
+        }
+        .pointerInput(tab.id) {
+            var armed = false
+            detectVerticalDragGestures(
+                onDragStart = { armed = false },
+                onDragEnd = {
+                    val close = offset.value <= -threshold
+                    scope.launch {
+                        if (close) {
+                            browser.close(tab)
+                            if (browser.tabs.isEmpty()) browser.newTab()
+                        }
+                        offset.animateTo(0f)
+                    }
+                },
+                onDragCancel = { scope.launch { offset.animateTo(0f) } },
+            ) { change, amount ->
+                change.consume()
+                val next = (offset.value + amount * 0.7f).coerceIn(-threshold * 2, 0f)
+                // Un retour au doigt au moment où relâcher fermera l'onglet.
+                if (!armed && next <= -threshold) {
+                    armed = true
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                } else if (next > -threshold) {
+                    armed = false
+                }
+                scope.launch { offset.snapTo(next) }
+            }
+        }
 }
 
 /**
