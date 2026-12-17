@@ -112,7 +112,11 @@ d'adresse en haut ou en bas.
   gauche ou à droite, ou barre « à portée de pouce » tout en bas.
 - **Bloqueur de publicités et mode sombre des pages** identiques à
   l'ordinateur (même code, mêmes listes, mêmes cinq algorithmes), réglables
-  site par site depuis le bouclier de la barre d'adresse.
+  site par site depuis le bouclier de la barre d'adresse ; publicités des
+  vidéos YouTube retirées.
+- **Navigation privée** avec ses propres réglages au choix (moteur,
+  bloqueur, mode sombre, cookies, lecture automatique) ; lecture
+  automatique des vidéos « sans son seulement » comme Chrome.
 - **Synchronisation** avec votre serveur, comme sur ordinateur : onglets
   des autres appareils, sessions, historique, favoris et réglages.
 - **Mises à jour intégrées** depuis GitHub.

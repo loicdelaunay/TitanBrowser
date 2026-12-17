@@ -63,6 +63,32 @@ enum class BookStyle {
     @SerialName("split") SPLIT,
 }
 
+/** Lecture automatique des vidéos et des sons des pages. */
+@Serializable
+enum class Autoplay {
+    /** Sans son seulement (comme Chrome) : aperçus et vidéos muettes ; le son attend un geste sur la page. */
+    @SerialName("muted") MUTED,
+
+    /** Toujours, même avec le son. */
+    @SerialName("always") ALWAYS,
+
+    /** Jamais : rien ne démarre sans un geste sur la page, même sans son. */
+    @SerialName("never") NEVER,
+}
+
+/** Navigation privée : réglages propres (quand `privateOwnSettings` est activé). */
+@Serializable
+data class PrivatePrefs(
+    /** Mêmes identifiants que `AppSettings.searchEngine`. */
+    val searchEngine: String = "duck_duck_go",
+    val searchSuggestions: Boolean = false,
+    val adblockEnabled: Boolean = true,
+    /** Mode sombre des pages (les autres réglages du mode sombre restent communs). */
+    val darkPages: Boolean = false,
+    val thirdPartyCookies: Boolean = false,
+    val autoplay: Autoplay = Autoplay.MUTED,
+)
+
 /** Disposition d'un type d'écran : barre d'adresse et onglets. */
 @Serializable
 data class LayoutPrefs(
@@ -201,6 +227,13 @@ data class AppSettings(
     val bookTrigger: BookTrigger = BookTrigger.HALF_OPENED,
     /** Mode livre : onglets et page, ou deux pages côte à côte. */
     val bookStyle: BookStyle = BookStyle.TABS,
+    /** Lecture automatique des vidéos et des sons. */
+    val autoplay: Autoplay = Autoplay.MUTED,
+    /** Glisser vers le haut sur le bouton des onglets : ferme l'onglet affiché. */
+    val swipeUpCloseTab: Boolean = true,
+    /** Navigation privée : réglages propres (moteur, bloqueur, mode sombre, cookies, lecture automatique). */
+    val privateOwnSettings: Boolean = false,
+    val privateSettings: PrivatePrefs = PrivatePrefs(),
     /** Économie de mémoire automatique quand Android est en économie d'énergie. */
     val memorySaverAuto: Boolean = true,
     /** Masquer les barres en faisant défiler la page vers le bas. */
@@ -222,6 +255,31 @@ data class AppSettings(
 ) {
     /** Disposition à appliquer selon la largeur de l'écran. */
     fun layout(wide: Boolean): LayoutPrefs = if (wide && wideOwnLayout) this.wide else narrow
+
+    /**
+     * Réglages qui s'appliquent à un onglet : ceux de la navigation privée
+     * pour un onglet privé (s'ils sont activés). Sans réglages propres, un
+     * onglet privé n'envoie pas sa saisie au moteur (pas de suggestions).
+     */
+    fun forTab(incognito: Boolean): AppSettings = when {
+        !incognito -> this
+        privateOwnSettings -> privateSettings.let { p ->
+            copy(
+                searchEngine = p.searchEngine,
+                searchSuggestions = p.searchSuggestions,
+                adblockEnabled = p.adblockEnabled,
+                darkMode = darkMode.copy(enabled = p.darkPages),
+                thirdPartyCookies = p.thirdPartyCookies,
+                autoplay = p.autoplay,
+            )
+        }
+        else -> copy(searchSuggestions = false)
+    }
+
+    /** Active ou coupe le mode sombre des pages, pour la navigation privée ou la classique. */
+    fun withDarkPages(incognito: Boolean, enabled: Boolean): AppSettings =
+        if (incognito && privateOwnSettings) copy(privateSettings = privateSettings.copy(darkPages = enabled))
+        else copy(darkMode = darkMode.copy(enabled = enabled))
 
     /** Adresse de recherche (la requête encodée s'ajoute à la fin). */
     fun searchPrefix(): String = SEARCH_ENGINES.firstOrNull { it.id == searchEngine }?.query ?: SEARCH_ENGINES[0].query

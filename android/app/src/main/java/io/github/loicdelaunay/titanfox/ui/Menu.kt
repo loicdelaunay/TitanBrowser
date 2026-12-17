@@ -89,9 +89,10 @@ fun BrowserMenu(model: AppModel, ui: UiState, tab: Tab?, wide: Boolean) {
             DropdownMenuItem(
                 text = { Text("Mode sombre des pages") },
                 leadingIcon = { TfIcon(R.drawable.ic_dark_mode, null) },
-                trailingIcon = { Checkbox(checked = settings.darkMode.enabled, onCheckedChange = null) },
+                trailingIcon = { Checkbox(checked = settings.forTab(tab.incognito).darkMode.enabled, onCheckedChange = null) },
                 onClick = {
-                    model.settings.update { it.copy(darkMode = it.darkMode.copy(enabled = !it.darkMode.enabled)) }
+                    // Onglet privé avec réglages propres : le mode sombre de la navigation privée.
+                    model.settings.update { it.withDarkPages(tab.incognito, !it.forTab(tab.incognito).darkMode.enabled) }
                     close()
                 },
             )

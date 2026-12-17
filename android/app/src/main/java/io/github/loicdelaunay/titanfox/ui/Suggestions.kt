@@ -46,7 +46,9 @@ private data class Suggestion(val icon: Int, val title: String, val subtitle: St
  */
 @Composable
 fun Suggestions(model: AppModel, ui: UiState, tab: Tab?, reverse: Boolean, modifier: Modifier = Modifier) {
-    val settings by model.settings.settings.collectAsState()
+    val all by model.settings.settings.collectAsState()
+    // Onglet privé : moteur et suggestions de la navigation privée (sans suggestions par défaut).
+    val settings = all.forTab(tab?.incognito == true)
     // Adresse affichée non modifiée : comme un champ vide (page actuelle, sites fréquents).
     val typed = ui.editText.text.trim()
     val query = if (tab != null && typed == tab.displayUrl) "" else typed
@@ -64,7 +66,7 @@ fun Suggestions(model: AppModel, ui: UiState, tab: Tab?, reverse: Boolean, modif
         val history = model.library.history(query, 5).map { Suggestion(R.drawable.ic_history, it.title.ifBlank { hostOf(it.url) }, Address.pretty(it.url), it.url) }
         val marks = model.library.bookmarks(query, 3).map { Suggestion(R.drawable.ic_star, it.title, Address.pretty(it.url), it.url) }
         local = (marks + history).distinctBy { it.target }.take(6)
-        if (settings.searchSuggestions && tab?.incognito != true && query.length >= 2) {
+        if (settings.searchSuggestions && query.length >= 2) {
             delay(180)
             remote = fetchSuggestions(settings.searchEngine, query)
         } else {

@@ -26,10 +26,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.loicdelaunay.titanfox.AppModel
 import io.github.loicdelaunay.titanfox.AppSettings
+import io.github.loicdelaunay.titanfox.Autoplay
 import io.github.loicdelaunay.titanfox.BarPosition
 import io.github.loicdelaunay.titanfox.BookStyle
 import io.github.loicdelaunay.titanfox.BookTrigger
 import io.github.loicdelaunay.titanfox.LayoutPrefs
+import io.github.loicdelaunay.titanfox.PrivatePrefs
 import io.github.loicdelaunay.titanfox.R
 import io.github.loicdelaunay.titanfox.SEARCH_ENGINES
 import io.github.loicdelaunay.titanfox.SEED_PRESETS
@@ -50,6 +52,7 @@ private val SECTIONS = listOf(
     Section("layout", R.drawable.ic_dock_to_bottom, "Disposition et pliables", "Barre d'adresse, onglets, écran déplié"),
     Section("search", R.drawable.ic_search, "Recherche", "Moteur, suggestions"),
     Section("privacy", R.drawable.ic_shield, "Confidentialité", "Cookies, données des sites, navigateur par défaut"),
+    Section("private", R.drawable.ic_domino_mask, "Navigation privée", "Réglages propres aux onglets privés"),
     Section("permissions", R.drawable.ic_shield_lock, "Autorisations des sites", "Caméra, micro, position, par site"),
     Section("downloads", R.drawable.ic_download, "Téléchargements", "Segments, téléchargements simultanés, dossier"),
     Section("reader", R.drawable.ic_description, "Mode lecture", "Thème, taille du texte, sites ouverts en lecture"),
@@ -129,6 +132,7 @@ private fun SectionContent(model: AppModel, id: String) {
             "layout" -> LayoutSection(settings, update)
             "search" -> SearchSection(settings, update)
             "privacy" -> PrivacySection(model, settings, update)
+            "private" -> PrivateSection(settings, update)
             "performance" -> PerformanceSection(model, settings, update)
             "permissions" -> PermissionsSection(model)
             "downloads" -> DownloadsSection(model, settings, update)
@@ -414,6 +418,11 @@ private fun LayoutSection(s: AppSettings, update: ((AppSettings) -> AppSettings)
             s.swipeTabs,
         ) { v -> update { it.copy(swipeTabs = v) } }
         SwitchRow(
+            "Glisser vers le haut pour fermer l'onglet",
+            "Glisser vers le haut sur le bouton des onglets ferme l'onglet affiché",
+            s.swipeUpCloseTab,
+        ) { v -> update { it.copy(swipeUpCloseTab = v) } }
+        SwitchRow(
             "Menu des liens à l'endroit du doigt",
             "Appui long sur un lien ou une image : menu contextuel là où le doigt s'est posé, plutôt que par le bas",
             s.linkMenuAtFinger,
@@ -445,6 +454,43 @@ private fun LayoutSection(s: AppSettings, update: ((AppSettings) -> AppSettings)
             s.tabletopActions,
             enabled = s.tabletop && s.tabletopStyle == TabletopStyle.REMOTE,
         ) { v -> update { it.copy(tabletopActions = v) } }
+    }
+}
+
+/** Choix de la lecture automatique. */
+private val AUTOPLAY_CHOICES = listOf(
+    Autoplay.MUTED to "Sans son seulement (aperçus des vidéos, comme Chrome)",
+    Autoplay.ALWAYS to "Toujours, même avec le son",
+    Autoplay.NEVER to "Jamais sans toucher la page",
+)
+
+/**
+ * Navigation privée : réglages propres aux onglets privés, ou les mêmes
+ * que la navigation classique.
+ */
+@Composable
+private fun PrivateSection(s: AppSettings, update: ((AppSettings) -> AppSettings) -> Unit) {
+    val p = s.privateSettings
+    fun private(change: (PrivatePrefs) -> PrivatePrefs) = update { it.copy(privateSettings = change(it.privateSettings)) }
+    Group(null) {
+        SwitchRow(
+            "Réglages propres à la navigation privée",
+            if (s.privateOwnSettings) "Les onglets privés suivent les réglages ci-dessous"
+            else "Les onglets privés suivent les réglages de la navigation classique, sans suggestions de recherche",
+            s.privateOwnSettings,
+        ) { v -> update { it.copy(privateOwnSettings = v) } }
+    }
+    if (s.privateOwnSettings) {
+        Group("Recherche") {
+            ChoiceRow("Moteur de recherche", SEARCH_ENGINES.map { it.id to it.name }, p.searchEngine) { v -> private { it.copy(searchEngine = v) } }
+            SwitchRow("Suggestions de recherche", "Le moteur reçoit ce que vous tapez dans les onglets privés", p.searchSuggestions) { v -> private { it.copy(searchSuggestions = v) } }
+        }
+        Group("Pages") {
+            SwitchRow("Bloquer les publicités et les traqueurs", "Mêmes listes et mêmes sites sans blocage que la navigation classique", p.adblockEnabled) { v -> private { it.copy(adblockEnabled = v) } }
+            SwitchRow("Mode sombre des pages", "Mêmes algorithme et réglages que la navigation classique", p.darkPages) { v -> private { it.copy(darkPages = v) } }
+            SwitchRow("Cookies tiers", "Utiles à certaines connexions intégrées ; aussi au pistage publicitaire", p.thirdPartyCookies) { v -> private { it.copy(thirdPartyCookies = v) } }
+            ChoiceRow("Lecture automatique des vidéos", AUTOPLAY_CHOICES, p.autoplay) { v -> private { it.copy(autoplay = v) } }
+        }
     }
 }
 
@@ -506,9 +552,11 @@ private fun PrivacySection(model: AppModel, s: AppSettings, update: ((AppSetting
     Group("Cookies") {
         SwitchRow("Cookies tiers", "Utiles à certaines connexions intégrées ; aussi au pistage publicitaire", s.thirdPartyCookies) { v ->
             update { it.copy(thirdPartyCookies = v) }
-            model.browser.tabs.forEach { tab -> tab.webView?.let { view -> CookieManager.getInstance().setAcceptThirdPartyCookies(view, v) } }
         }
         SwitchRow("Rouvrir les onglets au démarrage", checked = s.restoreSession) { v -> update { it.copy(restoreSession = v) } }
+    }
+    Group("Médias") {
+        ChoiceRow("Lecture automatique des vidéos", AUTOPLAY_CHOICES, s.autoplay) { v -> update { it.copy(autoplay = v) } }
     }
     Group("Données") {
         ActionRow("Effacer les cookies et les données des sites", "Vous serez déconnecté de la plupart des sites", R.drawable.ic_delete, MaterialTheme.colorScheme.error) { confirm = true }

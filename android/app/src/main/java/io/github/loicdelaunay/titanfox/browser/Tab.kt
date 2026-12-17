@@ -57,6 +57,9 @@ class Tab internal constructor(
 
     /** Script de document enregistré dans la WebView (remplacé quand les réglages changent). */
     internal var scriptHandler: androidx.webkit.ScriptHandler? = null
+
+    /** Garde de la lecture automatique « sans son seulement » (script de document). */
+    internal var autoplayHandler: androidx.webkit.ScriptHandler? = null
     /** Images et cadres bloqués, à masquer dans la page. */
     internal val blockedMedia = java.util.concurrent.ConcurrentLinkedQueue<String>()
 

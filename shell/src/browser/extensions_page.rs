@@ -161,6 +161,10 @@ impl Browser {
                 self.extensions.open_popup = Some(id.to_owned());
                 self.send(ShellMsg::OpenExtensionPopup { url, right_x });
                 cx.notify();
+            } else if self.is_app() {
+                // Fenêtre d'application : pas d'onglet pour la page de l'extension.
+                self.close_extension_popup(cx);
+                self.show_page(InternalPage::Extensions, window, cx);
             } else {
                 self.close_extension_popup(cx);
                 self.open_url_in_new_tab(url, window, cx);

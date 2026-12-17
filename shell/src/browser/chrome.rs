@@ -1027,6 +1027,12 @@ impl Browser {
             .child(Self::nav_button(&theme, "back", Icon::ArrowBack, can_back, cx.listener(|this, _, _, cx| this.go_back(cx))))
             .child(Self::nav_button(&theme, "reload", Icon::Refresh, can_reload, cx.listener(|this, _, _, cx| this.reload(cx))))
             .child(div().flex_1().min_w_0().truncate().title_small().text_color(theme.on_surface).child(title))
+            // Comme dans le navigateur : extensions épinglées, extensions,
+            // mode sombre et bloqueur (même moteur, mêmes réglages).
+            .children(self.render_pinned_extensions(cx))
+            .children(self.render_extensions_button(cx))
+            .child(self.render_dark_mode_button(cx))
+            .child(self.render_shield(cx))
             .child(
                 icon_button("app-tools", Icon::Code, &theme)
                     .occlude()

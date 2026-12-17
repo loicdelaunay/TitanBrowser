@@ -566,6 +566,90 @@ const RUNTIME_JS: &str = r#"(() => {
   }
 
   // =========================================================================
+  // 3 bis. PUBLICITÉS DES VIDÉOS YOUTUBE (et YouTube Music)
+  // =========================================================================
+  // Le bloqueur réseau ne les voit pas : elles viennent des mêmes serveurs que
+  // les vidéos et sont annoncées dans la réponse du lecteur. Comme les filtres
+  // « json-prune » de uBlock Origin, ces annonces sont retirées des réponses ;
+  // une publicité qui passe quand même est coupée, accélérée puis passée.
+  let videoAdsInstalled = false;
+  const VIDEO_ADS_CSS = [
+    'ytd-ad-slot-renderer', 'ytd-in-feed-ad-layout-renderer', 'ytd-promoted-sparkles-web-renderer',
+    'ytd-display-ad-renderer', 'ytd-companion-slot-renderer', 'ytd-action-companion-ad-renderer',
+    'ytd-player-legacy-desktop-watch-ads-renderer', 'ytd-banner-promo-renderer', '#masthead-ad', '#player-ads',
+    '.ytp-ad-overlay-container', '.ytp-ad-message-container', 'ytm-promoted-sparkles-web-renderer',
+    'ytm-companion-ad-renderer', 'ad-slot-renderer', 'ytmusic-mealbar-promo-renderer',
+  ].join(',') + '{display:none!important}';
+
+  function applyVideoAds(p) {
+    if (videoAdsInstalled || !p || !p.block_video_ads || !isWeb) return;
+    const host = location.hostname.toLowerCase();
+    const onHost = (h) => host === h || host.endsWith('.' + h);
+    if (!['youtube.com', 'youtube-nocookie.com'].some(onHost)) return;
+    if ((p.exempt_hosts || []).some(onHost)) return;
+    videoAdsInstalled = true;
+
+    const AD_KEYS = ['adPlacements', 'adSlots', 'playerAds', 'adBreakHeartbeatParams'];
+    const strip = (o) => { for (const k of AD_KEYS) if (k in o) { try { delete o[k]; } catch (_) {} } };
+    const prune = (value) => {
+      try {
+        if (value && typeof value === 'object') {
+          strip(value);
+          if (value.playerResponse && typeof value.playerResponse === 'object') strip(value.playerResponse);
+        }
+      } catch (_) {}
+      return value;
+    };
+    // Les fonctions remplacées se présentent comme les originales.
+    const disguise = (fn, original) => {
+      try { Object.defineProperty(fn, 'toString', { value: () => Function.prototype.toString.call(original), configurable: true }); } catch (_) {}
+      return fn;
+    };
+    const nativeParse = JSON.parse;
+    JSON.parse = disguise(function parse(text, reviver) { return prune(nativeParse.apply(this, arguments)); }, nativeParse);
+    const nativeJson = Response.prototype.json;
+    Response.prototype.json = disguise(function json() { return nativeJson.apply(this, arguments).then(prune); }, nativeJson);
+    // Réponse du lecteur écrite dans la page (`var ytInitialPlayerResponse = …`).
+    let initialPlayer;
+    try {
+      Object.defineProperty(window, 'ytInitialPlayerResponse', {
+        configurable: true,
+        get: () => initialPlayer,
+        set: (value) => { initialPlayer = prune(value); },
+      });
+    } catch (_) {}
+
+    // Publicité qui passe quand même : sans son et accélérée jusqu'à sa fin,
+    // puis le son et la vitesse de la vidéo reviennent.
+    let saved = null;
+    const SKIP = '.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, .ytp-ad-overlay-close-button';
+    const tick = () => {
+      const player = document.querySelector('.html5-video-player.ad-showing, .html5-video-player.ad-interrupting');
+      const video = player && player.querySelector('video');
+      if (video) {
+        if (!saved || saved.video !== video) {
+          saved = { video, muted: video.muted, rate: video.playbackRate === 16 ? 1 : video.playbackRate };
+        }
+        video.muted = true;
+        video.playbackRate = 16;
+        if (isFinite(video.duration) && video.duration > 0 && video.currentTime < video.duration - 0.25) {
+          video.currentTime = video.duration - 0.1;
+        }
+      } else if (saved) {
+        saved.video.muted = saved.muted;
+        saved.video.playbackRate = saved.rate || 1;
+        saved = null;
+      }
+      document.querySelectorAll(SKIP).forEach((button) => { try { button.click(); } catch (_) {} });
+    };
+    setInterval(tick, 300);
+
+    // Emplacements publicitaires des pages (accueil, recherche, lecture).
+    ensureStyle('__tf_video_ads', VIDEO_ADS_CSS);
+    document.addEventListener('DOMContentLoaded', () => ensureStyle('__tf_video_ads', VIDEO_ADS_CSS), { once: true });
+  }
+
+  // =========================================================================
   // 4. MODE SOMBRE HAUTE PERFORMANCE (Dark Reader intégré) + ANTI-FLASHS BLANCS
   // =========================================================================
   function normalizedHost() {
@@ -1030,6 +1114,7 @@ const RUNTIME_JS: &str = r#"(() => {
 
   // Exécution immédiate avant premier rendu (document-start)
   try { applyPrivacyBoot(state.privacy); } catch (_) {}
+  try { applyVideoAds(state.privacy); } catch (_) {}
   try { installEarlyAntiFlash(state.dark); } catch (_) {}
 
   const onReady = () => {
@@ -1079,6 +1164,17 @@ mod tests {
         assert!(script.contains("\"exempt_hosts\":[\"x.com\"]"));
         assert!(script.contains("accounts.google.com"));
         assert!(script.contains("fingerprintSafe"));
+    }
+
+    #[test]
+    fn youtube_video_ads_follow_the_blocker() {
+        let off = build_document_script(&PrivacyConfig::default(), &PerformanceConfig::default(), &DarkModeConfig::default());
+        assert!(!off.contains("\"block_video_ads\""));
+        let privacy = PrivacyConfig { block_video_ads: true, ..PrivacyConfig::default() };
+        let on = build_document_script(&privacy, &PerformanceConfig::default(), &DarkModeConfig::default());
+        assert!(on.contains("\"block_video_ads\":true"));
+        assert!(on.contains("applyVideoAds(state.privacy)"));
+        assert!(on.contains("'adPlacements'"));
     }
 
     use super::*;

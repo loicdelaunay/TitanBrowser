@@ -41,7 +41,9 @@ fun setSiteDark(s: AppSettings, host: String, state: String): AppSettings {
 /** Panneau du site (bouclier de la barre d'adresse) : bloqueur et mode sombre de ce site. */
 @Composable
 fun SiteSheet(model: AppModel, ui: UiState, tab: Tab) {
-    val settings by model.settings.settings.collectAsState()
+    val all by model.settings.settings.collectAsState()
+    // Onglet privé : bloqueur de la navigation privée (réglages propres).
+    val settings = all.forTab(tab.incognito)
     val host = hostKey(tab.host)
     val excepted = isExcepted(settings, host)
     val cs = MaterialTheme.colorScheme
@@ -63,6 +65,7 @@ fun SiteSheet(model: AppModel, ui: UiState, tab: Tab) {
                     Text("Bloqueur de publicités", style = MaterialTheme.typography.bodyLarge)
                     Text(
                         when {
+                            !settings.adblockEnabled && tab.incognito && all.privateOwnSettings -> "Désactivé pour la navigation privée"
                             !settings.adblockEnabled -> "Désactivé dans les réglages"
                             excepted -> "Désactivé sur ce site"
                             tab.blocked == 0 -> "Rien de bloqué sur cette page"

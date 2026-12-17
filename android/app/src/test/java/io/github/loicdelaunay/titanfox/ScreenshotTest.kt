@@ -533,6 +533,14 @@ class ScreenshotTest {
     }
 
     @Test
+    @Config(qualifiers = "w841dp-h701dp-xhdpi")
+    fun unfolded_settings_private() {
+        val private = PrivatePrefs(searchEngine = "qwant", adblockEnabled = false, autoplay = Autoplay.NEVER)
+        show(model(AppSettings(privateOwnSettings = true, privateSettings = private)), ui = UiState().apply { screen = Screen.SETTINGS; settingsSection = "private" })
+        shot("unfolded_settings_private")
+    }
+
+    @Test
     @Config(qualifiers = "w411dp-h891dp-xxhdpi")
     fun phone_reader_button() {
         val m = model()

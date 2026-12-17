@@ -35,6 +35,7 @@ import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import io.github.loicdelaunay.titanfox.AppSettings
+import io.github.loicdelaunay.titanfox.Autoplay
 
 /** Fabrique et réglages des WebView, et ce que les pages demandent. */
 internal object Pages {
@@ -85,7 +86,6 @@ internal object Pages {
             builtInZoomControls = true
             displayZoomControls = false
             setSupportZoom(true)
-            mediaPlaybackRequiresUserGesture = true
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             allowFileAccess = false
             allowContentAccess = true
@@ -109,7 +109,7 @@ internal object Pages {
                 if (isMainFrame && data != null) browser.onPageMessage(tab, data)
             }
         }
-        CookieManager.getInstance().setAcceptThirdPartyCookies(view, settings.thirdPartyCookies)
+        applyTabSettings(view, tab, settings)
         view.webViewClient = PageClient(tab, browser)
         view.webChromeClient = ChromeClient(tab, browser)
         view.setDownloadListener { url, agent, disposition, mime, _ -> download(view.context, browser, url, agent, disposition, mime, referrer = tab.url) }
@@ -133,8 +133,69 @@ internal object Pages {
     fun installScript(view: WebView, tab: Tab, content: ContentFilter) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
         tab.scriptHandler?.remove()
-        tab.scriptHandler = content.script.takeIf { it.isNotEmpty() }?.let { WebViewCompat.addDocumentStartJavaScript(view, it, setOf("*")) }
+        tab.scriptHandler = content.script(tab.incognito).takeIf { it.isNotEmpty() }?.let { WebViewCompat.addDocumentStartJavaScript(view, it, setOf("*")) }
     }
+
+    /**
+     * Réglages propres à l'onglet (navigation privée ou classique) : lecture
+     * automatique et cookies tiers. Appelé à la création de la page et quand
+     * les réglages changent.
+     */
+    fun applyTabSettings(view: WebView, tab: Tab, settings: AppSettings) {
+        val s = settings.forTab(tab.incognito)
+        val scripts = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+        // « Sans son seulement » : la WebView laisse tout démarrer, le script retient ce qui a du son.
+        // Sans scripts de document, rien ne démarre sans geste (le plus sûr).
+        val guard = s.autoplay == Autoplay.MUTED && scripts
+        view.settings.mediaPlaybackRequiresUserGesture = s.autoplay == Autoplay.NEVER || (s.autoplay == Autoplay.MUTED && !scripts)
+        if (guard != (tab.autoplayHandler != null)) {
+            tab.autoplayHandler?.remove()
+            tab.autoplayHandler = if (guard) WebViewCompat.addDocumentStartJavaScript(view, AUTOPLAY_GUARD, setOf("*")) else null
+        }
+        CookieManager.getInstance().setAcceptThirdPartyCookies(view, s.thirdPartyCookies)
+    }
+
+    /**
+     * Lecture automatique « sans son seulement », comme Chrome : les vidéos
+     * muettes (aperçus au toucher, fonds animés) démarrent seules ; le son
+     * attend que la personne ait touché la page (activation de l'utilisateur).
+     */
+    private val AUTOPLAY_GUARD = """
+        (function () {
+          if (window.__tfAutoplay) return;
+          window.__tfAutoplay = true;
+          var activation = navigator.userActivation;
+          function allowed(media) {
+            return media.muted || media.volume === 0 || !activation || activation.hasBeenActive;
+          }
+          var play = HTMLMediaElement.prototype.play;
+          HTMLMediaElement.prototype.play = function () {
+            if (!allowed(this)) {
+              return Promise.reject(new DOMException("La lecture automatique avec le son attend un geste sur la page.", "NotAllowedError"));
+            }
+            return play.apply(this, arguments);
+          };
+          // Son rétabli sans geste pendant la lecture (même hors de la page) : mis en pause, comme Chrome.
+          ["muted", "volume"].forEach(function (name) {
+            var property = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, name);
+            if (!property || !property.set) return;
+            Object.defineProperty(HTMLMediaElement.prototype, name, {
+              configurable: true,
+              enumerable: property.enumerable,
+              get: property.get,
+              set: function (value) {
+                property.set.call(this, value);
+                if (!this.paused && !allowed(this)) this.pause();
+              },
+            });
+          });
+          // Attribut autoplay avec le son : mis en pause dès le départ.
+          document.addEventListener("play", function (event) {
+            var media = event.target;
+            if (media instanceof HTMLMediaElement && !media.paused && !allowed(media)) media.pause();
+          }, true);
+        })();
+    """.trimIndent()
 
     /** Appui long : menu des liens et des images (comme Chrome). */
     private fun longPress(view: WebView, tab: Tab, browser: Browser): Boolean {
@@ -273,7 +334,7 @@ private class PageClient(private val tab: Tab, private val browser: Browser) : W
         val headers = request.requestHeaders
         val accept = headers["Accept"] ?: headers["accept"].orEmpty()
         val dest = headers["Sec-Fetch-Dest"] ?: headers["sec-fetch-dest"].orEmpty()
-        if (!content.shouldBlock(url, page, accept, dest)) return null
+        if (!content.shouldBlock(url, page, accept, dest, tab.incognito)) return null
         val media = dest == "image" || dest == "iframe" || accept.startsWith("image/") || accept.startsWith("text/html")
         browser.onBlocked(tab, url, media)
         return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
@@ -331,7 +392,7 @@ private class PageClient(private val tab: Tab, private val browser: Browser) : W
         tab.darkApplied = false
         // WebView trop ancienne pour les scripts de document : injecté au plus tôt ici.
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            browser.content?.script?.takeIf { it.isNotEmpty() }?.let { view.evaluateJavascript(it, null) }
+            browser.content?.script(tab.incognito)?.takeIf { it.isNotEmpty() }?.let { view.evaluateJavascript(it, null) }
         }
         tab.url = url
         tab.loading = true
