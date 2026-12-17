@@ -63,7 +63,10 @@ fun BrowserApp(model: AppModel, posture: Posture, onExit: () -> Unit, ui: UiStat
     // Grille des onglets, réglages… : la page est cachée, pas d'aperçu à en prendre.
     SideEffect { browser.pageCovered = { ui.screen != null } }
 
-    CompositionLocalProvider(LocalAppModel provides model) { Box(Modifier.fillMaxSize()) {
+    // Navigation privée (onglet affiché, ou onglets privés de la grille) : clavier en mode privé.
+    val incognitoKeyboard = browser.active?.incognito == true || (ui.screen == Screen.TABS && ui.privateTabs)
+
+    CompositionLocalProvider(LocalAppModel provides model) { IncognitoKeyboard(incognitoKeyboard) { Box(Modifier.fillMaxSize()) {
         BrowserLayout(model, ui, posture)
         AnimatedVisibility(ui.screen != null, enter = fadeIn() + slideInVertically { it / 12 }, exit = fadeOut() + slideOutVertically { it / 12 }) {
             val close = { ui.screen = null }
@@ -84,5 +87,5 @@ fun BrowserApp(model: AppModel, posture: Posture, onExit: () -> Unit, ui: UiStat
         UpdateToast(model, Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.safeDrawing))
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(bottom = 64.dp))
         Dialogs(model, ui)
-    } }
+    } } }
 }

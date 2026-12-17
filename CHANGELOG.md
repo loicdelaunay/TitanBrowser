@@ -3,6 +3,14 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.6 — 2026-12-17
+
+Sur Android, le clavier passe en mode privé dans les onglets privés : il
+n'apprend rien et ne garde rien de ce que vous tapez, comme dans Chrome.
+
+### Nouveautés
+- Android : clavier en mode privé (« incognito » de Gboard, SwiftKey…) dans la barre d'adresse, les champs des pages et les dialogues quand un onglet privé est affiché.
+
 ## 0.5.5 — 2026-12-17
 
 Les applications web (YouTube Music…) ont maintenant le bloqueur, les
