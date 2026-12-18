@@ -1326,6 +1326,7 @@ impl Browser {
                     ))),
             );
         }
+        let user_filters = self.user_filters_editor(&settings, theme, cx);
         Block {
             id: "blocker",
             title: "Bloqueur de publicités",
@@ -1339,6 +1340,13 @@ impl Browser {
                 Row::new("Listes de filtres", "Activez les listes voulues ; elles sont mises à jour tous les quatre jours.")
                     .keywords("easylist easyprivacy ublock adguard liste fr cookies annoyances filtres")
                     .wide(lists),
+                Row::new(
+                    "Mes filtres",
+                    "Vos règles, au format des listes : sites bloqués (« Bloquer ce site », menu du cadenas), éléments \
+                     masqués (« Masquer un élément de la page… », ou « site##sélecteur »), adresses à bloquer (« ||domaine^ »).",
+                )
+                .keywords("filtres personnels regles bloquer site masquer element selecteur picker cosmetique")
+                .wide(user_filters),
             ],
             advanced: vec![
                 Row::new("Listes personnelles", "Adresse d'une liste au format Adblock Plus / uBlock Origin.")
@@ -1349,6 +1357,58 @@ impl Browser {
                     .wide(exceptions),
             ],
         }
+    }
+
+    /// « Mes filtres » : une règle par ligne, à retirer, et une case pour en ajouter.
+    fn user_filters_editor(&mut self, settings: &crate::settings::Settings, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let mut rows = div().w_full().flex().flex_col().gap(px(4.));
+        if settings.user_filters.is_empty() {
+            rows = rows.child(div().body_small().text_color(theme.on_surface_variant).child(
+                "Aucun. Le menu du cadenas, dans la barre d'adresse, bloque un site ou masque un élément de la page.",
+            ));
+        }
+        for (index, rule) in settings.user_filters.iter().enumerate() {
+            let glyph = if rule.ends_with("$document") {
+                Icon::Shield
+            } else if rule.contains("##") {
+                Icon::ArrowSelectorTool
+            } else {
+                Icon::List
+            };
+            rows = rows.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(icon(glyph, px(18.), theme.on_surface_variant))
+                    .child(div().flex_1().min_w_0().truncate().body_medium().child(rule.clone()))
+                    .child(text_button(("user-filter-remove", index), "Retirer", theme.error).on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| this.remove_user_filter(index, cx),
+                    ))),
+            );
+        }
+        rows.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(36.))
+                        .px(px(12.))
+                        .flex()
+                        .items_center()
+                        .rounded_full()
+                        .bg(theme.surface_container_highest)
+                        .child(self.user_filter_input.clone()),
+                )
+                .child(
+                    filled_button("user-filter-add", "Ajouter", theme)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.add_user_filter_from_input(cx))),
+                ),
+        )
     }
 
     fn downloads_block(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Block {

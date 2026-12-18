@@ -58,6 +58,12 @@ class Tab internal constructor(
     /** Script de document enregistré dans la WebView (remplacé quand les réglages changent). */
     internal var scriptHandler: androidx.webkit.ScriptHandler? = null
 
+    /**
+     * Fenêtre demandée par une page, pas encore devenue un onglet : adresse
+     * de la page qui l'a ouverte (le bloqueur juge sa première adresse).
+     */
+    @Volatile internal var windowOpener: String? = null
+
     /** Garde de la lecture automatique « sans son seulement » (script de document). */
     internal var autoplayHandler: androidx.webkit.ScriptHandler? = null
     /** Images et cadres bloqués, à masquer dans la page. */

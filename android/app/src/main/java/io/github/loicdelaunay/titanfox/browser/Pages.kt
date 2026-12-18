@@ -383,6 +383,16 @@ private class PageClient(private val tab: Tab, private val browser: Browser) : W
         val url = request.url.toString()
         if (request.isForMainFrame) {
             page = url
+            if (!url.startsWith("http")) return null
+            // Fenêtre demandée par une page : refusée avant d'apparaître si elle est publicitaire.
+            if (tab.windowOpener != null && browser.checkWindow(tab, url)) {
+                return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+            }
+            // Site bloqué en entier (« Bloquer ce site », sites dangereux) : la page de TitanFox.
+            val content = browser.content ?: return null
+            if (request.method.equals("GET", ignoreCase = true) && content.blocksDocument(url, tab.incognito)) {
+                return WebResourceResponse("text/html", "utf-8", ByteArrayInputStream(content.blockedPage(url).toByteArray()))
+            }
             return null
         }
         if (!url.startsWith("http")) return null
@@ -460,6 +470,8 @@ private class PageClient(private val tab: Tab, private val browser: Browser) : W
     }
 
     override fun onPageFinished(view: WebView, url: String) {
+        // Première page web chargée : la fenêtre ouverte par une page redevient un onglet ordinaire.
+        if (url.startsWith("http")) tab.windowOpener = null
         tab.loading = false
         tab.canGoBack = view.canGoBack()
         tab.canGoForward = view.canGoForward()
@@ -516,15 +528,15 @@ private class ChromeClient(private val tab: Tab, private val browser: Browser) :
             browser.messages.tryEmit("Fenêtre surgissante bloquée.")
             return false
         }
-        val child = browser.newTab(url = "", select = true, incognito = tab.incognito, openerId = tab.id)
-        val page = browser.pageFor(child, view.context, blank = true) ?: return false
+        // Hors des onglets tant que sa première adresse n'est pas jugée (fenêtres publicitaires).
+        val page = browser.openWindow(tab, view.context) ?: return false
         (resultMsg.obj as WebView.WebViewTransport).webView = page
         resultMsg.sendToTarget()
         return true
     }
 
     override fun onCloseWindow(window: WebView) {
-        browser.tabOf(window)?.let { browser.close(it, remember = false) }
+        browser.tabOf(window)?.let { browser.close(it, remember = false) } ?: browser.closePendingWindow(window)
     }
 
     override fun onShowCustomView(view: View, callback: CustomViewCallback) {

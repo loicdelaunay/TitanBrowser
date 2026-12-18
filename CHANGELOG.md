@@ -3,6 +3,21 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.8 — 2026-12-18
+
+Les fenêtres publicitaires ne s'ouvrent plus du tout : le bloqueur les
+refuse avant même de créer un onglet. Vous pouvez aussi bloquer un site
+entier, masquer n'importe quel élément d'une page en le désignant, et
+écrire vos propres filtres.
+
+### Nouveautés
+- Ordinateur et Android : « Bloquer ce site » (menu du cadenas sur ordinateur, bouclier sur Android) : le site ne s'ouvre plus, une page de TitanFox le remplace, et ses fenêtres sont refusées.
+- Ordinateur et Android : « Masquer un élément de la page… » : l'élément sous la souris (ou le doigt) est encadré, « Plus large » prend son parent, « Masquer » l'ajoute à vos filtres ; il reste masqué à chaque visite du site.
+- Ordinateur et Android : « Mes filtres » dans les réglages du bloqueur : vos règles au format des listes (`||domaine^`, `site##sélecteur`, `||site^$document`), à ajouter ou retirer.
+
+### Corrections
+- Ordinateur et Android : une fenêtre ouverte par une page vers un domaine publicitaire ou de pistage (listes du bloqueur) ou vers un site bloqué est refusée avant d'ouvrir un onglet ; redirigée vers une publicité avant la fin de son chargement, elle est fermée. Elle compte dans le bouclier de la page d'origine.
+
 ## 0.5.7 — 2026-12-18
 
 TitanFox se présente aux sites comme Google Chrome par défaut, ou comme le

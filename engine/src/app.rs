@@ -498,7 +498,7 @@ impl Engine {
                     webview.notify_theme_change(self.theme());
                 }
             },
-            ShellMsg::SetAdblock { enabled, lists } => {
+            ShellMsg::SetAdblock { enabled, lists, user_filters } => {
                 let generation = self.blocker.borrow_mut().configure(enabled);
                 if enabled {
                     let database = self.database.clone();
@@ -512,6 +512,7 @@ impl Engine {
                             })
                         },
                         lists,
+                        user_filters,
                         move |engine, rules| {
                             let _ = proxy.send_event(UserEvent::AdblockReady { engine: Box::new(engine), rules, generation });
                         },
@@ -579,6 +580,7 @@ impl Engine {
             | ShellMsg::CloseSidePanel { .. }
             | ShellMsg::SetPrivacy(_)
             | ShellMsg::SetUserAgent(_)
+            | ShellMsg::PickElement { .. }
             | ShellMsg::SetPerformance(_)
             | ShellMsg::SetDarkMode(_)
             | ShellMsg::SuspendBackgroundTabs => {},

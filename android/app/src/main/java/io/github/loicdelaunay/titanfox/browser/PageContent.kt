@@ -7,6 +7,7 @@ import java.util.Calendar
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import uniffi.titanfox_core_ffi.AdBlocker
+import uniffi.titanfox_core_ffi.blockedPageHtml
 import uniffi.titanfox_core_ffi.FilterList
 import uniffi.titanfox_core_ffi.cleanUrl
 import uniffi.titanfox_core_ffi.darkActive
@@ -28,6 +29,12 @@ interface ContentFilter {
     fun shouldBlock(url: String, page: String, accept: String, dest: String, incognito: Boolean): Boolean
     /** Adresse sans paramètres de pistage, si elle en avait (et si c'est demandé). */
     fun clean(url: String): String?
+    /** Fenêtre demandée par la page `opener` vers `url` : à refuser avant de l'ouvrir ? */
+    fun blocksPopup(url: String, opener: String, incognito: Boolean): Boolean
+    /** Site bloqué en entier (« Bloquer ce site », sites dangereux) ? */
+    fun blocksDocument(url: String, incognito: Boolean): Boolean
+    /** Page de TitanFox affichée à la place d'un site bloqué. */
+    fun blockedPage(url: String): String
 }
 
 /**
@@ -68,7 +75,12 @@ class PageContent(cacheDir: File) : ContentFilter {
         blockNormal = settings.adblockEnabled
         blockPrivate = private.adblockEnabled
         // Un seul moteur de blocage : chargé si l'une des deux navigations s'en sert.
-        blocker?.configure(blockNormal || blockPrivate, settings.filterLists ?: defaultLists(), settings.adblockExceptions)
+        blocker?.configure(
+            blockNormal || blockPrivate,
+            settings.filterLists ?: defaultLists(),
+            settings.adblockExceptions,
+            settings.userFilters.joinToString("\n"),
+        )
         strip = settings.privacy?.get("strip_tracking_params")?.jsonPrimitive?.booleanOrNull ?: true
         val minutes = nowMinutes().toUShort()
         // Sites sans blocage : les protections du script des pages y sont aussi coupées.
@@ -76,7 +88,14 @@ class PageContent(cacheDir: File) : ContentFilter {
         fun privacyFor(s: AppSettings) = kotlinx.serialization.json.JsonObject(
             (settings.privacy ?: kotlinx.serialization.json.JsonObject(emptyMap())) +
                 ("exempt_hosts" to kotlinx.serialization.json.JsonArray(settings.adblockExceptions.map { kotlinx.serialization.json.JsonPrimitive(it) })) +
-                ("block_video_ads" to kotlinx.serialization.json.JsonPrimitive(s.adblockEnabled)),
+                ("block_video_ads" to kotlinx.serialization.json.JsonPrimitive(s.adblockEnabled)) +
+                // Éléments masqués de « Mes filtres » (sélecteur d'éléments, règles `##`).
+                (
+                    "hidden_elements" to kotlinx.serialization.json.JsonArray(
+                        (if (s.adblockEnabled) settings.userFilters.filter { "##" in it && !it.startsWith("!") } else emptyList())
+                            .map { kotlinx.serialization.json.JsonPrimitive(it) },
+                    )
+                ),
         ).toString()
         val privacy = privacyFor(settings)
         val dark = JSON.encodeToString(settings.darkMode)
@@ -109,6 +128,18 @@ class PageContent(cacheDir: File) : ContentFilter {
     }
 
     override fun clean(url: String): String? = if (strip) runCatching { cleanUrl(url) }.getOrNull() else null
+
+    override fun blocksPopup(url: String, opener: String, incognito: Boolean): Boolean {
+        if (!(if (incognito) blockPrivate else blockNormal)) return false
+        return runCatching { blocker?.shouldBlockPopup(url, opener) }.getOrNull() == true
+    }
+
+    override fun blocksDocument(url: String, incognito: Boolean): Boolean {
+        if (!(if (incognito) blockPrivate else blockNormal)) return false
+        return runCatching { blocker?.shouldBlockDocument(url) }.getOrNull() == true
+    }
+
+    override fun blockedPage(url: String): String = runCatching { blockedPageHtml(url) }.getOrDefault("<h1>Site bloqué</h1>")
 
     /** Nombre de règles chargées (0 tant que les listes se chargent). */
     fun rules(): Int = blocker?.rules()?.toInt() ?: 0

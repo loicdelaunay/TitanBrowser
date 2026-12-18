@@ -237,6 +237,11 @@ impl State {
             // Le clavier suit le focus de GPUI, que le shell donne à la page
             // (`Browser::focus_content`) : la page ne le prend pas d'elle-même.
             ShellMsg::FocusContent => {},
+            ShellMsg::PickElement { id } => {
+                if let Some(page) = self.pages.get(&id) {
+                    let _ = page.view.evaluate_script("window.__tfPickElement && window.__tfPickElement()");
+                }
+            },
             ShellMsg::EvalJs { id, request, script } => {
                 let emit = self.emit.clone();
                 let started = self.pages.get(&id).map(|page| {
@@ -413,6 +418,8 @@ fn on_page_message(emit: &Emit, id: TabId, body: &str) {
         }
     } else if body == "__tf_pointerdown" {
         emit(EngineMsg::ContentPointerDown);
+    } else if let Some(selector) = body.strip_prefix("__tf_pick:") {
+        emit(EngineMsg::ElementPicked { id, selector: selector.to_owned() });
     } else if let Some(hex) = body.strip_prefix("__tf_theme_color:") {
         let color = (!hex.is_empty()).then(|| u32::from_str_radix(hex.trim_start_matches('#'), 16).ok()).flatten();
         emit(EngineMsg::ThemeColor { id, color });

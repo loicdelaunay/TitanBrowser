@@ -24,6 +24,7 @@ mod side_panel;
 mod sync_ui;
 mod tools;
 mod updates_page;
+mod user_filters;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -524,6 +525,8 @@ pub struct Browser {
     settings_search: Entity<TextInput>,
     /// Adresse d'une liste de filtres à ajouter (réglages du bloqueur).
     filter_list_input: Entity<TextInput>,
+    /// Nouvelle règle de « Mes filtres ».
+    user_filter_input: Entity<TextInput>,
     page_data: PageData,
     confirm_clear_history: bool,
     settings_category: usize,
@@ -539,6 +542,8 @@ pub struct Browser {
     gpu_names: Vec<String>,
     /// Message affiché après un changement de réglage qui demande un redémarrage.
     notice: Option<String>,
+    /// Onglet où le sélecteur d'éléments a été lancé (« Masquer un élément »).
+    picking: Option<TabId>,
 
     /// Session telle qu'enregistrée la dernière fois.
     saved_session: (Vec<SessionTab>, Vec<SessionGroup>),
@@ -734,6 +739,8 @@ impl Browser {
             cx.new(|cx| TextInput::new("Rechercher sur le Web ou saisir une adresse", window, cx));
         let settings_search = cx.new(|cx| TextInput::new("Rechercher un réglage", window, cx));
         let filter_list_input = cx.new(|cx| TextInput::new("https://… adresse d'une liste de filtres", window, cx));
+        let user_filter_input =
+            cx.new(|cx| TextInput::new("||pub.exemple.fr^   ·   exemple.fr##.bandeau   ·   ||site.fr^$document", window, cx));
         let download_input = cx.new(|cx| TextInput::new("Adresse d'un fichier ou lien magnet", window, cx));
         let extension_input =
             cx.new(|cx| TextInput::new("Adresse d'une extension du Chrome Web Store (chromewebstore.google.com/detail/…)", window, cx));
@@ -773,6 +780,11 @@ impl Browser {
             cx.subscribe_in(&filter_list_input, window, |this, _, event, _, cx| {
                 if let TextInputEvent::Submit(_) = event {
                     this.add_filter_list(cx);
+                }
+            }),
+            cx.subscribe_in(&user_filter_input, window, |this, _, event, _, cx| {
+                if let TextInputEvent::Submit(_) = event {
+                    this.add_user_filter_from_input(cx);
                 }
             }),
             cx.observe_window_appearance(window, |this, window, cx| this.apply_theme(window, cx)),
@@ -849,6 +861,7 @@ impl Browser {
             new_tab_search,
             settings_search,
             filter_list_input,
+            user_filter_input,
             page_data: PageData::default(),
             confirm_clear_history: false,
             settings_category: 0,
@@ -858,6 +871,7 @@ impl Browser {
             sent_bounds: None,
             gpu_names: platform::gpu_names(),
             notice: None,
+            picking: None,
             saved_session: (Vec::new(), Vec::new()),
             session_key: None,
             session_position: 0,
@@ -1436,6 +1450,7 @@ impl Browser {
         let msg = ShellMsg::SetAdblock {
             enabled: settings.adblock_enabled,
             lists: settings.filter_lists.clone(),
+            user_filters: settings.user_filters.join("\n"),
         };
         self.adblock_rules = None;
         self.send(msg);
@@ -1773,6 +1788,7 @@ impl Browser {
             EngineMsg::AdblockStatus { enabled, rules } => {
                 self.adblock_rules = enabled.then_some(rules);
             },
+            EngineMsg::ElementPicked { id, selector } => self.on_element_picked(id, selector, cx),
             EngineMsg::ContentFocused => {
                 // La page a pris le clavier : la barre d'adresse le perd.
                 window.focus(&self.focus_handle, cx);

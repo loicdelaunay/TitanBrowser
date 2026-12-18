@@ -76,6 +76,27 @@ impl Blocker {
             .any(|exception| host == *exception || host.ends_with(&format!(".{exception}")))
     }
 
+    /// Fenêtre demandée par la page `opener` (`window.open`, lien
+    /// `target=_blank`) vers `url` : à refuser avant même d'ouvrir un onglet
+    /// si elle mène à un domaine publicitaire ou de pistage des listes, ou à
+    /// un site bloqué (`$document`). Les règles `$popup` ne sont pas prises
+    /// en charge par adblock-rust : les règles réseau ordinaires en tiennent
+    /// lieu.
+    pub fn should_block_popup(&self, url: &str, opener: &str) -> bool {
+        if !(url.starts_with("http://") || url.starts_with("https://")) || self.is_excepted(opener) {
+            return false;
+        }
+        self.should_block(url, opener, "other", "GET") || self.should_block_document(url)
+    }
+
+    /// Page bloquée en entier (règle `$document`, comme « Bloquer ce site »
+    /// ou les listes de sites dangereux).
+    pub fn should_block_document(&self, url: &str) -> bool {
+        (url.starts_with("http://") || url.starts_with("https://"))
+            && !self.is_excepted(url)
+            && self.should_block(url, url, "document", "GET")
+    }
+
     /// `source_url` : URL de la page qui émet la requête ; `kind` : type de
     /// ressource au sens des listes de filtres (voir [`request_type`]).
     pub fn should_block(&self, url: &str, source_url: &str, kind: &str, method: &str) -> bool {
@@ -110,12 +131,13 @@ pub fn count_network_rules(list: &str) -> u32 {
 pub fn spawn_loader<S: ListStore>(
     open_store: impl FnOnce() -> Option<S> + Send + 'static,
     list_urls: Vec<String>,
+    user_filters: String,
     on_ready: impl Fn(Engine, u32) + Send + 'static,
 ) {
     let spawned = thread::Builder::new().name("titanfox-adblock".into()).spawn(move || {
         let cache = open_store();
         let send = |lists: &[Option<String>]| {
-            let (engine, rules) = build(lists.iter().flatten().map(String::as_str));
+            let (engine, rules) = build(lists.iter().flatten().map(String::as_str).chain([user_filters.as_str()]));
             on_ready(engine, rules);
         };
 
@@ -160,6 +182,26 @@ pub fn spawn_loader<S: ListStore>(
     if let Err(error) = spawned {
         eprintln!("titanfox : thread du bloqueur non démarré : {error}");
     }
+}
+
+/// Page affichée à la place d'un site bloqué (règle `$document` : « Bloquer
+/// ce site » ou liste de sites dangereux).
+pub fn blocked_page_html(url: &str) -> String {
+    let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default();
+    let host: String = host.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-')).collect();
+    format!(
+        r#"<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Site bloqué</title><style>
+:root{{color-scheme:light dark;font-family:system-ui,sans-serif}}
+body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:Canvas;color:CanvasText}}
+main{{max-width:520px;padding:32px;text-align:center}}
+h1{{font-size:24px;margin:16px 0 8px}}p{{opacity:.75;line-height:1.5}}
+.icon{{font-size:48px}}button{{margin-top:16px;padding:10px 22px;border-radius:20px;border:0;font:inherit;background:#6750a4;color:#fff;cursor:pointer}}
+</style></head><body><main><div class="icon">🛡️</div><h1>{host} est bloqué</h1>
+<p>Ce site est dans vos filtres (« Bloquer ce site ») ou dans une liste de sites dangereux du bloqueur de TitanFox.
+Pour le débloquer : Réglages › Bloqueur de publicités › Mes filtres.</p>
+<button onclick="history.length>1?history.back():window.close()">Retour</button></main></body></html>"#
+    )
 }
 
 fn unix_now() -> i64 {
@@ -273,6 +315,29 @@ mod tests {
         assert!(b.is_excepted("https://news.example.org/"));
         assert!(!b.is_excepted("https://badexample.org/"));
         assert!(!b.is_excepted("about:blank"));
+    }
+
+    #[test]
+    fn popups_to_ad_domains_and_blocked_sites_are_refused() {
+        let mut b = blocker(&["||popunder.example^\n||bloque.example^$document\n"]);
+        let opener = "https://site.test/article";
+        assert!(b.should_block_popup("https://popunder.example/go?id=1", opener));
+        assert!(b.should_block_popup("https://www.bloque.example/", opener));
+        assert!(!b.should_block_popup("https://accounts.google.com/o/oauth2/auth", opener));
+        // Fenêtre vide, écrite par la page : on ne peut pas juger.
+        assert!(!b.should_block_popup("about:blank", opener));
+        // Site sans blocage : ses fenêtres passent.
+        b.set_exceptions(vec!["site.test".into()]);
+        assert!(!b.should_block_popup("https://popunder.example/go", opener));
+    }
+
+    #[test]
+    fn blocked_sites_are_refused_as_pages_only() {
+        let b = blocker(&["||bloque.example^$document\n"]);
+        assert!(b.should_block_document("https://bloque.example/page"));
+        assert!(!b.should_block_document("https://autre.example/"));
+        // La règle `$document` ne vise pas les ressources du site.
+        assert!(!b.should_block("https://bloque.example/a.js", "https://autre.example/", "script", "GET"));
     }
 
     #[test]

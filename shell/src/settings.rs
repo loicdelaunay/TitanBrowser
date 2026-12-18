@@ -395,6 +395,9 @@ pub struct Settings {
     pub custom_user_agent: String,
     /// Paiements sur le Web (Payment Request) dans WebView2, expérimental.
     pub web_payments: bool,
+    /// « Mes filtres » : règles du bloqueur de l'utilisateur (sites bloqués,
+    /// éléments masqués…), au format des listes.
+    pub user_filters: Vec<String>,
     /// Connexions simultanées par fichier (1 à 16).
     pub download_segments: u8,
     /// Téléchargements menés en même temps ; les autres attendent.
@@ -473,6 +476,7 @@ impl Default for Settings {
             user_agent: titanfox_ipc::UserAgentPreset::Chrome,
             custom_user_agent: String::new(),
             web_payments: false,
+            user_filters: Vec::new(),
             download_segments: 8,
             download_concurrent: 3,
             address_bar_width: AddressBarWidth::default(),

@@ -650,6 +650,156 @@ const RUNTIME_JS: &str = r#"(() => {
   }
 
   // =========================================================================
+  // 3 ter. ÉLÉMENTS MASQUÉS PAR L'UTILISATEUR (« Mes filtres ») ET SÉLECTEUR
+  // =========================================================================
+  // Règles `domaines##sélecteur` : domaines facultatifs, séparés par des
+  // virgules, `~` pour exclure un domaine.
+  function hiddenSelectors(p) {
+    const host = location.hostname.toLowerCase();
+    const onHost = (h) => host === h || host.endsWith('.' + h);
+    if (!p || (p.exempt_hosts || []).some(onHost)) return [];
+    const selectors = [];
+    for (const rule of p.hidden_elements || []) {
+      const at = rule.indexOf('##');
+      if (at < 0) continue;
+      const domains = rule.slice(0, at).split(',').map((d) => d.trim().toLowerCase()).filter(Boolean);
+      const selector = rule.slice(at + 2).trim();
+      if (!selector) continue;
+      const included = domains.filter((d) => !d.startsWith('~'));
+      if (domains.filter((d) => d.startsWith('~')).some((d) => onHost(d.slice(1)))) continue;
+      if (included.length && !included.some(onHost)) continue;
+      selectors.push(selector);
+    }
+    return selectors;
+  }
+
+  function applyHiddenElements(p) {
+    if (!isWeb) return;
+    // Une règle par sélecteur : un sélecteur invalide n'annule pas les autres.
+    ensureStyle('__tf_user_hide', hiddenSelectors(p).map((s) => s + '{display:none!important}').join('\n'));
+  }
+
+  // Sélecteur CSS court et propre à l'élément (identifiant, classes, rang).
+  function selectorFor(element) {
+    const esc = (s) => (window.CSS && CSS.escape ? CSS.escape(s) : s);
+    const unique = (selector) => {
+      try { return document.querySelectorAll(selector).length === 1; } catch (_) { return false; }
+    };
+    const parts = [];
+    let node = element;
+    while (node && node.nodeType === 1 && node !== document.documentElement && parts.length < 6) {
+      if (node.id && /^[A-Za-z][\w-]*$/.test(node.id) && unique('#' + esc(node.id))) {
+        parts.unshift('#' + esc(node.id));
+        break;
+      }
+      let part = node.localName;
+      // Classes stables seulement (pas de numéros générés).
+      const classes = Array.from(node.classList).filter((c) => /^[A-Za-z_-][\w-]*$/.test(c) && !/\d{3,}/.test(c)).slice(0, 2);
+      if (classes.length) part += '.' + classes.map(esc).join('.');
+      const parent = node.parentElement;
+      if (parent) {
+        const sameTag = Array.from(parent.children).filter((c) => c.localName === node.localName);
+        const sameLook = sameTag.filter((c) => classes.every((k) => c.classList.contains(k)));
+        if (sameLook.length > 1) part += ':nth-of-type(' + (sameTag.indexOf(node) + 1) + ')';
+      }
+      parts.unshift(part);
+      if (unique(parts.join(' > '))) break;
+      node = parent;
+    }
+    const selector = parts.join(' > ');
+    try { document.querySelector(selector); } catch (_) { return ''; }
+    return selector.length <= 500 ? selector : '';
+  }
+
+  // Sélecteur d'éléments (demandé par le navigateur) : l'élément sous la
+  // souris est encadré ; un clic ou un appui le choisit, « Plus large »
+  // remonte au parent, « Masquer » l'envoie au navigateur qui l'ajoute à
+  // « Mes filtres ».
+  window.__tfPickElement = function () {
+    if (window.top !== window || window.__tfPicking || !document.documentElement) return;
+    window.__tfPicking = true;
+    const box = document.createElement('div');
+    box.style.cssText = 'position:fixed;z-index:2147483646;pointer-events:none;display:none;box-sizing:border-box;'
+      + 'border:2px solid #d0bcff;background:rgba(103,80,164,.28);border-radius:4px';
+    const bar = document.createElement('div');
+    bar.style.cssText = 'position:fixed;z-index:2147483647;left:50%;bottom:16px;transform:translateX(-50%);max-width:94vw;'
+      + 'display:flex;gap:6px;align-items:center;padding:8px 10px;border-radius:18px;background:#2b2930;color:#e6e0e9;'
+      + 'font:14px system-ui,sans-serif;box-shadow:0 6px 20px rgba(0,0,0,.45)';
+    const label = document.createElement('span');
+    label.textContent = "Cliquez ou touchez l'élément à masquer";
+    label.style.cssText = 'padding:0 6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:46vw';
+    const button = (text, primary) => {
+      const b = document.createElement('button');
+      b.textContent = text;
+      b.style.cssText = 'border:0;border-radius:14px;padding:7px 12px;font:inherit;cursor:pointer;white-space:nowrap;'
+        + (primary ? 'background:#d0bcff;color:#381e72' : 'background:transparent;color:#d0bcff');
+      return b;
+    };
+    const wider = button('Plus large', false);
+    const hide = button('Masquer', true);
+    const cancel = button('Annuler', false);
+    wider.disabled = hide.disabled = true;
+    bar.append(label, wider, hide, cancel);
+    document.documentElement.append(box, bar);
+    let chosen = null;
+    const pickable = (el) => el && el !== box && !bar.contains(el) && el !== document.documentElement && el !== document.body;
+    const under = (x, y) => {
+      const el = document.elementFromPoint(x, y);
+      return pickable(el) ? el : null;
+    };
+    const frame = (el) => {
+      if (!el) { box.style.display = 'none'; return; }
+      const r = el.getBoundingClientRect();
+      Object.assign(box.style, { display: 'block', left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
+    };
+    const choose = (el) => {
+      chosen = el;
+      frame(el);
+      const selector = selectorFor(el);
+      label.textContent = selector || 'Élément sans sélecteur stable';
+      wider.disabled = !pickable(el.parentElement);
+      hide.disabled = !selector;
+    };
+    const move = (e) => { if (!chosen) frame(under(e.clientX, e.clientY)); };
+    // La page ne reçoit rien pendant le choix (ni liens, ni publicités au clic).
+    const swallow = (e) => {
+      if (bar.contains(e.target)) return;
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      if (e.type === 'click') {
+        e.preventDefault();
+        const el = under(e.clientX, e.clientY);
+        if (el) choose(el);
+      }
+    };
+    const events = ['click', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'auxclick', 'contextmenu'];
+    const stop = () => {
+      window.__tfPicking = false;
+      box.remove();
+      bar.remove();
+      document.removeEventListener('mousemove', move, true);
+      document.removeEventListener('keydown', key, true);
+      events.forEach((type) => document.removeEventListener(type, swallow, true));
+    };
+    const key = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); stop(); }
+    };
+    wider.onclick = () => { if (chosen && pickable(chosen.parentElement)) choose(chosen.parentElement); };
+    hide.onclick = () => {
+      const selector = chosen && selectorFor(chosen);
+      if (selector) {
+        ensureStyle('__tf_pick_local', ((document.getElementById('__tf_pick_local') || {}).textContent || '') + selector + '{display:none!important}\n');
+        post('__tf_pick:' + selector);
+      }
+      stop();
+    };
+    cancel.onclick = stop;
+    document.addEventListener('mousemove', move, true);
+    document.addEventListener('keydown', key, true);
+    events.forEach((type) => document.addEventListener(type, swallow, true));
+  };
+
+  // =========================================================================
   // 4. MODE SOMBRE HAUTE PERFORMANCE (Dark Reader intégré) + ANTI-FLASHS BLANCS
   // =========================================================================
   function normalizedHost() {
@@ -1110,16 +1260,19 @@ const RUNTIME_JS: &str = r#"(() => {
     applyPrivacyBoot(state.privacy);
     applyPerformance(state.performance);
     applyDarkMode(state.dark);
+    applyHiddenElements(state.privacy);
   };
 
   // Exécution immédiate avant premier rendu (document-start)
   try { applyPrivacyBoot(state.privacy); } catch (_) {}
   try { applyVideoAds(state.privacy); } catch (_) {}
+  try { applyHiddenElements(state.privacy); } catch (_) {}
   try { installEarlyAntiFlash(state.dark); } catch (_) {}
 
   const onReady = () => {
     applyPerformance(state.performance);
     applyDarkMode(state.dark);
+    applyHiddenElements(state.privacy);
     extractThemeColor();
     extractPwaColor();
     // Seconde passe légère après hydratation SPA (React / YouTube / Notion)
