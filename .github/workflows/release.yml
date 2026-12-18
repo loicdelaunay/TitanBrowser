@@ -23,6 +23,11 @@ name: Release
 # secrets ANDROID_KEYSTORE et ANDROID_KEYSTORE_PASSWORD (android/README.md).
 #
 # Pousser sans publier : ajouter [skip ci] au message du commit.
+#
+# Ajouter macOS à une version déjà publiée : lancement manuel avec l'option
+# macOS et l'étiquette de la version (existing_tag, ex. v0.5.8). Rien
+# d'autre n'est construit : l'application est compilée depuis le code de
+# cette version et ajoutée à sa Release.
 
 on:
   push:
@@ -42,6 +47,10 @@ on:
         description: "Construire aussi l'application Android"
         type: boolean
         default: false
+      existing_tag:
+        description: "Version déjà publiée (ex. v0.5.8) à compléter avec macOS, sans en publier une nouvelle"
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -59,6 +68,8 @@ env:
 jobs:
   prepare:
     name: Version et notes
+    # Version déjà publiée à compléter : pas de nouvelle version.
+    if: ${{ !inputs.existing_tag }}
     runs-on: ubuntu-latest
     outputs:
       skip: ${{ steps.info.outputs.skip }}
@@ -275,6 +286,54 @@ jobs:
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           files: dist/TitanFox-macos-arm64.zip
+          fail_on_unmatched_files: true
+
+  # --- macOS ajouté à une version déjà publiée (lancement manuel) -------------
+  macos-existing:
+    name: macOS Apple Silicon (version publiée)
+    if: ${{ inputs.existing_tag && inputs.macos }}
+    runs-on: macos-latest
+    timeout-minutes: 300
+    env:
+      TAG: ${{ inputs.existing_tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.existing_tag }}
+
+      - name: Version de l'étiquette
+        id: version
+        run: |
+          version="${TAG#v}"
+          echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+' || { echo "étiquette invalide : $TAG"; exit 1; }
+          perl -0pi -e "s/^version = \".*?\"/version = \"$version\"/m" shell/Cargo.toml
+          grep -q "^version = \"$version\"" shell/Cargo.toml
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Toolchain Rust
+        run: rustup show
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            engine -> ../target
+
+      - name: Build
+        run: |
+          cargo build --release -p titanfox
+          cargo build --release --manifest-path engine/Cargo.toml
+
+      - name: Application TitanFox.app
+        run: |
+          bash .github/scripts/macos_app.sh '${{ steps.version.outputs.version }}' dist target/release/titanfox target/release/titanfox-engine
+          (cd dist && ditto -c -k --keepParent TitanFox.app ../TitanFox-macos-arm64.zip)
+
+      # Ajoute l'archive à la Release de cette version (notes inchangées).
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.existing_tag }}
+          files: TitanFox-macos-arm64.zip
           fail_on_unmatched_files: true
 
   android:
