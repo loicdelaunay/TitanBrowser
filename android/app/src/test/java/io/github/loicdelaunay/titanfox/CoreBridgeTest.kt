@@ -13,6 +13,7 @@ import uniffi.titanfox_core_ffi.CoreException
 import uniffi.titanfox_core_ffi.SessionTabRecord
 import uniffi.titanfox_core_ffi.accountLogin
 import uniffi.titanfox_core_ffi.palette
+import uniffi.titanfox_core_ffi.userAgent
 
 /**
  * Le cœur Rust appelé par les mêmes liaisons Kotlin que l'application
@@ -25,6 +26,25 @@ class CoreBridgeTest {
         val dark = palette(0x6750A4u, true, "tonal", "standard")
         assertEquals(0xFFu, light.primary shr 24)
         assertNotEquals(light.surface, dark.surface)
+    }
+
+    @Test
+    fun user_agent_presets_come_from_rust() {
+        val webview = "Mozilla/5.0 (Linux; Android 16; Pixel 11 Pro Build/X; wv) AppleWebKit/537.36 (KHTML, like Gecko) " +
+            "Version/4.0 Chrome/151.0.7000.12 Mobile Safari/537.36"
+        val chrome = userAgent("chrome", "", webview, false)!!
+        assertEquals("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Mobile Safari/537.36", chrome.userAgent)
+        assertEquals("Google Chrome", chrome.brands.first().brand)
+        assertEquals("151.0.0.0", chrome.brands.first().fullVersion)
+        assertTrue(chrome.mobile)
+        // Version pour ordinateur : Chrome de bureau, sans indices « mobile ».
+        val desktop = userAgent("chrome", "", webview, true)!!
+        assertTrue(desktop.userAgent.contains("(X11; Linux x86_64)"))
+        assertEquals(false, desktop.mobile)
+        // Firefox n'a pas d'indices client ; « engine » garde la WebView.
+        assertTrue(userAgent("firefox", "", webview, false)!!.brands.isEmpty())
+        assertEquals(null, userAgent("engine", "", webview, false))
+        assertEquals("Mon/1.0", userAgent("custom", " Mon/1.0 ", webview, false)!!.userAgent)
     }
 
     @Test

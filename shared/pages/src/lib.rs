@@ -7,3 +7,4 @@ pub mod blocker;
 pub mod catalog;
 pub mod dark;
 pub mod scripts;
+pub mod user_agent;

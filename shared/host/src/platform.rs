@@ -53,19 +53,22 @@ pub fn local_holes(area: Rect, holes: &[Rect]) -> Vec<(i32, i32, i32, i32)> {
 mod imp {
     use std::ptr;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU32, Ordering};
 
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DwmSetWindowAttribute};
     use windows_sys::Win32::Graphics::Gdi::{
-        ClientToScreen, CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RGN_DIFF, SetWindowRgn,
+        ClientToScreen, CombineRgn, CreateRectRgn, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, FillRect, HDC,
+        InvalidateRect, RGN_DIFF, SetWindowRgn,
     };
     use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EVENT_OBJECT_LOCATIONCHANGE, GetWindowThreadProcessId, HWND_TOP, OBJID_WINDOW, SW_HIDE,
         SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        SetForegroundWindow, SetWindowPos, ShowWindow, WINEVENT_OUTOFCONTEXT, WM_NCACTIVATE,
-        WM_NCDESTROY, WM_NCPAINT,
+        GWL_STYLE, GetClientRect, GetWindowLongPtrW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+        ShowWindow, WINEVENT_OUTOFCONTEXT, WM_ERASEBKGND, WM_NCACTIVATE, WM_NCDESTROY, WM_NCPAINT, WM_SETICON,
+        WM_SETTEXT, WS_VISIBLE,
     };
     use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -90,6 +93,11 @@ mod imp {
     // Peut contenir plusieurs fenêtres possédées (zone principale + panneau latéral).
     static PLACEMENTS: Mutex<Vec<Placement>> = Mutex::new(Vec::new());
     static HOOK_INSTALLED: Mutex<bool> = Mutex::new(false);
+
+    /// Fond des zones de rendu (COLORREF `0x00BBGGRR`), celui des pages avant
+    /// leur premier rendu : visible le temps qu'une page s'affiche (changement
+    /// d'onglet), à la place de ce qui restait dans la fenêtre.
+    static BACKGROUND: AtomicU32 = AtomicU32::new(0x00FF_FFFF);
 
     pub fn configure(attributes: WindowAttributes, shell: isize) -> WindowAttributes {
         if shell == 0 {
@@ -145,6 +153,8 @@ mod imp {
         // une fonction statique qui se retire elle-même à sa destruction.
         unsafe {
             SetWindowSubclass(window as HWND, Some(no_frame), NO_FRAME_SUBCLASS, 0);
+            // Peinte une première fois : la fenêtre ne garde jamais un ancien contenu.
+            InvalidateRect(window as HWND, ptr::null(), 1);
         }
 
         // Suit les déplacements de la fenêtre du shell sans attendre un
@@ -189,6 +199,11 @@ mod imp {
     /// par-dessus la page, à chaque activation ou désactivation de la
     /// fenêtre : par exemple quand une extension ouvre une fenêtre. Rien
     /// n'est donc jamais dessiné hors de la zone cliente.
+    ///
+    /// Le fond est peint de la couleur des pages : sans cela (winit n'en
+    /// peint aucun), le temps qu'une page s'affiche au changement d'onglet,
+    /// la zone montrait ce qui restait dans la fenêtre, comme une vieille
+    /// fenêtre de Windows sans thème.
     unsafe extern "system" fn no_frame(
         hwnd: HWND,
         msg: u32,
@@ -204,6 +219,27 @@ mod imp {
                 // -1 : change l'état actif sans repeindre le cadre.
                 WM_NCACTIVATE => DefSubclassProc(hwnd, msg, wparam, -1),
                 WM_NCPAINT | WM_NCUAHDRAWCAPTION | WM_NCUAHDRAWFRAME => 0,
+                WM_ERASEBKGND => {
+                    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                    GetClientRect(hwnd, &mut rect);
+                    let brush = CreateSolidBrush(BACKGROUND.load(Ordering::Relaxed));
+                    FillRect(wparam as HDC, &rect, brush);
+                    DeleteObject(brush);
+                    1
+                },
+                // Changer le titre ou l'icône redessine la barre de titre sans
+                // passer par WM_NCPAINT : fenêtre « invisible » le temps de
+                // l'appel (comme Chromium pour ses cadres).
+                WM_SETTEXT | WM_SETICON => {
+                    let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+                    if style & WS_VISIBLE as isize == 0 {
+                        return DefSubclassProc(hwnd, msg, wparam, lparam);
+                    }
+                    SetWindowLongPtrW(hwnd, GWL_STYLE, style & !(WS_VISIBLE as isize));
+                    let result = DefSubclassProc(hwnd, msg, wparam, lparam);
+                    SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+                    result
+                },
                 WM_NCDESTROY => {
                     RemoveWindowSubclass(hwnd, Some(no_frame), NO_FRAME_SUBCLASS);
                     DefSubclassProc(hwnd, msg, wparam, lparam)
@@ -367,6 +403,20 @@ mod imp {
         apply(Some(target));
     }
 
+    pub fn set_background(red: u8, green: u8, blue: u8) {
+        let color = u32::from(red) | (u32::from(green) << 8) | (u32::from(blue) << 16);
+        if BACKGROUND.swap(color, Ordering::Relaxed) == color {
+            return;
+        }
+        let windows: Vec<isize> = PLACEMENTS.lock().map(|list| list.iter().map(|p| p.window).collect()).unwrap_or_default();
+        for window in windows {
+            // SAFETY: identifiant de fenêtre ; périmé, l'appel échoue.
+            unsafe {
+                InvalidateRect(window as HWND, ptr::null(), 1);
+            }
+        }
+    }
+
     pub fn raise_top(window: &Window) {
         let Some(target) = hwnd(window) else { return };
         // SAFETY: `target` est la fenêtre possédée valide de `window`.
@@ -438,6 +488,8 @@ mod imp {
     pub fn set_holes_for(_window: &Window, _holes: Vec<Hole>) {}
 
     pub fn raise_top(_window: &Window) {}
+
+    pub fn set_background(_red: u8, _green: u8, _blue: u8) {}
 }
 
 /// Prépare la fenêtre de rendu pour s'insérer dans celle du shell, désignée
@@ -484,6 +536,11 @@ pub fn set_holes_for(window: &Window, holes: Vec<Hole>) {
 /// Place la fenêtre possédée au premier plan des fenêtres du même propriétaire (sans focus).
 pub fn raise_top(window: &Window) {
     imp::raise_top(window)
+}
+
+/// Couleur du fond des zones de rendu, visible le temps qu'une page s'affiche.
+pub fn set_background(red: u8, green: u8, blue: u8) {
+    imp::set_background(red, green, blue)
 }
 
 #[cfg(test)]

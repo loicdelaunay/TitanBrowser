@@ -389,6 +389,12 @@ pub struct Settings {
     pub download_dir: Option<String>,
     /// Demander où enregistrer chaque fichier (sinon, le dossier des téléchargements).
     pub download_ask: bool,
+    /// Navigateur annoncé aux sites (agent utilisateur et indices client).
+    pub user_agent: titanfox_ipc::UserAgentPreset,
+    /// Agent utilisateur complet du préréglage « Personnalisé ».
+    pub custom_user_agent: String,
+    /// Paiements sur le Web (Payment Request) dans WebView2, expérimental.
+    pub web_payments: bool,
     /// Connexions simultanées par fichier (1 à 16).
     pub download_segments: u8,
     /// Téléchargements menés en même temps ; les autres attendent.
@@ -464,6 +470,9 @@ impl Default for Settings {
             zoom_per_site: true,
             download_dir: None,
             download_ask: false,
+            user_agent: titanfox_ipc::UserAgentPreset::Chrome,
+            custom_user_agent: String::new(),
+            web_payments: false,
             download_segments: 8,
             download_concurrent: 3,
             address_bar_width: AddressBarWidth::default(),
@@ -501,6 +510,9 @@ impl Settings {
         }
         if self.privacy.block_webrtc_leak {
             flags.push("webrtc_block");
+        }
+        if self.web_payments {
+            flags.push("web_payments");
         }
         flags.join(",")
     }

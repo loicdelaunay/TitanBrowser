@@ -3,6 +3,21 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.7 — 2026-12-18
+
+TitanFox se présente aux sites comme Google Chrome par défaut, ou comme le
+navigateur de votre choix, et Android gagne les paiements sur le Web. Sur
+ordinateur, changer d'onglet ne montre plus une vieille fenêtre de Windows
+le temps que la page s'affiche.
+
+### Nouveautés
+- Ordinateur et Android : « Navigateur annoncé aux sites » : Chrome (par défaut), Edge, Firefox, Safari, le moteur sans retouche, ou un texte personnalisé ; avec les indices client assortis (`Sec-CH-UA`), les sites voient Chrome et non « WebView ». Ordinateur : *Réglages › Moteur de rendu* ; Android : *Réglages › Confidentialité*.
+- Android : paiements sur le Web (Payment Request) avec Google Pay et les autres applications de paiement installées (réglable dans *Confidentialité*).
+- Ordinateur : paiements sur le Web en option expérimentale (*Moteur de rendu › Avancé*) : WebView2 ne les documente pas.
+
+### Corrections
+- Ordinateur : au changement d'onglet, la zone de la page ne montre plus une fenêtre sans thème (style Windows XP) le temps que la page s'affiche : elle a toujours le fond des pages, et la nouvelle page s'affiche avant que l'ancienne soit masquée.
+
 ## 0.5.6 — 2026-12-17
 
 Sur Android, le clavier passe en mode privé dans les onglets privés : il

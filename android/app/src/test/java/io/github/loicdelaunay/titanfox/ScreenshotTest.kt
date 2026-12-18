@@ -541,6 +541,13 @@ class ScreenshotTest {
     }
 
     @Test
+    @Config(qualifiers = "w841dp-h701dp-xhdpi")
+    fun unfolded_settings_privacy() {
+        show(model(AppSettings(userAgent = "custom", customUserAgent = "Mozilla/5.0 (Test)")), ui = UiState().apply { screen = Screen.SETTINGS; settingsSection = "privacy" })
+        shot("unfolded_settings_privacy")
+    }
+
+    @Test
     @Config(qualifiers = "w411dp-h891dp-xxhdpi")
     fun phone_reader_button() {
         val m = model()

@@ -122,6 +122,8 @@ struct State {
     privacy: PrivacyConfig,
     performance: PerformanceConfig,
     dark: DarkModeConfig,
+    /// Agent utilisateur choisi (Chrome par défaut).
+    user_agent: titanfox_ipc::UserAgentConfig,
     me: Weak<RefCell<State>>,
 }
 
@@ -154,6 +156,7 @@ impl WebKitEngine {
                 privacy: PrivacyConfig::default(),
                 performance: PerformanceConfig::default(),
                 dark: DarkModeConfig::default(),
+                user_agent: titanfox_ipc::UserAgentConfig::default(),
                 me: me.clone(),
             })
         });
@@ -251,6 +254,16 @@ impl State {
                 self.privacy = privacy;
                 self.update_scripts();
             },
+            ShellMsg::SetUserAgent(config) => {
+                self.user_agent = config;
+                let agent = self.user_agent_string().map(|agent| objc2_foundation::NSString::from_str(&agent));
+                for page in self.pages.values() {
+                    let webview = page.view.webview();
+                    // SAFETY: WKWebView vivante, sur le fil principal ; pris en
+                    // compte à la prochaine navigation.
+                    unsafe { webview.setCustomUserAgent(agent.as_deref()) };
+                }
+            },
             ShellMsg::SetPerformance(performance) => {
                 self.performance = performance;
                 self.update_scripts();
@@ -280,6 +293,12 @@ impl State {
         }
     }
 
+    /// Agent utilisateur à annoncer ; `None` : celui de WebKit (Safari).
+    fn user_agent_string(&self) -> Option<String> {
+        use titanfox_pages::user_agent::{self, UaPlatform};
+        user_agent::compose(&self.user_agent, "", UaPlatform::Mac, user_agent::today()).map(|agent| agent.string)
+    }
+
     fn page_script(&self) -> String {
         format!(
             "{}\n{PAGE_BRIDGE_JS}",
@@ -306,7 +325,12 @@ impl State {
         let ipc_emit = emit.clone();
         let download_emit = emit.clone();
         let me = self.me.clone();
-        let built = WebViewBuilder::new()
+        let user_agent = self.user_agent_string();
+        let mut builder = WebViewBuilder::new();
+        if let Some(agent) = &user_agent {
+            builder = builder.with_user_agent(agent);
+        }
+        let built = builder
             .with_url(url)
             .with_bounds(self.wry_bounds())
             // Visible dans son conteneur ; c'est GPUI qui la montre ou la cache.

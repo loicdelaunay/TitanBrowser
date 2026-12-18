@@ -31,6 +31,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.ProfileStore
+import androidx.webkit.UserAgentMetadata
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -58,9 +59,48 @@ internal object Pages {
         return mobile to desktop
     }
 
-    fun applyUserAgent(view: WebView, desktop: Boolean) {
+    /** Indices client d'origine de la WebView (« Android WebView »), pour les préréglages qui n'en ont pas. */
+    private var engineMetadata: UserAgentMetadata? = null
+
+    /**
+     * Navigateur annoncé aux sites (réglage, Chrome par défaut) : agent
+     * utilisateur et indices client (`Sec-CH-UA`), calculés par le cœur comme
+     * sur ordinateur. Sans eux, les sites voient « Android WebView » et
+     * certains refusent la connexion. `desktop` : version pour ordinateur.
+     */
+    fun applyUserAgent(view: WebView, desktop: Boolean, settings: AppSettings) {
+        val engine = runCatching { WebSettings.getDefaultUserAgent(view.context) }.getOrDefault("")
+        val chosen = runCatching { uniffi.titanfox_core_ffi.userAgent(settings.userAgent, settings.customUserAgent, engine, desktop) }
         val (mobile, computer) = agents(view.context)
-        view.settings.userAgentString = if (desktop) computer else mobile
+        view.settings.userAgentString = when {
+            chosen.isSuccess -> chosen.getOrNull()?.userAgent
+                // « Moteur » (ou texte vide) : celui de la WebView, en version ordinateur au besoin.
+                ?: if (desktop) computer else engine
+            // Cœur indisponible : Chrome, comme avant.
+            else -> if (desktop) computer else mobile
+        }
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
+            val original = engineMetadata ?: WebSettingsCompat.getUserAgentMetadata(view.settings).also { engineMetadata = it }
+            val record = chosen.getOrNull()?.takeIf { it.brands.isNotEmpty() }
+            val metadata = record?.let {
+                UserAgentMetadata.Builder(original)
+                    .setBrandVersionList(
+                        it.brands.map { brand ->
+                            UserAgentMetadata.BrandVersion.Builder()
+                                .setBrand(brand.brand)
+                                .setMajorVersion(brand.majorVersion)
+                                .setFullVersion(brand.fullVersion)
+                                .build()
+                        },
+                    )
+                    .setFullVersion(it.fullVersion)
+                    .setPlatform(it.platform)
+                    .setPlatformVersion(it.platformVersion)
+                    .setMobile(it.mobile)
+                    .build()
+            } ?: original
+            runCatching { WebSettingsCompat.setUserAgentMetadata(view.settings, metadata) }
+        }
         view.settings.useWideViewPort = true
     }
 
@@ -91,7 +131,6 @@ internal object Pages {
             allowContentAccess = true
             setGeolocationEnabled(true)
         }
-        applyUserAgent(view, tab.desktopMode)
         // Le mode sombre des pages est celui de TitanFox (script) : pas celui de la WebView.
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
             WebSettingsCompat.setAlgorithmicDarkeningAllowed(view.settings, false)
@@ -143,6 +182,11 @@ internal object Pages {
      */
     fun applyTabSettings(view: WebView, tab: Tab, settings: AppSettings) {
         val s = settings.forTab(tab.incognito)
+        applyUserAgent(view, tab.desktopMode, s)
+        // Paiements sur le Web (Payment Request) : applications de paiement d'Android (Google Pay…).
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.PAYMENT_REQUEST)) {
+            WebSettingsCompat.setPaymentRequestEnabled(view.settings, s.webPayments)
+        }
         val scripts = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
         // « Sans son seulement » : la WebView laisse tout démarrer, le script retient ce qui a du son.
         // Sans scripts de document, rien ne démarre sans geste (le plus sûr).
