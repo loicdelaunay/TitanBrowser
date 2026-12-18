@@ -212,6 +212,10 @@ struct Shared {
     blocked: RefCell<HashMap<TabId, u32>>,
     /// Adresse de la page en cours de chargement, par onglet : jamais bloquée.
     documents: RefCell<HashMap<TabId, String>>,
+    /// Onglets ouverts par une page dont la première page n'a pas fini de
+    /// charger : onglet d'origine et son adresse. Une redirection vers un
+    /// domaine publicitaire y ferme l'onglet (fenêtres publicitaires).
+    fresh_windows: RefCell<HashMap<TabId, (TabId, String)>>,
     environment: RefCell<Option<ICoreWebView2Environment>>,
     /// Demandes d'autorisation en attente : arguments et report de WebView2.
     permissions: RefCell<HashMap<u64, (ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2Deferral)>>,
@@ -276,6 +280,26 @@ impl Shared {
                 || raw_source == "about:blank"
                 || self.documents.borrow().get(&id).is_some_and(|document| *document == url)
                 || page == url);
+        // Site bloqué en entier (« Bloquer ce site », listes de sites
+        // dangereux) : la page de TitanFox remplace la sienne.
+        if main_frame && method.eq_ignore_ascii_case("GET") && self.blocker.borrow().should_block_document(&url) {
+            if let Some(environment) = self.environment.borrow().as_ref() {
+                let html = blocker::blocked_page_html(&url);
+                // SAFETY: objets COM valides pendant le rappel ; le flux copie la page.
+                unsafe {
+                    let stream = windows::Win32::UI::Shell::SHCreateMemStream(Some(html.as_bytes()));
+                    if let Ok(response) = environment.CreateWebResourceResponse(
+                        stream.as_ref(),
+                        200,
+                        &HSTRING::from("OK"),
+                        &HSTRING::from("Content-Type: text/html; charset=utf-8"),
+                    ) {
+                        let _ = args.SetResponse(&response);
+                    }
+                }
+            }
+            return;
+        }
         let kind = request_type(context);
         let privacy = self.privacy.borrow().clone();
         let third_party = !main_frame && scripts::is_third_party(&url, &page);
@@ -497,6 +521,8 @@ fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) 
             } else if let Some(hex) = body.strip_prefix("__tf_pwa_color:") {
                 let color = (!hex.is_empty()).then(|| u32::from_str_radix(hex, 16).ok()).flatten();
                 ipc_shared.send(&EngineMsg::PwaThemeColor { id, color });
+            } else if let Some(selector) = body.strip_prefix("__tf_pick:") {
+                ipc_shared.send(&EngineMsg::ElementPicked { id, selector: selector.to_owned() });
             } else if let Some(rest) = body.strip_prefix("__tf_dark_report:") {
                 let mut parts = rest.split('|');
                 if let (Some(host), Some(dark_s), Some(applied_s), Some(af_s)) =
@@ -519,6 +545,24 @@ fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) 
             // Les liens magnet vont au gestionnaire de téléchargements.
             if url.to_ascii_lowercase().starts_with("magnet:") {
                 let _ = magnet_proxy.send_event(UserEvent::Magnet { id, url });
+                return false;
+            }
+            // Fenêtre ouverte par une page, redirigée vers un domaine
+            // publicitaire avant d'avoir fini de charger : fermée.
+            let fresh = nav_shared.fresh_windows.borrow().get(&id).cloned();
+            if let Some((opener, opener_page)) = fresh
+                && nav_shared.blocker.borrow().should_block_popup(&url, &opener_page)
+            {
+                nav_shared.fresh_windows.borrow_mut().remove(&id);
+                let count = {
+                    let mut blocked = nav_shared.blocked.borrow_mut();
+                    let count = blocked.entry(opener).or_default();
+                    *count += 1;
+                    *count
+                };
+                let host = url::Url::parse(&url).ok().and_then(|u| u.host_str().map(str::to_owned));
+                nav_shared.send(&EngineMsg::BlockedCount { id: opener, count, host });
+                let _ = nav_shared.proxy.send_event(UserEvent::CloseTab { id });
                 return false;
             }
             let privacy = nav_shared.privacy.borrow().clone();
@@ -997,6 +1041,7 @@ impl Engine {
             network_capture: Cell::new(None),
             blocked: RefCell::default(),
             documents: RefCell::default(),
+            fresh_windows: RefCell::default(),
             environment: RefCell::default(),
             permissions: RefCell::default(),
             next_request: Cell::new(1),
@@ -2435,8 +2480,12 @@ impl Engine {
 
             let shared = shared_ref.clone();
             core.add_NavigationCompleted(
-                &NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+                &NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
                     let Some(args) = args else { return Ok(()) };
+                    // Première page web chargée : la fenêtre redevient un onglet ordinaire.
+                    if sender.as_ref().is_some_and(|core| source(core).starts_with("http")) {
+                        shared.fresh_windows.borrow_mut().remove(&id);
+                    }
                     let mut ok = BOOL::default();
                     let _ = args.IsSuccess(&mut ok);
                     if let Some(orig_http) = shared.https_upgraded.borrow_mut().remove(&id)
@@ -2494,6 +2543,22 @@ impl Engine {
     fn open_new_windows(&mut self, event_loop: &ActiveEventLoop) {
         let requests = std::mem::take(&mut *self.shared.new_windows.borrow_mut());
         for request in requests {
+            // Fenêtre publicitaire (domaine des listes, site bloqué) : refusée
+            // avant d'ouvrir quoi que ce soit ; `window.open` rend `null`.
+            let opener_page = self.shared.documents.borrow().get(&request.opener).cloned().unwrap_or_default();
+            if self.shared.blocker.borrow().should_block_popup(&request.uri, &opener_page) {
+                request.decline();
+                // Compté au bouclier de la page d'origine.
+                let count = {
+                    let mut blocked = self.shared.blocked.borrow_mut();
+                    let count = blocked.entry(request.opener).or_default();
+                    *count += 1;
+                    *count
+                };
+                let host = url::Url::parse(&request.uri).ok().and_then(|u| u.host_str().map(str::to_owned));
+                self.shared.send(&EngineMsg::BlockedCount { id: request.opener, count, host });
+                continue;
+            }
             let opened = if popup::is_extension_page(&request.uri) {
                 // Fenêtre d'une extension (Bitwarden : déverrouillage, clé
                 // d'accès…) : WebView2 la laisse vide dans sa propre fenêtre ;
@@ -2544,6 +2609,8 @@ impl Engine {
         self.install_runtime_script(&core, &runtime_script_id);
         self.tabs.insert(id, Tab { webview, core, runtime_script_id, suspended: false });
         self.openers.insert(id, request.opener);
+        let opener_page = self.shared.documents.borrow().get(&request.opener).cloned().unwrap_or_default();
+        self.shared.fresh_windows.borrow_mut().insert(id, (request.opener, opener_page));
         // Le shell le place à côté de la page d'origine et répondra par ActivateTab.
         self.shared.send(&EngineMsg::TabOpened { id, opener: request.opener, background: false });
         Ok(())
@@ -2674,6 +2741,7 @@ impl Engine {
     fn remove(&mut self, id: TabId) {
         self.tabs.remove(&id);
         self.openers.remove(&id);
+        self.shared.fresh_windows.borrow_mut().remove(&id);
         self.shared.blocked.borrow_mut().remove(&id);
         self.shared.documents.borrow_mut().remove(&id);
         self.shared.https_upgraded.borrow_mut().remove(&id);
@@ -2762,7 +2830,7 @@ impl Engine {
                     self.apply_default_bg(&panel.webview);
                 }
             },
-            ShellMsg::SetAdblock { enabled, lists } => {
+            ShellMsg::SetAdblock { enabled, lists, user_filters } => {
                 let generation = self.shared.blocker.borrow_mut().configure(enabled);
                 if enabled {
                     let database = self.config.database.clone();
@@ -2776,6 +2844,7 @@ impl Engine {
                             })
                         },
                         lists,
+                        user_filters,
                         move |filters, rules| {
                             let _ = proxy.send_event(UserEvent::Filters { filters: Box::new(filters), rules, generation });
                         },
@@ -2816,6 +2885,11 @@ impl Engine {
                     if let Err(error) = result {
                         eprintln!("titanfox-webview : cache non vidé : {error}");
                     }
+                }
+            },
+            ShellMsg::PickElement { id } => {
+                if let Some(tab) = self.tabs.get(&id) {
+                    let _ = tab.webview.evaluate_script("window.__tfPickElement && window.__tfPickElement()");
                 }
             },
             ShellMsg::EvalJs { id, request, script } => match self.tabs.get(&id) {

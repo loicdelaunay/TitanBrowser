@@ -35,6 +35,9 @@ impl Browser {
         privacy.exempt_hosts = self.settings().adblock_exceptions.clone();
         // Publicités des vidéos YouTube (et YouTube Music) : avec le bloqueur.
         privacy.block_video_ads = self.settings().adblock_enabled;
+        // Éléments masqués de « Mes filtres » (sélecteur d'éléments, règles `##`).
+        privacy.hidden_elements =
+            if self.settings().adblock_enabled { super::user_filters::cosmetic_rules(&self.settings().user_filters) } else { Vec::new() };
         self.send(ShellMsg::SetPrivacy(privacy));
     }
 

@@ -103,6 +103,11 @@ pub struct PrivacyConfig {
     /// moteur (bloqueur de publicités activé).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub block_video_ads: bool,
+    /// Éléments masqués par l'utilisateur (« Mes filtres », sélecteur
+    /// d'éléments) : règles `domaines##sélecteur` (domaines facultatifs, `~`
+    /// pour exclure). Rempli à l'envoi au moteur.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_elements: Vec<String>,
 }
 
 /// Navigateur que TitanFox annonce aux sites (agent utilisateur et indices client).
@@ -161,6 +166,7 @@ impl Default for PrivacyConfig {
             block_webrtc_leak: false,
             exempt_hosts: Vec::new(),
             block_video_ads: false,
+            hidden_elements: Vec::new(),
         }
     }
 }
@@ -363,7 +369,16 @@ pub enum ShellMsg {
     /// Active ou coupe le bloqueur ; `lists` : URL des listes de filtres
     /// (syntaxe Adblock Plus). Le moteur les télécharge et les met en cache
     /// dans le profil.
-    SetAdblock { enabled: bool, lists: Vec<String> },
+    SetAdblock {
+        enabled: bool,
+        lists: Vec<String>,
+        /// Filtres de l'utilisateur (« Mes filtres », « Bloquer ce site »), une règle par ligne.
+        #[serde(default)]
+        user_filters: String,
+    },
+    /// Lance le sélecteur d'éléments dans la page de l'onglet : l'élément
+    /// choisi revient par [`EngineMsg::ElementPicked`].
+    PickElement { id: TabId },
     /// Donne le focus clavier à la page.
     FocusContent,
     /// Vide le cache HTTP.
@@ -593,6 +608,8 @@ pub enum EngineMsg {
     BlockedCount { id: TabId, count: u32, host: Option<String> },
     /// État du bloqueur après chargement des listes.
     AdblockStatus { enabled: bool, rules: u32 },
+    /// Élément choisi avec le sélecteur ([`ShellMsg::PickElement`]) : sélecteur CSS.
+    ElementPicked { id: TabId, selector: String },
     /// L'utilisateur a cliqué dans la page : elle a pris le focus clavier.
     ContentFocused,
     /// Fermeture de la fenêtre demandée pendant que la page avait le focus

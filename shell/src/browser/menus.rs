@@ -902,6 +902,13 @@ impl Browser {
                         this.toggle_adblock_exception(&site, cx);
                     }))),
             );
+            // Filtrer plus : masquer un élément choisi dans la page.
+            panel = panel.child(
+                div().flex().child(
+                    text_button("adblock-panel-pick", "Masquer un élément de la page…", theme.primary)
+                        .on_click(cx.listener(|this, _, window, cx| this.start_element_picker(window, cx))),
+                ),
+            );
         }
 
         let list_count = settings.filter_lists.len();

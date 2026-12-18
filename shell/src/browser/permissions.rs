@@ -274,6 +274,23 @@ impl Browser {
             .icon(Icon::Delete)
             .into(),
         );
+        // Bloqueur : masquer un élément, bloquer tout le site.
+        if let Some(host) = super::host_of(&url) {
+            entries.push(MenuEntry::Separator);
+            entries.push(
+                MenuItem::new("Masquer un élément de la page…", |this, window, cx| this.start_element_picker(window, cx))
+                    .icon(Icon::ArrowSelectorTool)
+                    .into(),
+            );
+            let blocked = self.is_site_blocked(&host);
+            entries.push(
+                MenuItem::new(if blocked { "Débloquer ce site" } else { "Bloquer ce site" }, move |this, _, cx| {
+                    this.toggle_site_block(&host, cx);
+                })
+                .icon(Icon::Shield)
+                .into(),
+            );
+        }
         entries.push(
             MenuItem::new("Paramètres des autorisations…", |this, window, cx| {
                 this.settings_category = super::settings_page::PRIVACY_CATEGORY;

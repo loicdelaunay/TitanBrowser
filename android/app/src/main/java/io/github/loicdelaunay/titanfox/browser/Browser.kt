@@ -155,9 +155,16 @@ class Browser(
         title: String = "",
     ): Tab {
         val tab = Tab(nextId++, url, title, incognito, openerId)
+        insert(tab, select)
+        if (select && url == NEW_TAB_URL) newTabOpened.tryEmit(tab.id)
+        return tab
+    }
+
+    /** Place un onglet : juste après celui qui l'a ouvert (et ses autres enfants), comme Chrome. */
+    private fun insert(tab: Tab, select: Boolean) {
+        val openerId = tab.openerId
         // Ouvert depuis un onglet groupé : il rejoint le groupe, comme Chrome.
         if (settings().groupNewTabs) tab.groupId = openerId?.let { id -> tabs.firstOrNull { it.id == id }?.groupId }
-        // Ouvert depuis un onglet : juste après lui (et après ses autres enfants), comme Chrome.
         val opener = openerId?.let { id -> tabs.indexOfFirst { it.id == id } } ?: -1
         val index = if (opener >= 0) {
             var i = opener + 1
@@ -168,9 +175,103 @@ class Browser(
         }
         tabs.add(index, tab)
         if (select || activeId == null) select(tab)
-        if (select && url == NEW_TAB_URL) newTabOpened.tryEmit(tab.id)
         changed()
-        return tab
+    }
+
+    // --- Fenêtres demandées par les pages ---------------------------------------
+
+    /** Fenêtres pas encore devenues des onglets (voir [openWindow]). */
+    private val pendingWindows = mutableListOf<Tab>()
+
+    /**
+     * Fenêtre demandée par une page (`window.open`, lien `target=_blank`) :
+     * sa page est créée hors des onglets le temps de connaître sa première
+     * adresse. Une fenêtre publicitaire (domaine des listes, site bloqué) est
+     * détruite sans jamais apparaître ; les autres deviennent un onglet, liées
+     * à la page d'origine (connexions « avec Google »…).
+     */
+    internal fun openWindow(opener: Tab, context: Context): WebView? {
+        val tab = Tab(nextId++, "", "", opener.incognito, opener.id)
+        tab.windowOpener = opener.url
+        pendingWindows += tab
+        val view = pageFor(tab, context, blank = true) ?: run {
+            pendingWindows -= tab
+            return null
+        }
+        // Fenêtre écrite par la page elle-même (sans adresse) : montrée après un court délai.
+        main.postDelayed({ revealWindow(tab) }, 1_500)
+        return view
+    }
+
+    /**
+     * Adresse chargée par une fenêtre ouverte par une page, jusqu'à la fin de
+     * sa première page (fil réseau de la WebView) : vrai si elle est refusée.
+     * Avant d'apparaître, elle est détruite ; après (redirection vers une
+     * publicité), son onglet est fermé.
+     */
+    internal fun checkWindow(tab: Tab, url: String): Boolean {
+        val opener = tab.windowOpener ?: return false
+        val blocked = content?.blocksPopup(url, opener, tab.incognito) == true
+        main.post {
+            when {
+                !blocked -> revealWindow(tab)
+                tab in pendingWindows -> discardWindow(tab, url)
+                tab.windowOpener != null -> {
+                    tab.windowOpener = null
+                    tab.openerId?.let { id -> tabs.firstOrNull { it.id == id } }?.let { onBlocked(it, url, media = false) }
+                    close(tab, remember = false)
+                }
+            }
+        }
+        return blocked
+    }
+
+    private fun revealWindow(tab: Tab) {
+        if (tab.windowOpener == null || !pendingWindows.remove(tab)) return
+        insert(tab, select = true)
+    }
+
+    private fun discardWindow(tab: Tab, url: String?) {
+        if (!pendingWindows.remove(tab)) return
+        tab.windowOpener = null
+        destroyPage(tab)
+        // Compté au bouclier de la page d'origine.
+        if (url != null) tab.openerId?.let { id -> tabs.firstOrNull { it.id == id } }?.let { onBlocked(it, url, media = false) }
+    }
+
+    /** Une fenêtre en attente s'est fermée d'elle-même (`window.close`). */
+    internal fun closePendingWindow(view: WebView) {
+        pendingWindows.firstOrNull { it.webView === view }?.let { discardWindow(it, null) }
+    }
+
+    // --- Mes filtres et sélecteur d'éléments ------------------------------------
+
+    /** Ajoute une règle à « Mes filtres » (réglages). */
+    var addUserFilter: ((String) -> Unit)? = null
+
+    /** Onglet où le sélecteur d'éléments a été lancé. */
+    private var picking: Long? = null
+
+    /** Lance le sélecteur d'éléments dans la page de l'onglet. */
+    fun pickElement(tab: Tab) {
+        val view = tab.webView ?: return
+        picking = tab.id
+        view.evaluateJavascript("window.__tfPickElement && window.__tfPickElement()", null)
+        messages.tryEmit("Touchez l'élément à masquer, puis « Masquer ».")
+    }
+
+    /**
+     * Élément choisi : masqué sur ce site (règle `hôte##sélecteur`). Seul le
+     * choix demandé est accepté, et l'hôte est celui de l'onglet.
+     */
+    private fun onElementPicked(tab: Tab, selector: String) {
+        if (picking != tab.id) return
+        picking = null
+        val host = runCatching { android.net.Uri.parse(tab.url).host }.getOrNull()?.removePrefix("www.") ?: return
+        val clean = selector.trim()
+        if (clean.isEmpty() || clean.length > 500 || '\n' in clean) return
+        addUserFilter?.invoke("$host##$clean")
+        messages.tryEmit("Élément masqué sur $host. Pour l'afficher de nouveau : Réglages › Bloqueur › Mes filtres.")
     }
 
     // --- Groupes d'onglets -------------------------------------------------------
@@ -525,6 +626,7 @@ class Browser(
                 val hex = message.removePrefix("__tf_theme_color:").removePrefix("#")
                 hex.toLongOrNull(16)?.takeIf { hex.length == 6 }?.let { tab.themeColor = (0xFF000000 or it).toInt() }
             }
+            message.startsWith("__tf_pick:") -> onElementPicked(tab, message.removePrefix("__tf_pick:"))
             message.startsWith("__tf_dark_report:") -> {
                 val parts = message.removePrefix("__tf_dark_report:").split('|')
                 if (parts.size >= 3) {

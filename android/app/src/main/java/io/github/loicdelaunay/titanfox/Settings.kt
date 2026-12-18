@@ -238,6 +238,8 @@ data class AppSettings(
     val customUserAgent: String = "",
     /** Paiements sur le Web (Payment Request) avec les applications de paiement (Google Pay…). */
     val webPayments: Boolean = true,
+    /** « Mes filtres » : règles du bloqueur de l'utilisateur (sites bloqués, éléments masqués…). */
+    val userFilters: List<String> = emptyList(),
     /** Glisser vers le haut sur le bouton des onglets : ferme l'onglet affiché. */
     val swipeUpCloseTab: Boolean = true,
     /** Navigation privée : réglages propres (moteur, bloqueur, mode sombre, cookies, lecture automatique). */
@@ -285,6 +287,15 @@ data class AppSettings(
         else -> copy(searchSuggestions = false)
     }
 
+    /** Le site `host` est-il bloqué par « Mes filtres » ? */
+    fun isSiteBlocked(host: String): Boolean = siteBlockRule(host) in userFilters
+
+    /** Bloque ou débloque le site `host` (règle `||hôte^$document`). */
+    fun toggleSiteBlock(host: String): AppSettings {
+        val rule = siteBlockRule(host)
+        return copy(userFilters = if (rule in userFilters) userFilters - rule else userFilters + rule)
+    }
+
     /** Active ou coupe le mode sombre des pages, pour la navigation privée ou la classique. */
     fun withDarkPages(incognito: Boolean, enabled: Boolean): AppSettings =
         if (incognito && privateOwnSettings) copy(privateSettings = privateSettings.copy(darkPages = enabled))
@@ -293,6 +304,9 @@ data class AppSettings(
     /** Adresse de recherche (la requête encodée s'ajoute à la fin). */
     fun searchPrefix(): String = SEARCH_ENGINES.firstOrNull { it.id == searchEngine }?.query ?: SEARCH_ENGINES[0].query
 }
+
+/** Règle de « Mes filtres » qui bloque tout le site (comme sur ordinateur). */
+fun siteBlockRule(host: String): String = "||${host.removePrefix("www.")}^\$document"
 
 /** Moteur de recherche : mêmes choix que sur ordinateur. */
 data class SearchEngine(val id: String, val name: String, val query: String, val suggest: String)

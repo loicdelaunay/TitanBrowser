@@ -72,7 +72,8 @@ pub struct AdBlocker {
     rules: Arc<AtomicU32>,
     dir: PathBuf,
     /// Listes du moteur en place (pour ne pas le reconstruire pour rien).
-    lists: Mutex<Option<Vec<String>>>,
+    /// Listes et filtres de l'utilisateur chargés (`None` : bloqueur coupé).
+    lists: Mutex<Option<(Vec<String>, String)>>,
 }
 
 #[uniffi::export]
@@ -90,25 +91,38 @@ impl AdBlocker {
 
     /// Applique les réglages : listes (re)chargées en arrière-plan si besoin,
     /// les listes en cache d'abord, puis celles à mettre à jour.
-    pub fn configure(&self, enabled: bool, lists: Vec<String>, exceptions: Vec<String>) {
+    /// `user_filters` : « Mes filtres » et sites bloqués, une règle par ligne.
+    pub fn configure(&self, enabled: bool, lists: Vec<String>, exceptions: Vec<String>, user_filters: String) {
         let mut current = self.lists.lock().unwrap_or_else(|p| p.into_inner());
+        let wanted = (lists, user_filters);
         {
             let mut blocker = self.blocker.write().unwrap_or_else(|p| p.into_inner());
             blocker.set_exceptions(exceptions);
-            if blocker.enabled() == enabled && (!enabled || current.as_ref() == Some(&lists)) {
+            if blocker.enabled() == enabled && (!enabled || current.as_ref() == Some(&wanted)) {
                 return;
             }
         }
-        self.load(enabled, lists.clone());
-        *current = enabled.then_some(lists);
+        self.load(enabled, wanted.0.clone(), wanted.1.clone());
+        *current = enabled.then_some(wanted);
+    }
+
+    /// Fenêtre demandée par la page `opener` vers `url` : à refuser avant de
+    /// l'ouvrir (domaine publicitaire ou site bloqué) ?
+    pub fn should_block_popup(&self, url: String, opener: String) -> bool {
+        self.blocker.read().unwrap_or_else(|p| p.into_inner()).should_block_popup(&url, &opener)
+    }
+
+    /// Page à remplacer par celle de TitanFox (site bloqué) ?
+    pub fn should_block_document(&self, url: String) -> bool {
+        self.blocker.read().unwrap_or_else(|p| p.into_inner()).should_block_document(&url)
     }
 
     /// Télécharge à nouveau toutes les listes.
     pub fn refresh(&self) {
         let _ = std::fs::remove_dir_all(&self.dir);
         let lists = self.lists.lock().unwrap_or_else(|p| p.into_inner()).clone();
-        if let Some(lists) = lists {
-            self.load(true, lists);
+        if let Some((lists, user_filters)) = lists {
+            self.load(true, lists, user_filters);
         }
     }
 
@@ -125,7 +139,7 @@ impl AdBlocker {
 }
 
 impl AdBlocker {
-    fn load(&self, enabled: bool, lists: Vec<String>) {
+    fn load(&self, enabled: bool, lists: Vec<String>, user_filters: String) {
         let generation = self.blocker.write().unwrap_or_else(|p| p.into_inner()).configure(enabled);
         if !enabled {
             self.rules.store(0, Ordering::Relaxed);
@@ -137,6 +151,7 @@ impl AdBlocker {
         blocker::spawn_loader(
             move || Some(FileLists { dir }),
             lists,
+            user_filters,
             move |engine, count| {
                 if state.write().unwrap_or_else(|p| p.into_inner()).install(engine, generation) {
                     rules.store(count, Ordering::Relaxed);
@@ -229,7 +244,7 @@ mod tests {
     fn blocker_uses_builtin_rules_and_exceptions() {
         let dir = std::env::temp_dir().join(format!("titanfox-lists-{}", std::process::id()));
         let blocker = AdBlocker::new(dir.to_string_lossy().into_owned());
-        blocker.configure(true, vec![], vec!["exemple.fr".into()]);
+        blocker.configure(true, vec![], vec!["exemple.fr".into()], "||bloque.example^$document\n||popunder.example^\n".into());
         // Le moteur est construit dans un fil à part.
         for _ in 0..100 {
             if blocker.rules() > 0 {
@@ -240,6 +255,10 @@ mod tests {
         let ad = "https://securepubads.g.doubleclick.net/tag/js/gpt.js".to_owned();
         assert!(blocker.should_block(ad.clone(), "https://news.example/".into(), "script".into()));
         assert!(!blocker.should_block(ad, "https://www.exemple.fr/a".into(), "script".into()));
+        // Filtres de l'utilisateur : site bloqué et fenêtres publicitaires.
+        assert!(blocker.should_block_document("https://bloque.example/".into()));
+        assert!(blocker.should_block_popup("https://popunder.example/go".into(), "https://news.example/".into()));
+        assert!(!blocker.should_block_popup("https://accounts.google.com/".into(), "https://news.example/".into()));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -303,4 +322,10 @@ pub fn user_agent(preset: String, custom: String, engine: String, desktop: bool)
         platform_version: agent.platform.client_hint_version().to_owned(),
         mobile: agent.mobile,
     })
+}
+
+/// Page affichée à la place d'un site bloqué (« Bloquer ce site », listes de sites dangereux).
+#[uniffi::export]
+pub fn blocked_page_html(url: String) -> String {
+    blocker::blocked_page_html(&url)
 }

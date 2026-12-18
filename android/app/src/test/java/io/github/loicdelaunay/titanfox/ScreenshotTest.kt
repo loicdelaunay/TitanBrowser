@@ -296,7 +296,7 @@ class ScreenshotTest {
     @Test
     @Config(qualifiers = "w411dp-h891dp-xxhdpi")
     fun phone_adblock_settings() {
-        show(model(AppSettings(adblockExceptions = listOf("lemonde.fr"))), ui = UiState().apply { screen = Screen.SETTINGS; settingsSection = "adblock" })
+        show(model(AppSettings(adblockExceptions = listOf("lemonde.fr"), userFilters = listOf("||pub.exemple.fr^", "lemonde.fr##.bandeau-abonnement", "||casino.example^\$document"))), ui = UiState().apply { screen = Screen.SETTINGS; settingsSection = "adblock" })
         shot("phone_adblock_settings")
     }
 

@@ -55,6 +55,7 @@ class TitanFoxApp : Application() {
         val content = PageContent(filesDir)
         content.apply(settings.current)
         browser.content = content
+        browser.addUserFilter = { rule -> settings.update { s -> if (rule in s.userFilters) s else s.copy(userFilters = s.userFilters + rule) } }
         sync = SyncManager(this, { core }, settings, browser, scope)
         val updater = Updater(this, settings, scope)
         val downloads = io.github.loicdelaunay.titanfox.download.DownloadCenter(this, scope)

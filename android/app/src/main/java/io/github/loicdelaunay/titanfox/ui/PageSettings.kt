@@ -111,6 +111,21 @@ fun SiteSheet(model: AppModel, ui: UiState, tab: Tab) {
                 }
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            // Filtrer plus : masquer un élément choisi, ou bloquer tout le site.
+            ActionRow("Masquer un élément de la page…", "Touchez l'élément, puis « Masquer » ; ajouté à « Mes filtres »", R.drawable.ic_arrow_selector_tool) {
+                ui.siteSheet = false
+                model.browser.pickElement(tab)
+            }
+            val siteBlocked = all.isSiteBlocked(host)
+            ActionRow(
+                if (siteBlocked) "Débloquer ce site" else "Bloquer ce site",
+                if (siteBlocked) "Il pourra de nouveau s'ouvrir" else "Il ne s'ouvrira plus, ni ses fenêtres",
+                R.drawable.ic_shield,
+            ) {
+                model.settings.update { it.toggleSiteBlock(host) }
+                ui.siteSheet = false
+                model.browser.reload()
+            }
             ActionRow("Réglages du bloqueur", icon = R.drawable.ic_tune) { ui.siteSheet = false; ui.open(Screen.SETTINGS, "adblock") }
             ActionRow("Réglages du mode sombre", icon = R.drawable.ic_tune) { ui.siteSheet = false; ui.open(Screen.SETTINGS, "dark") }
         }
@@ -173,6 +188,47 @@ fun AdblockSection(model: AppModel, s: AppSettings, update: ((AppSettings) -> Ap
                 Text(host, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
                 TfIconButton(R.drawable.ic_close, "Bloquer à nouveau sur ce site", { update { toggleException(it, host, excepted = false) } })
             }
+        }
+    }
+    UserFiltersGroup(s, update)
+}
+
+/**
+ * « Mes filtres » : règles du bloqueur de l'utilisateur, au format des listes
+ * (sites bloqués, éléments masqués, adresses), comme sur ordinateur.
+ */
+@Composable
+private fun UserFiltersGroup(s: AppSettings, update: ((AppSettings) -> AppSettings) -> Unit) {
+    Group("Mes filtres") {
+        Text(
+            "Sites bloqués, éléments masqués (« Masquer un élément », ou « site##sélecteur ») et adresses à bloquer (« ||domaine^ »).",
+            Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        s.userFilters.forEach { rule ->
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(rule, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                TfIconButton(R.drawable.ic_close, "Retirer cette règle", { update { it.copy(userFilters = it.userFilters - rule) } })
+            }
+        }
+        var text by remember { mutableStateOf("") }
+        val add = {
+            val rule = text.trim()
+            if (rule.isNotEmpty() && !rule.startsWith("!")) update { if (rule in it.userFilters) it else it.copy(userFilters = it.userFilters + rule) }
+            text = ""
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                modifier = Modifier.weight(1f),
+                placeholder = { Text("||pub.exemple.fr^ ou exemple.fr##.bandeau") },
+                singleLine = true,
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { add() }),
+            )
+            Spacer(Modifier.width(8.dp))
+            FilledTonalButton(onClick = add, enabled = text.isNotBlank()) { Text("Ajouter") }
         }
     }
 }
