@@ -578,6 +578,7 @@ impl Engine {
             | ShellMsg::SidePanelReload { .. }
             | ShellMsg::CloseSidePanel { .. }
             | ShellMsg::SetPrivacy(_)
+            | ShellMsg::SetUserAgent(_)
             | ShellMsg::SetPerformance(_)
             | ShellMsg::SetDarkMode(_)
             | ShellMsg::SuspendBackgroundTabs => {},

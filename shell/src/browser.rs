@@ -647,6 +647,8 @@ pub struct Browser {
     pub(super) power_saving: Option<crate::platform::PowerSaving>,
     /// Synchronisation : champs du compte, formulaire choisi, confirmation de suppression.
     sync_inputs: sync_ui::SyncInputs,
+    /// Agent utilisateur personnalisé (réglages, moteur de rendu).
+    user_agent_input: Entity<TextInput>,
     sync_form: sync_ui::AccountForm,
     sync_confirm_delete: bool,
     _subscriptions: Vec<Subscription>,
@@ -796,6 +798,20 @@ impl Browser {
             name => name.to_owned(),
         };
         let sync_inputs = sync_ui::SyncInputs::new(&settings.settings.sync.server, &device_name, window, cx);
+        let user_agent_input = cx.new(|cx| {
+            let mut input = TextInput::new("Mozilla/5.0 (…) …", window, cx);
+            input.set_text(settings.settings.custom_user_agent.clone(), cx);
+            input
+        });
+        let user_agent_subscription = cx.subscribe_in(&user_agent_input, window, |this, _, event, _, cx| {
+            if let TextInputEvent::Changed(text) | TextInputEvent::Submit(text) = event {
+                let text = text.trim().to_owned();
+                if this.settings().custom_user_agent != text {
+                    this.update_settings(cx, |s| s.custom_user_agent = text);
+                    this.send_user_agent();
+                }
+            }
+        });
         let mut this = Self {
             mode,
             focus_handle: cx.focus_handle(),
@@ -903,9 +919,10 @@ impl Browser {
             dark_mode_active_cache: false,
             power_saving: crate::platform::power_saving(),
             sync_inputs,
+            user_agent_input,
             sync_form: sync_ui::AccountForm::default(),
             sync_confirm_delete: false,
-            _subscriptions: subscriptions,
+            _subscriptions: subscriptions.into_iter().chain([user_agent_subscription]).collect(),
         };
         this._subscriptions.extend(Self::sync_subscriptions(window, cx));
         if let Some(store) = &this.store
@@ -1515,11 +1532,21 @@ impl Browser {
             self.send(msg);
         }
         self.send_privacy_settings();
+        self.send_user_agent();
         self.send_performance_settings();
         self.send_dark_mode_settings();
         if let Some(tab) = self.inspector.as_ref().map(|i| i.tab) {
             self.send(ShellMsg::SetNetworkCapture { id: Some(tab) });
         }
+    }
+
+    /// Navigateur annoncé aux sites (Chrome par défaut).
+    pub(super) fn send_user_agent(&self) {
+        let settings = self.settings();
+        self.send(ShellMsg::SetUserAgent(titanfox_ipc::UserAgentConfig {
+            preset: settings.user_agent,
+            custom: settings.custom_user_agent.clone(),
+        }));
     }
 
     /// La zone de page du moteur est-elle ce qu'il faut montrer ?

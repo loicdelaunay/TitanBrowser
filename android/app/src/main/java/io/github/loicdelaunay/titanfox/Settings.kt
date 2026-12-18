@@ -229,6 +229,15 @@ data class AppSettings(
     val bookStyle: BookStyle = BookStyle.TABS,
     /** Lecture automatique des vidéos et des sons. */
     val autoplay: Autoplay = Autoplay.MUTED,
+    /**
+     * Navigateur annoncé aux sites : « chrome » (par défaut), « edge »,
+     * « firefox », « safari », « engine » (WebView sans retouche) ou « custom ».
+     */
+    val userAgent: String = "chrome",
+    /** Agent utilisateur complet du préréglage « custom ». */
+    val customUserAgent: String = "",
+    /** Paiements sur le Web (Payment Request) avec les applications de paiement (Google Pay…). */
+    val webPayments: Boolean = true,
     /** Glisser vers le haut sur le bouton des onglets : ferme l'onglet affiché. */
     val swipeUpCloseTab: Boolean = true,
     /** Navigation privée : réglages propres (moteur, bloqueur, mode sombre, cookies, lecture automatique). */

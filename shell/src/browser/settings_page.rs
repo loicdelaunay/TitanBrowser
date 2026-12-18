@@ -444,6 +444,7 @@ impl Browser {
             ));
         let extensions_dir = self.profile.data_dir.join("extensions");
         let folder = extensions_dir.clone();
+        let user_agent = self.user_agent_row(&settings, theme, cx);
         Block {
             id: "engine",
             title: "Moteur de rendu",
@@ -454,6 +455,7 @@ impl Browser {
                 Row::new("Différences", "Le changement est immédiat : les onglets ouverts se rechargent dans le nouveau moteur.")
                     .keywords("comparaison")
                     .wide(comparison),
+                user_agent,
             ],
             advanced: vec![
                 Row::new(
@@ -466,6 +468,21 @@ impl Browser {
                 .control(switch("webview-extensions", settings.webview_extensions, theme).on_click(cx.listener(
                     |this, _: &ClickEvent, window, cx| {
                         this.update_settings(cx, |s| s.webview_extensions = !s.webview_extensions);
+                        if this.settings().engine == EngineKind::System {
+                            this.restart_engine(window, cx);
+                        }
+                    },
+                ))),
+                Row::new(
+                    "Paiements sur le Web (expérimental)",
+                    "Active l'API Payment Request de Chromium dans WebView2 (Google Pay…, quand un site le propose). \
+                     Microsoft ne la documente pas pour WebView2 : elle peut être présente sans que le paiement \
+                     s'ouvre. Redémarre le moteur.",
+                )
+                .keywords("paiement payment request google pay web payments")
+                .control(switch("web-payments", settings.web_payments, theme).on_click(cx.listener(
+                    |this, _: &ClickEvent, window, cx| {
+                        this.update_settings(cx, |s| s.web_payments = !s.web_payments);
                         if this.settings().engine == EngineKind::System {
                             this.restart_engine(window, cx);
                         }
@@ -492,6 +509,60 @@ impl Browser {
                 .keywords("cookies connexion session"),
             ],
         }
+    }
+
+    /// Navigateur annoncé aux sites : préréglages et texte personnalisé.
+    fn user_agent_row(&mut self, settings: &crate::settings::Settings, theme: &Theme, cx: &mut Context<Self>) -> Row {
+        use titanfox_ipc::UserAgentPreset;
+        let pick = Self::setter(cx, |this, preset: UserAgentPreset, _, cx| {
+            this.update_settings(cx, |s| s.user_agent = preset);
+            this.send_user_agent();
+        });
+        let mut presets = div().flex().flex_wrap().gap(px(8.));
+        for (index, preset) in UserAgentPreset::ALL.into_iter().enumerate() {
+            let pick = pick.clone();
+            presets = presets.child(
+                chip(("user-agent", index), preset.label(), settings.user_agent == preset, theme)
+                    .on_click(move |_, window, cx| pick(preset, window, cx)),
+            );
+        }
+        let description = match settings.user_agent {
+            UserAgentPreset::Chrome => {
+                "Les sites voient Google Chrome, le navigateur le plus répandu : le mieux accepté \
+                 (connexions, sites « réservés à Chrome »). Pris en compte au prochain chargement des pages."
+            },
+            UserAgentPreset::Edge => "Les sites voient Microsoft Edge. Pris en compte au prochain chargement des pages.",
+            UserAgentPreset::Firefox => {
+                "Les sites voient Firefox : certains servent alors des pages prévues pour lui, \
+                 qui peuvent moins bien s'afficher. Pris en compte au prochain chargement des pages."
+            },
+            UserAgentPreset::Safari => {
+                "Les sites voient Safari sur Mac : certains servent alors des pages prévues pour lui, \
+                 qui peuvent moins bien s'afficher. Pris en compte au prochain chargement des pages."
+            },
+            UserAgentPreset::Engine => {
+                "Les sites voient le moteur tel quel (WebView2, WebKit…) ; certains refusent alors la \
+                 connexion (« navigateur non sécurisé »)."
+            },
+            UserAgentPreset::Custom => "Agent utilisateur complet, envoyé tel quel ; vide : celui du moteur.",
+        };
+        let mut control = div().w_full().flex().flex_col().gap(px(10.)).child(presets);
+        if settings.user_agent == UserAgentPreset::Custom {
+            control = control.child(
+                div()
+                    .h(px(40.))
+                    .px(px(14.))
+                    .flex()
+                    .items_center()
+                    .rounded(shape::SMALL)
+                    .bg(theme.surface_container_high)
+                    .text_color(theme.on_surface)
+                    .child(self.user_agent_input.clone()),
+            );
+        }
+        Row::new("Navigateur annoncé aux sites", description)
+            .keywords("user agent useragent agent utilisateur chrome firefox safari edge navigateur simuler")
+            .wide(control)
     }
 
     fn navigation_block(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Block {

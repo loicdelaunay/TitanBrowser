@@ -801,9 +801,18 @@ fn favicon_png(bytes: &[u8]) -> Option<String> {
 /// l'environnement, donc au premier onglet.
 fn browser_args(gpu: &str, smooth_scrolling: bool, engine_flags: &str) -> String {
     // Options par défaut de wry (voir `with_additional_browser_args`).
+    let flags: Vec<&str> = engine_flags.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
     // Touches multimédia du clavier et commandes de Windows (lecture, piste
     // suivante) pour la musique et les vidéos des pages, comme dans Edge.
-    let mut args = vec!["--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection", "--enable-features=HardwareMediaKeyHandling"];
+    // Une seule option `--enable-features` : la dernière l'emporte.
+    let mut features = vec!["HardwareMediaKeyHandling"];
+    // Paiements sur le Web (Payment Request de Chromium), expérimental :
+    // WebView2 ne les documente pas.
+    if flags.contains(&"web_payments") {
+        features.push("WebPayments");
+    }
+    let enable_features = format!("--enable-features={}", features.join(","));
+    let mut args = vec!["--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection", enable_features.as_str()];
     match gpu {
         "high_performance" => args.push("--force_high_performance_gpu"),
         "power_saving" => args.push("--force_low_power_gpu"),
@@ -812,7 +821,6 @@ fn browser_args(gpu: &str, smooth_scrolling: bool, engine_flags: &str) -> String
     if !smooth_scrolling {
         args.push("--disable-smooth-scrolling");
     }
-    let flags: Vec<&str> = engine_flags.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
     if flags.contains(&"no_hw_accel") {
         args.push("--disable-gpu");
     } else if flags.contains(&"gpu_raster") {
@@ -931,6 +939,8 @@ struct Engine {
     panel_overlay_rect: Option<Rect>,
     shell_holes: Vec<Rect>,
     default_user_agent: Option<String>,
+    /// Agent utilisateur choisi (Chrome par défaut).
+    user_agent: titanfox_ipc::UserAgentConfig,
     /// Popup flottant d'une extension Chrome (ex. Bitwarden), posé au-dessus de la page.
     extension_popup: Option<WebView>,
     /// Réglages d'extensions à lire ou écrire, et page invisible en cours.
@@ -1018,6 +1028,7 @@ impl Engine {
             panel_overlay_rect: None,
             shell_holes: Vec::new(),
             default_user_agent: None,
+            user_agent: titanfox_ipc::UserAgentConfig::default(),
             extension_popup: None,
             settings_jobs: std::collections::VecDeque::new(),
             settings_view: None,
@@ -1164,6 +1175,7 @@ impl Engine {
         self.apply_default_bg(&webview);
         self.apply_memory_target(&core);
         self.apply_reduced_motion(&core);
+        self.apply_user_agent(&core, false);
         let runtime_script_id = Rc::new(RefCell::new(None));
         Self::apply_controller_bounds(&webview, width, height);
         self.tabs.insert(id, Tab { webview, core: core.clone(), runtime_script_id: runtime_script_id.clone(), suspended: false });
@@ -1232,6 +1244,8 @@ impl Engine {
         } else {
             COREWEBVIEW2_COLOR { A: 255, R: 255, G: 255, B: 255 }
         };
+        // Même fond pour la zone de rendu, visible le temps qu'une page s'affiche.
+        platform::set_background(color.R, color.G, color.B);
         // SAFETY: contrôleur COM vivant.
         unsafe {
             let _ = webview
@@ -1432,24 +1446,9 @@ impl Engine {
     /// Applique le mode d'affichage PC ou Mobile (User-Agent + métriques CDP + tactile)
     /// sur un panneau latéral.
     fn apply_side_panel_mode(&mut self, core: &ICoreWebView2, mobile: bool) {
+        self.apply_user_agent(core, mobile);
         // SAFETY: appels COM sur une WebView vivante.
         unsafe {
-            if let Ok(settings) = core.Settings().and_then(|s| s.cast::<ICoreWebView2Settings2>()) {
-                if self.default_user_agent.is_none() {
-                    let mut ua = PWSTR::null();
-                    if settings.UserAgent(&mut ua).is_ok() {
-                        let text = take_pwstr(ua);
-                        if !text.is_empty() {
-                            self.default_user_agent = Some(text);
-                        }
-                    }
-                }
-                if mobile {
-                    let _ = settings.SetUserAgent(&HSTRING::from(MOBILE_USER_AGENT));
-                } else if let Some(default_ua) = &self.default_user_agent {
-                    let _ = settings.SetUserAgent(&HSTRING::from(default_ua.as_str()));
-                }
-            }
             let noop = || CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
             if mobile {
                 // `width: 0, height: 0` suit automatiquement la taille de la fenêtre du panneau
@@ -1476,6 +1475,53 @@ impl Engine {
                     &noop(),
                 );
             }
+        }
+    }
+
+    /// Agent utilisateur de la WebView (enregistré à la première, avant toute retouche).
+    fn engine_user_agent(&mut self, settings: &ICoreWebView2Settings2) -> String {
+        if self.default_user_agent.is_none() {
+            let mut ua = PWSTR::null();
+            // SAFETY: appel COM sur une WebView vivante ; la chaîne rendue est libérée par `take_pwstr`.
+            if unsafe { settings.UserAgent(&mut ua) }.is_ok() {
+                let text = take_pwstr(ua);
+                if !text.is_empty() {
+                    self.default_user_agent = Some(text);
+                }
+            }
+        }
+        self.default_user_agent.clone().unwrap_or_default()
+    }
+
+    /// Agent utilisateur choisi (Chrome par défaut) et indices client assortis
+    /// (`Sec-CH-UA`, `navigator.userAgentData`) : sans eux, les sites voient
+    /// « WebView2 » et certains refusent la connexion. `mobile` : panneau
+    /// latéral en mode téléphone.
+    fn apply_user_agent(&mut self, core: &ICoreWebView2, mobile: bool) {
+        use titanfox_pages::user_agent::{self, UaPlatform};
+        // SAFETY: appels COM sur une WebView vivante.
+        let Ok(settings) = (unsafe { core.Settings() }).and_then(|s| s.cast::<ICoreWebView2Settings2>()) else {
+            return;
+        };
+        let engine = self.engine_user_agent(&settings);
+        let platform = if mobile { UaPlatform::Android } else { UaPlatform::Windows };
+        let chosen = user_agent::compose(&self.user_agent, &engine, platform, user_agent::today());
+        let (string, params) = match chosen {
+            Some(ua) => (ua.string.clone(), ua.devtools_override()),
+            None if mobile => (MOBILE_USER_AGENT.to_owned(), serde_json::json!({ "userAgent": MOBILE_USER_AGENT })),
+            // Chaîne vide : plus de remplacement, celui du moteur revient.
+            None => (engine, serde_json::json!({ "userAgent": "" })),
+        };
+        // SAFETY: appels COM sur une WebView vivante.
+        unsafe {
+            if !string.is_empty() {
+                let _ = settings.SetUserAgent(&HSTRING::from(string.as_str()));
+            }
+            let _ = core.CallDevToolsProtocolMethod(
+                &HSTRING::from("Emulation.setUserAgentOverride"),
+                &HSTRING::from(params.to_string()),
+                &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(()))),
+            );
         }
     }
 
@@ -2482,6 +2528,7 @@ impl Engine {
             .build_as_child(&*self.window)
             .map_err(|error| format!("création de la WebView : {error}"))?;
         let core = webview.webview();
+        self.apply_user_agent(&core, false);
         request.accept(&core)?;
         self.shared.next_tab_id.set(id + 1);
         // Après `SetNewWindow` : WebView2 demande d'y inscrire le filtre des
@@ -2552,6 +2599,7 @@ impl Engine {
             .build(&*window)
             .map_err(|error| format!("création de la WebView : {error}"))?;
         let core = webview.webview();
+        self.apply_user_agent(&core, false);
         request.accept(&core)?;
         self.shared.next_tab_id.set(id + 1);
 
@@ -2603,20 +2651,23 @@ impl Engine {
             return;
         }
         let suspend_bg = self.shared.performance.borrow().suspend_background_tabs;
-        if let Some(previous) = self.active.replace(id).filter(|previous| *previous != id) {
+        let previous = self.active.replace(id).filter(|previous| *previous != id);
+        self.resume_tab(id);
+        let bounds = self.full_bounds();
+        // La nouvelle page s'affiche avant que l'ancienne soit masquée : jamais
+        // d'instant où la zone de rendu est vide.
+        if let Some(tab) = self.tabs.get(&id) {
+            let _ = tab.webview.set_bounds(bounds);
+            let _ = tab.webview.set_visible(self.visible);
+            let _ = unsafe { tab.webview.controller().NotifyParentWindowPositionChanged() };
+        }
+        if let Some(previous) = previous {
             if let Some(tab) = self.tabs.get(&previous) {
                 let _ = tab.webview.set_visible(false);
             }
             if suspend_bg {
                 self.suspend_tab(previous);
             }
-        }
-        self.resume_tab(id);
-        let bounds = self.full_bounds();
-        if let Some(tab) = self.tabs.get(&id) {
-            let _ = tab.webview.set_bounds(bounds);
-            let _ = tab.webview.set_visible(self.visible);
-            let _ = unsafe { tab.webview.controller().NotifyParentWindowPositionChanged() };
         }
     }
 
@@ -2888,6 +2939,21 @@ impl Engine {
                 *self.shared.privacy.borrow_mut() = privacy;
                 self.broadcast_runtime_state();
             },
+            ShellMsg::SetUserAgent(config) => {
+                if self.user_agent != config {
+                    self.user_agent = config;
+                    // Pris en compte à la prochaine navigation de chaque page.
+                    let tabs: Vec<ICoreWebView2> = self.tabs.values().map(|tab| tab.core.clone()).collect();
+                    for core in tabs {
+                        self.apply_user_agent(&core, false);
+                    }
+                    let panels: Vec<(ICoreWebView2, bool)> =
+                        self.side_panels.values().map(|panel| (panel.core.clone(), panel.mobile)).collect();
+                    for (core, mobile) in panels {
+                        self.apply_user_agent(&core, mobile);
+                    }
+                }
+            },
             ShellMsg::SetPerformance(perf) => {
                 let suspend = perf.suspend_background_tabs;
                 *self.shared.performance.borrow_mut() = perf;
@@ -3045,6 +3111,7 @@ mod tests {
         assert!(browser_args("power_saving", false, "").contains("--force_low_power_gpu --disable-smooth-scrolling"));
         assert!(browser_args("auto", true, "gpu_raster,webrtc_block").contains("--enable-gpu-rasterization"));
         assert!(browser_args("auto", true, "no_hw_accel").contains("--disable-gpu"));
+        assert!(browser_args("auto", true, "web_payments").contains("--enable-features=HardwareMediaKeyHandling,WebPayments"));
         assert_eq!(data_folder("auto", true), "webview2");
         assert_eq!(data_folder("high_performance", false), "webview2-hp-noss");
     }

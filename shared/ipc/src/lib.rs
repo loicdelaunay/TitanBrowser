@@ -105,6 +105,46 @@ pub struct PrivacyConfig {
     pub block_video_ads: bool,
 }
 
+/// Navigateur que TitanFox annonce aux sites (agent utilisateur et indices client).
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UserAgentPreset {
+    /// Google Chrome : le plus répandu, donc le mieux accepté par les sites.
+    #[default]
+    Chrome,
+    Edge,
+    Firefox,
+    Safari,
+    /// Celui du moteur, sans retouche (WebView2, WebView d'Android…).
+    Engine,
+    /// Texte choisi (`UserAgentConfig::custom`).
+    Custom,
+}
+
+impl UserAgentPreset {
+    pub const ALL: [Self; 6] = [Self::Chrome, Self::Edge, Self::Firefox, Self::Safari, Self::Engine, Self::Custom];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Chrome => "Chrome",
+            Self::Edge => "Edge",
+            Self::Firefox => "Firefox",
+            Self::Safari => "Safari",
+            Self::Engine => "Moteur (sans retouche)",
+            Self::Custom => "Personnalisé",
+        }
+    }
+}
+
+/// Agent utilisateur choisi.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(default)]
+pub struct UserAgentConfig {
+    pub preset: UserAgentPreset,
+    /// Agent utilisateur complet, pour `UserAgentPreset::Custom`.
+    pub custom: String,
+}
+
 impl Default for PrivacyConfig {
     fn default() -> Self {
         Self {
@@ -400,6 +440,8 @@ pub enum ShellMsg {
     CloseSidePanel { id: u64 },
     /// Met à jour les protections de confidentialité (style Brave Shields).
     SetPrivacy(PrivacyConfig),
+    /// Agent utilisateur annoncé aux sites (Chrome par défaut).
+    SetUserAgent(UserAgentConfig),
     /// Met à jour les réglages de performances du moteur.
     SetPerformance(PerformanceConfig),
     /// Met à jour le module Mode sombre automatique et la protection anti-flashs blancs.

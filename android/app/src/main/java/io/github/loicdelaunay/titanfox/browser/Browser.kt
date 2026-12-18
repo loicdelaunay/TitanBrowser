@@ -378,7 +378,7 @@ class Browser(
     fun toggleDesktop(tab: Tab) {
         tab.desktopMode = !tab.desktopMode
         tab.webView?.let { view ->
-            Pages.applyUserAgent(view, tab.desktopMode)
+            Pages.applyUserAgent(view, tab.desktopMode, settings().forTab(tab.incognito))
             view.settings.loadWithOverviewMode = true
             view.reload()
         }

@@ -253,3 +253,54 @@ mod tests {
         assert_eq!(clean_url("https://a.fr/?utm_source=x&id=2".into()).as_deref(), Some("https://a.fr/?id=2"));
     }
 }
+
+/// Marque des indices client (`Sec-CH-UA`).
+#[derive(uniffi::Record)]
+pub struct UserAgentBrand {
+    pub brand: String,
+    pub major_version: String,
+    pub full_version: String,
+}
+
+/// Agent utilisateur à annoncer, avec ses indices client.
+#[derive(uniffi::Record)]
+pub struct UserAgentRecord {
+    pub user_agent: String,
+    /// Vide : navigateur sans indices client (Firefox, Safari, texte personnalisé).
+    pub brands: Vec<UserAgentBrand>,
+    pub full_version: String,
+    pub platform: String,
+    pub platform_version: String,
+    pub mobile: bool,
+}
+
+/// Agent utilisateur pour le préréglage `preset` (« chrome », « edge »,
+/// « firefox », « safari », « engine » ou « custom ») ; `engine` : celui de
+/// la WebView ; `desktop` : version pour ordinateur. `None` : garder celui
+/// du moteur.
+#[uniffi::export]
+pub fn user_agent(preset: String, custom: String, engine: String, desktop: bool) -> Option<UserAgentRecord> {
+    use titanfox_ipc::{UserAgentConfig, UserAgentPreset};
+    use titanfox_pages::user_agent::{UaPlatform, compose, today};
+    let preset = serde_json::from_value::<UserAgentPreset>(serde_json::Value::String(preset)).unwrap_or_default();
+    let platform = if desktop { UaPlatform::Linux } else { UaPlatform::Android };
+    let agent = compose(&UserAgentConfig { preset, custom }, &engine, platform, today())?;
+    let brands = agent
+        .brands
+        .iter()
+        .flatten()
+        .map(|(brand, major)| UserAgentBrand {
+            brand: brand.clone(),
+            major_version: major.clone(),
+            full_version: if brand.starts_with("Not") { major.clone() } else { agent.full_version.clone() },
+        })
+        .collect();
+    Some(UserAgentRecord {
+        user_agent: agent.string,
+        brands,
+        full_version: agent.full_version,
+        platform: agent.platform.client_hint_name().to_owned(),
+        platform_version: agent.platform.client_hint_version().to_owned(),
+        mobile: agent.mobile,
+    })
+}

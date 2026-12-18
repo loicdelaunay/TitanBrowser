@@ -457,6 +457,16 @@ private fun LayoutSection(s: AppSettings, update: ((AppSettings) -> AppSettings)
     }
 }
 
+/** Navigateurs que TitanFox peut annoncer (mêmes préréglages que sur ordinateur). */
+private val USER_AGENT_CHOICES = listOf(
+    "chrome" to "Chrome",
+    "edge" to "Edge",
+    "firefox" to "Firefox",
+    "safari" to "Safari (iPhone)",
+    "engine" to "Moteur (sans retouche)",
+    "custom" to "Personnalisé",
+)
+
 /** Choix de la lecture automatique. */
 private val AUTOPLAY_CHOICES = listOf(
     Autoplay.MUTED to "Sans son seulement (aperçus des vidéos, comme Chrome)",
@@ -557,6 +567,41 @@ private fun PrivacySection(model: AppModel, s: AppSettings, update: ((AppSetting
     }
     Group("Médias") {
         ChoiceRow("Lecture automatique des vidéos", AUTOPLAY_CHOICES, s.autoplay) { v -> update { it.copy(autoplay = v) } }
+    }
+    Group("Paiements") {
+        SwitchRow(
+            "Paiements sur le Web",
+            "Un site peut proposer Google Pay ou une autre application de paiement installée (Payment Request)",
+            s.webPayments,
+        ) { v -> update { it.copy(webPayments = v) } }
+    }
+    Group("Navigateur annoncé aux sites") {
+        ChoiceRow("Les sites voient", USER_AGENT_CHOICES, s.userAgent) { v -> update { it.copy(userAgent = v) } }
+        Text(
+            when (s.userAgent) {
+                "chrome" -> "Chrome pour Android, le navigateur le plus répandu : le mieux accepté (connexions, sites « réservés à Chrome »)."
+                "engine" -> "La WebView d'Android telle quelle : certains sites refusent alors la connexion (« navigateur non sécurisé »)."
+                "custom" -> "Agent utilisateur complet, envoyé tel quel ; vide : celui de la WebView."
+                else -> "Certains sites servent alors des pages prévues pour ce navigateur, qui peuvent moins bien s'afficher."
+            } + " Pris en compte au prochain chargement des pages.",
+            Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (s.userAgent == "custom") {
+            var text by remember { mutableStateOf(s.customUserAgent) }
+            OutlinedTextField(
+                value = text,
+                onValueChange = { value ->
+                    text = value
+                    update { it.copy(customUserAgent = value.trim()) }
+                },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                label = { Text("Agent utilisateur") },
+                placeholder = { Text("Mozilla/5.0 (…) …") },
+                singleLine = true,
+            )
+        }
     }
     Group("Données") {
         ActionRow("Effacer les cookies et les données des sites", "Vous serez déconnecté de la plupart des sites", R.drawable.ic_delete, MaterialTheme.colorScheme.error) { confirm = true }
