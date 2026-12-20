@@ -1371,7 +1371,9 @@ impl Browser {
         if self.settings().engine == EngineKind::System || matches!(self.mode, Mode::Viewer { .. }) {
             self.engine_name = None;
             self.native_ui = false;
-            match Engine::webkit(window, self.is_private(), &self.profile) {
+            // Extensions : comme avec WebView2, si elles sont activées (jamais en privé).
+            let extensions = self.settings().webview_extensions && !self.is_private();
+            match Engine::webkit(window, self.is_private(), &self.profile, extensions) {
                 Ok((engine, events)) => self.attach_engine(engine, events, window, cx),
                 Err(error) => self.engine_state = EngineState::Failed(format!("{error:#}")),
             }

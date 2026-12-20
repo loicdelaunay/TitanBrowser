@@ -283,9 +283,24 @@ Le travail courant se fait sur `develop` (testée et compilée par le workflow `
   page (`_webProcessIdentifier`, `proc_pid_rusage`), son par
   `_isPlayingAudio` / `_setPageMuted:` ; propriétés privées vérifiées avant
   chaque appel (sans elles, rien n'est rapporté).
-- Pas encore : extensions (`WKWebExtensionController`, macOS 15.4+),
-  panneaux latéraux, inspecteur réseau, lien entre une fenêtre ouverte par
-  une page et celle-ci (`window.opener`, connexions OAuth en fenêtre).
+- Extensions (`webkit/extensions.rs`, macOS 15.4 et suivants, classes
+  vérifiées à l'exécution) : les dossiers de `<profil>/extensions/` (ceux de
+  WebView2) sont chargés par un `WKWebExtensionController` commun aux
+  fenêtres, persistant (données par profil). Identifiant stable par
+  extension (`extensions::runtime_id`) ; pages à `webkit-extension://<id>/`
+  (le shell construit `chrome-extension://<id>/`, traduit par le moteur).
+  Permissions et sites du manifeste accordés à l'installation. Chaque page
+  est créée avec le contrôleur (scripts de contenu) ; une page d'extension
+  avec la configuration de son contexte (l'onglet change de page en
+  passant de l'une à l'autre). Onglets et fenêtres présentés aux extensions
+  (`ExtTab`, `ExtWindow`), popup de la barre d'outils dans le `NSPopover` de
+  WebKit, raccourcis des extensions par la page, messages « natifs » de
+  Bitwarden pour Safari (presse-papiers, export). Pages des extensions avec
+  l'agent utilisateur de Safari. Réglages synchronisés (`storage.sync`) non
+  lisibles.
+- Pas encore : panneaux latéraux, inspecteur réseau, lien entre une fenêtre
+  ouverte par une page et celle-ci (`window.opener`, connexions OAuth en
+  fenêtre), éléments des extensions dans le menu contextuel.
 - `gpui_platform` avec `font-kit` : sans lui, GPUI n'affiche aucun texte sur macOS.
 
 ### Application Android (`android/`, `shared/core-ffi/`)
