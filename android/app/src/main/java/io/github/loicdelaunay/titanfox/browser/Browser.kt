@@ -24,11 +24,9 @@ import uniffi.titanfox_core_ffi.SessionTabRecord
 /** Profil WebView des onglets privés (cookies et stockage à part, effacés à la fin). */
 internal const val INCOGNITO_PROFILE = "titanfox-private"
 
-/** Nombre de pages gardées en mémoire ; les autres onglets dorment. */
-private const val MAX_LIVE_PAGES = 6
-
-/** … et en économie de mémoire (Android en économie d'énergie). */
-private const val SAVER_LIVE_PAGES = 2
+/** La page joue-t-elle du son (vidéo ou musique en cours, son non coupé) ? */
+private const val PLAYING_JS =
+    "Array.from(document.querySelectorAll('video,audio')).some(function(m){return !m.paused && !m.muted && m.volume > 0})"
 
 /** Taille des aperçus de la grille des onglets, par rapport à la page. */
 private const val THUMBNAIL_SCALE = 0.35f
@@ -353,7 +351,14 @@ class Browser(
         val previous = active
         // Deux pages côte à côte : l'onglet d'à côté prend la main, l'ancien reste affiché.
         if (tab.id == splitId) splitId = previous?.id
-        previous?.let { captureThumbnail(it); if (it.id != splitId) it.webView?.onPause() }
+        previous?.let {
+            captureThumbnail(it)
+            if (it.id != splitId) {
+                it.webView?.onPause()
+                scheduleSleep(it)
+            }
+        }
+        cancelSleep(tab)
         activeId = tab.id
         tab.lastActive = System.currentTimeMillis()
         tab.webView?.onResume()
@@ -371,6 +376,7 @@ class Browser(
     fun close(tab: Tab, remember: Boolean = true) {
         val index = tabs.indexOf(tab)
         if (index < 0) return
+        cancelSleep(tab)
         if (remember && !tab.isNewTab && !tab.incognito) {
             closed.addLast(ClosedTab(tab.url, tab.title, index))
             while (closed.size > MAX_CLOSED) closed.removeFirst()
@@ -565,9 +571,59 @@ class Browser(
         destroyPage(tab)
     }
 
+    /**
+     * Pages en arrière-plan au-delà du nombre réglé : endormies, les plus
+     * anciennes d'abord. Toutes les pages d'Android partagent un même fil de
+     * rendu : une page lourde gardée active ralentit celle qui est affichée.
+     */
     private fun sleepExtraPages() {
-        val live = tabs.filter { it.webView != null && it.id != activeId && it.id != splitId }.sortedByDescending { it.lastActive }
-        live.drop((if (memorySaver) SAVER_LIVE_PAGES else MAX_LIVE_PAGES) - 1).forEach(::sleep)
+        val keep = if (memorySaver) minOf(1, settings().backgroundLivePages) else settings().backgroundLivePages
+        val live = tabs.filter { it.webView != null && it.id != activeId && it.id != splitId && !hasOpenWindow(it) }
+            .sortedByDescending { it.lastActive }
+        live.drop(keep.coerceAtLeast(0)).forEach(::sleep)
+    }
+
+    /** Une fenêtre ouverte par cet onglet est encore là (connexion « avec Google »…) : il reste éveillé. */
+    private fun hasOpenWindow(tab: Tab): Boolean =
+        tabs.any { it.openerId == tab.id && it.webView != null } || pendingWindows.any { it.openerId == tab.id }
+
+    /** Minuteries de mise en veille des onglets passés en arrière-plan. */
+    private val sleepTimers = mutableMapOf<Long, Runnable>()
+
+    /** Onglet passé en arrière-plan : endormi après le délai réglé. */
+    private fun scheduleSleep(tab: Tab) {
+        cancelSleep(tab)
+        val seconds = settings().sleepBackgroundAfter
+        if (seconds <= 0 || tab.webView == null) return
+        // Économie d'énergie : pas plus de 30 secondes.
+        val delay = if (memorySaver) minOf(seconds, 30) else seconds
+        val timer = Runnable { sleepIfIdle(tab) }
+        sleepTimers[tab.id] = timer
+        main.postDelayed(timer, delay * 1_000L)
+    }
+
+    private fun cancelSleep(tab: Tab) {
+        sleepTimers.remove(tab.id)?.let(main::removeCallbacks)
+    }
+
+    /** Endort l'onglet s'il est toujours en arrière-plan, sauf s'il joue du son (réglable). */
+    private fun sleepIfIdle(tab: Tab) {
+        sleepTimers.remove(tab.id)
+        if (tab.id == activeId || tab.id == splitId || tab !in tabs) return
+        val view = tab.webView ?: return
+        if (hasOpenWindow(tab)) {
+            scheduleSleep(tab)
+            return
+        }
+        if (!settings().keepPlayingTabsAwake) {
+            sleep(tab)
+            return
+        }
+        view.evaluateJavascript(PLAYING_JS) { playing ->
+            if (tab.id == activeId || tab.id == splitId || tab.webView !== view) return@evaluateJavascript
+            // Musique ou vidéo en cours : l'onglet reste éveillé, revu au prochain délai.
+            if (playing == "true") scheduleSleep(tab) else sleep(tab)
+        }
     }
 
     /** Mémoire basse : seules la page affichée et les fenêtres ouvertes par d'autres restent. */
@@ -652,6 +708,9 @@ class Browser(
     fun applyTabSettings() {
         val s = settings()
         tabs.forEach { tab -> tab.webView?.let { Pages.applyTabSettings(it, tab, s) } }
+        // Nombre d'onglets actifs en arrière-plan peut-être réduit : appliqué tout de suite.
+        main.removeCallbacks(sleepLater)
+        main.post(sleepLater)
     }
 
     /** L'interface couvre la page (grille des onglets, réglages…) : rien à capturer. */

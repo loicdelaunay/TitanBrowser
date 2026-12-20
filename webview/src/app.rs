@@ -265,6 +265,12 @@ impl Shared {
             let _ = args.ResourceContext(&mut context);
             (take_pwstr(uri), take_pwstr(verb), context)
         };
+        // WebView2 attend la réponse de ce rappel pour chaque requête de chaque
+        // onglet, sur le fil du moteur : il doit rester très court. Rien à
+        // décider pour ce qui ne passe pas par le réseau (data:, blob:…).
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return;
+        }
         let raw_source = source(core);
         // Au démarrage à froid avant le commit de la page, `core.Source()` vaut encore
         // « about:blank » : on utilise l'URL de navigation en cours afin qu'adblock-rust
@@ -301,8 +307,23 @@ impl Shared {
             return;
         }
         let kind = request_type(context);
-        let privacy = self.privacy.borrow().clone();
-        let third_party = !main_frame && scripts::is_third_party(&url, &page);
+        // Seuls les interrupteurs utiles : pas de copie de tous les réglages
+        // (listes de sites, éléments masqués) à chaque requête.
+        let privacy = {
+            let p = self.privacy.borrow();
+            RequestPrivacy {
+                send_gpc: p.send_gpc,
+                send_dnt: p.send_dnt,
+                strict_referrer: p.strict_referrer,
+                block_third_party_cookies: p.block_third_party_cookies,
+                block_third_party_scripts: p.block_third_party_scripts,
+                block_beacons: p.block_beacons,
+            }
+        };
+        // Tiers : calculé seulement si un réglage s'en sert.
+        let third_party = !main_frame
+            && (privacy.strict_referrer || privacy.block_third_party_cookies || privacy.block_third_party_scripts)
+            && scripts::is_third_party(&url, &page);
         let blocked = !main_frame && {
             let blocker = self.blocker.borrow();
             let excepted = blocker.is_excepted(&page);
@@ -381,6 +402,17 @@ impl Shared {
         let host = url::Url::parse(&url).ok().and_then(|u| u.host_str().map(str::to_owned));
         self.send(&EngineMsg::BlockedCount { id, count, host });
     }
+}
+
+/// Réglages de confidentialité lus à chaque requête (voir `Shared::on_request`).
+#[derive(Clone, Copy)]
+struct RequestPrivacy {
+    send_gpc: bool,
+    send_dnt: bool,
+    strict_referrer: bool,
+    block_third_party_cookies: bool,
+    block_third_party_scripts: bool,
+    block_beacons: bool,
 }
 
 /// Type de ressource au sens des listes de filtres.
