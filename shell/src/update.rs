@@ -513,7 +513,8 @@ pub fn extract_app_bundle(zip_bytes: &[u8], dest: &Path) -> Result<Vec<PathBuf>>
         }
     }
     let bundle = dest.join(APP_BUNDLE);
-    if !shell_path(&bundle.join("Contents/MacOS")).is_file() {
+    // Exécutable macOS, sans extension (quel que soit le système qui teste).
+    if !bundle.join("Contents/MacOS/titanfox").is_file() {
         bail!("l'archive ne contient pas {APP_BUNDLE}");
     }
     Ok(vec![bundle])
@@ -727,7 +728,9 @@ mod tests {
         let newer = newer_releases(releases.clone(), &v("0.2.0"), false);
         assert_eq!(newer.iter().map(|r| r.version.to_string()).collect::<Vec<_>>(), ["0.3.0"]);
         let with_beta = newer_releases(releases.clone(), &v("0.2.0"), true);
-        assert_eq!(with_beta[0].version, v("0.4.0-beta.1"));
+        // Système avec archive publiée : la bêta, sans archive, est sautée.
+        let first = if platform_asset_name().is_some() { v("0.3.0") } else { v("0.4.0-beta.1") };
+        assert_eq!(with_beta[0].version, first);
         assert!(newer_releases(releases, &v("0.4.0"), true).is_empty());
     }
 
@@ -969,14 +972,14 @@ mod tests {
         mark_staged(&staging, &v("0.6.0")).unwrap();
 
         assert_eq!(apply_staged(&staging, &install, &v("0.5.9")).unwrap(), Some(v("0.6.0")));
-        assert_eq!(fs::read(shell_path(&install)).unwrap(), b"new shell");
+        assert_eq!(fs::read(install.join("titanfox")).unwrap(), b"new shell");
         let backup = dir.join("Applications/.TitanFox.app.old");
         assert_eq!(fs::read(backup.join("Contents/MacOS/titanfox")).unwrap(), b"old");
         assert!(!staging.exists());
 
         cleanup(&install);
         assert!(!backup.exists());
-        assert!(shell_path(&install).is_file());
+        assert!(install.join("titanfox").is_file());
         fs::remove_dir_all(dir).unwrap();
     }
 }
