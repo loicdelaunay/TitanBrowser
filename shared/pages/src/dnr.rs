@@ -26,6 +26,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
@@ -954,7 +955,10 @@ pub fn write_extension(base: &Path, conversion: &Conversion) -> io::Result<(Path
     if folder.join("manifest.json").is_file() {
         return Ok((folder, hash));
     }
-    let temporary = base.join(format!("{hash}.ecriture-{}", std::process::id()));
+    // Nom propre à cet appel : deux conversions peuvent se croiser (fenêtres,
+    // ou listes rechargées coup sur coup).
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let temporary = base.join(format!("{hash}.ecriture-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let _ = fs::remove_dir_all(&temporary);
     for (path, content) in &files {
         let target = temporary.join(path);
