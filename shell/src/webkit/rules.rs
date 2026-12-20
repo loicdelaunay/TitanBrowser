@@ -7,7 +7,7 @@
 //! 1. `SetAdblock` : un thread lit les listes (cache de la base de TitanFox,
 //!    téléchargement si besoin, comme le moteur WebView2), construit le
 //!    bloqueur de TitanFox (pages et fenêtres) et convertit les listes ;
-//! 2. chaque liste, et celle des protections (`SetPrivacy` : scripts tiers,
+//! 2. chaque liste, et celles des protections (`SetPrivacy` : scripts tiers,
 //!    éléments masqués), est cherchée dans le magasin de WebKit (déjà
 //!    compilée à un lancement précédent : son identifiant découle de son
 //!    contenu), sinon compilée (quelques secondes, hors du fil principal) ;
@@ -55,8 +55,8 @@ pub(super) struct Rules {
     /// Listes du bloqueur converties ; `None` : bloqueur coupé (ou listes
     /// pas encore lues).
     encoded: Option<Arc<Encoded>>,
-    /// Liste des protections (scripts tiers, éléments masqués) : identifiant et JSON.
-    privacy: Option<(String, String)>,
+    /// Listes des protections (scripts tiers, éléments masqués) : identifiant et JSON.
+    privacy: Vec<(String, String)>,
     /// Génération du bloqueur dont les listes sont en cours de lecture.
     loading: Option<u64>,
     /// Numéro de la dernière configuration demandée.
@@ -250,7 +250,7 @@ impl State {
 
     /// Réglages de confidentialité changés : la liste des protections suit.
     pub(super) fn privacy_changed(&mut self) {
-        let privacy = content_rules::privacy_list(&self.privacy);
+        let privacy = content_rules::privacy_lists(&self.privacy);
         if privacy != self.rules.privacy {
             self.rules.privacy = privacy;
             self.rebuild_rules();
@@ -262,7 +262,7 @@ impl State {
         self.rules.serial += 1;
         let encoded = self.rules.encoded.clone();
         let lists: Vec<&(String, String)> =
-            encoded.iter().flat_map(|encoded| encoded.lists()).chain(self.rules.privacy.as_ref()).collect();
+            encoded.iter().flat_map(|encoded| encoded.lists()).chain(&self.rules.privacy).collect();
         self.rules.wanted = Some((self.rules.serial, lists.iter().map(|(id, _)| id.clone()).collect()));
         request(&lists, self.shared.key);
         self.try_install_rules();

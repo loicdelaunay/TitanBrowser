@@ -457,19 +457,20 @@ impl Encoded {
 
 /// Protections qui ne dépendent pas des listes de filtres : scripts tiers
 /// bloqués (mode strict) et éléments masqués par l'utilisateur (« Mes
-/// filtres », sélecteur d'éléments). Liste à part : les exceptions des
-/// listes ne les annulent pas (comme avec WebView2) ; sur les sites
-/// autorisés, le moteur retire cette liste comme les autres. `None` : rien à
-/// appliquer.
+/// filtres », sélecteur d'éléments). Listes à part : les exceptions des
+/// listes de filtres ne les annulent pas (comme avec WebView2) ; sur les
+/// sites autorisés, le moteur les retire comme les autres. Une liste par
+/// protection : un sélecteur que WebKit refuserait ne coûte pas le blocage
+/// des scripts tiers. Vide : rien à appliquer.
 ///
 /// Les éléments masqués le sont aussi par le script des pages ; ici, ils
 /// disparaissent dès le premier affichage, cadres compris. Les règles que
 /// WebKit ne sait pas dire (domaines génériques `exemple.*`, domaines inclus
 /// et exclus ensemble) restent au seul script.
-pub fn privacy_list(privacy: &PrivacyConfig) -> Option<(String, String)> {
-    let mut rules = Vec::new();
+pub fn privacy_lists(privacy: &PrivacyConfig) -> Vec<(String, String)> {
+    let mut lists = Vec::new();
     if privacy.block_third_party_scripts {
-        rules.push(Rule {
+        let scripts = Rule {
             trigger: Trigger {
                 url_filter: ".*".into(),
                 resource_type: vec!["script"],
@@ -477,13 +478,14 @@ pub fn privacy_list(privacy: &PrivacyConfig) -> Option<(String, String)> {
                 ..Trigger::default()
             },
             action: Action::of(ActionKind::Block),
-        });
+        };
+        lists.push(identified(format!("[{}]", json(&scripts))));
     }
-    rules.extend(privacy.hidden_elements.iter().filter_map(|rule| hiding_rule(rule)));
-    if rules.is_empty() {
-        return None;
+    let hidden: Vec<Rule> = privacy.hidden_elements.iter().filter_map(|rule| hiding_rule(rule)).collect();
+    if !hidden.is_empty() {
+        lists.push(identified(format!("[{}]", join(&hidden))));
     }
-    Some(identified(format!("[{}]", join(&rules))))
+    lists
 }
 
 /// `domaines##sélecteur` → `css-display-none`.
@@ -703,8 +705,8 @@ mod tests {
     }
 
     #[test]
-    fn privacy_list_follows_the_settings() {
-        assert_eq!(privacy_list(&PrivacyConfig::default()), None);
+    fn privacy_lists_follow_the_settings() {
+        assert!(privacy_lists(&PrivacyConfig::default()).is_empty());
         let privacy = PrivacyConfig {
             block_third_party_scripts: true,
             hidden_elements: vec![
@@ -715,19 +717,24 @@ mod tests {
             ],
             ..PrivacyConfig::default()
         };
-        let (identifier, json) = privacy_list(&privacy).unwrap();
-        assert!(identifier.starts_with(IDENTIFIER_PREFIX));
-        let rules: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
-        assert_eq!(rules.len(), 3);
-        assert_eq!(rules[0]["trigger"]["load-type"], serde_json::json!(["third-party"]));
-        assert_eq!(rules[1], serde_json::json!({
+        let lists = privacy_lists(&privacy);
+        assert_eq!(lists.len(), 2);
+        assert!(lists.iter().all(|(identifier, _)| identifier.starts_with(IDENTIFIER_PREFIX)));
+        let scripts: Vec<serde_json::Value> = serde_json::from_str(&lists[0].1).unwrap();
+        assert_eq!(scripts.len(), 1);
+        assert_eq!(scripts[0]["trigger"]["load-type"], serde_json::json!(["third-party"]));
+        assert_eq!(scripts[0]["trigger"]["resource-type"], serde_json::json!(["script"]));
+        let hidden: Vec<serde_json::Value> = serde_json::from_str(&lists[1].1).unwrap();
+        assert_eq!(hidden.len(), 2);
+        assert_eq!(hidden[0], serde_json::json!({
             "trigger": { "url-filter": ".*" },
             "action": { "type": "css-display-none", "selector": ".banniere" }
         }));
-        assert_eq!(rules[2]["trigger"]["unless-domain"], serde_json::json!(["*autre.fr"]));
-        // Sites autorisés : retirés par le moteur, pas dans la liste.
+        assert_eq!(hidden[1]["trigger"]["unless-domain"], serde_json::json!(["*autre.fr"]));
+        assert_eq!(hidden[1]["action"]["selector"], "div[id^=\"ad\"]");
+        // Sites autorisés : retirés par le moteur, pas dans les listes.
         let exempt = PrivacyConfig { exempt_hosts: vec!["sans-blocage.fr".into()], ..privacy.clone() };
-        assert_eq!(privacy_list(&exempt).unwrap().0, identifier);
+        assert_eq!(privacy_lists(&exempt), lists);
     }
 
     #[test]

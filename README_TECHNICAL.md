@@ -225,7 +225,7 @@ Le travail courant se fait sur `develop` (testée et compilée par le workflow `
 
 ---
 
-### macOS : moteur WebKit (`shell/src/webkit.rs`)
+### macOS : moteur WebKit (`shell/src/webkit.rs` et `shell/src/webkit/`)
 
 - Une vue WebKit (WKWebView, par `wry`) par onglet, dans la fenêtre de
   TitanFox et dans le même processus : macOS ne permet pas d'afficher la
@@ -243,10 +243,39 @@ Le travail courant se fait sur `develop` (testée et compilée par le workflow `
   en tient lieu (`place_mac_window_buttons`) et le contenu de cette barre
   commence après eux (`title_bar_start`), sauf en plein écran.
 - Script des pages de `titanfox-pages` (mode sombre, confidentialité,
-  couleur de thème) ; raccourcis ⌘ renvoyés au shell par la page ; menu
-  Édition natif pour copier-coller. Pas encore : bloqueur (WebKit
-  n'intercepte pas les requêtes ; il faudra des `WKContentRuleList`),
-  extensions (`WKWebExtensionController`, macOS 15.4+), panneaux latéraux.
+  couleur de thème, éléments masqués, publicités YouTube) ; remplacé dans
+  chaque page à chaque changement de réglage, comme avec WebView2 ;
+  raccourcis ⌘ renvoyés au shell par la page ; menu Édition natif pour
+  copier-coller.
+- Délégués de TitanFox posés devant ceux de wry (`webkit/delegates.rs`),
+  qui leur transmettent tout ce qu'ils ne traitent pas
+  (`forwardingTargetForSelector:`) : décisions de navigation (sites
+  bloqués, fenêtres publicitaires, Cmd+clic et clic molette en onglet
+  d'arrière-plan, liens magnet), début et échec des chargements (page
+  d'erreur de TitanFox), `alert()` / `confirm()` / `prompt()` et caméra /
+  micro confiés aux dialogues du shell. Menus contextuels, listes
+  `<select>`, sélecteur de fichiers et inspecteur web (F12) : ceux de
+  WebKit (`native_ui`). Adresse des sites à une seule page suivie par
+  observation (KVO) de `URL`.
+- Bloqueur (`webkit/rules.rs`) : WebKit n'intercepte pas les requêtes ; les
+  listes (même cache `filter_lists` que les autres moteurs) sont converties
+  en listes de règles de blocage de contenu (`titanfox_pages::content_rules`,
+  50 000 règles par liste au plus), compilées par `WKContentRuleListStore`
+  (gardées d'un lancement à l'autre : identifiant d'après le contenu) et
+  ajoutées au `WKUserContentController` de chaque page. adblock-rust juge
+  toujours les pages entières (« Bloquer ce site ») et les fenêtres
+  publicitaires. Sites autorisés : listes retirées des pages de ces sites à
+  chaque navigation, sans recompilation. Bouclier : fenêtres refusées par
+  TitanFox, et ressources bloquées par WebKit quand il les signale (message
+  privé `_webView:contentRuleListWithIdentifier:performedAction:forURL:`).
+- Carte au survol, son, mesures (`webkit/capture.rs`) : aperçu par
+  `takeSnapshotWithConfiguration`, mémoire et processeur du processus de la
+  page (`_webProcessIdentifier`, `proc_pid_rusage`), son par
+  `_isPlayingAudio` / `_setPageMuted:` ; propriétés privées vérifiées avant
+  chaque appel (sans elles, rien n'est rapporté).
+- Pas encore : extensions (`WKWebExtensionController`, macOS 15.4+),
+  panneaux latéraux, inspecteur réseau, lien entre une fenêtre ouverte par
+  une page et celle-ci (`window.opener`, connexions OAuth en fenêtre).
 - `gpui_platform` avec `font-kit` : sans lui, GPUI n'affiche aucun texte sur macOS.
 
 ### Application Android (`android/`, `shared/core-ffi/`)
