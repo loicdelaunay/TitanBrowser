@@ -29,7 +29,7 @@ impl Browser {
     /// Le site `host` est-il bloqué par « Mes filtres » ?
     pub(super) fn is_site_blocked(&self, host: &str) -> bool {
         let rule = site_block_rule(host);
-        self.settings().user_filters.iter().any(|r| *r == rule)
+        self.settings().user_filters.contains(&rule)
     }
 
     /// Bloque ou débloque le site `host`, puis recharge la page affichée.

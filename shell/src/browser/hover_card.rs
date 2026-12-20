@@ -191,11 +191,7 @@ impl Browser {
             let line = if tab.hibernated || !tab.in_engine {
                 "En veille : n'utilise ni mémoire ni processeur".to_owned()
             } else if let Some(stat) = self.hover_cards.stats.get(&id) {
-                let mut text = format!(
-                    "Mémoire {} · Processeur {} %",
-                    format_memory(stat.memory_kb),
-                    format!("{:.0}", stat.cpu_percent)
-                );
+                let mut text = format!("Mémoire {} · Processeur {:.0} %", format_memory(stat.memory_kb), stat.cpu_percent);
                 if stat.shared_with > 0 {
                     text.push_str(&format!(
                         " · partagés avec {} autre{} onglet{}",
