@@ -707,6 +707,15 @@ impl State {
         unsafe { drop(page.view.webview().loadHTMLString_baseURL(&html, base.as_deref())) };
     }
 
+    /// Page de TitanFox à la place d'une adresse qui n'a pas pu s'ouvrir.
+    fn show_error_page(&mut self, id: TabId, url: String, message: String) {
+        let Some(page) = self.pages.get(&id) else { return };
+        let html = NSString::from_str(&error_page_html(&url, &message));
+        let base = NSURL::URLWithString(&NSString::from_str(&url));
+        // SAFETY: WKWebView vivante, sur le fil principal.
+        unsafe { drop(page.view.webview().loadHTMLString_baseURL(&html, base.as_deref())) };
+    }
+
     /// Nouvel onglet demandé par la page de l'onglet `opener` : fenêtre
     /// ouverte par la page (`window_of` : adresse de la page, l'onglet est
     /// surveillé tant que sa première page n'a pas fini de charger), ou lien
@@ -897,6 +906,40 @@ impl State {
             size: PhysicalSize::new(self.bounds.width.max(1), self.bounds.height.max(1)).into(),
         }
     }
+}
+
+/// Texte sûr dans une page HTML.
+fn html_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Page affichée quand une adresse n'a pas pu s'ouvrir : site, raison donnée
+/// par le système et bouton pour réessayer.
+fn error_page_html(url: &str, message: &str) -> String {
+    let host = url::Url::parse(url).ok().and_then(|url| url.host_str().map(str::to_owned)).unwrap_or_default();
+    let (host, message, url) = (html_escape(&host), html_escape(message), html_escape(url));
+    format!(
+        r#"<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{host} inaccessible</title><style>
+:root{{color-scheme:light dark;font-family:system-ui,sans-serif}}
+body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:Canvas;color:CanvasText}}
+main{{max-width:520px;padding:32px;text-align:center}}
+h1{{font-size:24px;margin:16px 0 8px}}p{{opacity:.75;line-height:1.5}}
+.icon{{font-size:48px}}a{{display:inline-block;margin-top:16px;padding:10px 22px;border-radius:20px;background:#6750a4;color:#fff;text-decoration:none}}
+</style></head><body><main><div class="icon">⚠️</div><h1>Impossible d'ouvrir {host}</h1>
+<p>{message}</p><a href="{url}">Réessayer</a></main></body></html>"#
+    )
 }
 
 /// Script des pages : au début de chaque document, page principale seule.

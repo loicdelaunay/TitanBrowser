@@ -23,14 +23,14 @@ use objc2::runtime::{AnyObject, Bool, NSObject, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::NSEventModifierFlags;
 use objc2_foundation::{
-    NSDictionary, NSKeyValueChangeKey, NSKeyValueObservingOptions, NSObjectNSKeyValueObserverRegistration,
-    NSObjectProtocol, NSString, NSURL, ns_string,
+    NSDictionary, NSError, NSKeyValueChangeKey, NSKeyValueObservingOptions, NSObjectNSKeyValueObserverRegistration,
+    NSObjectProtocol, NSString, NSURL, NSURLErrorCancelled, NSURLErrorFailingURLErrorKey, ns_string,
 };
 use objc2_web_kit::{
     WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
     WKNavigationType, WKPermissionDecision, WKSecurityOrigin, WKUIDelegate, WKWebView,
 };
-use titanfox_ipc::{DialogKind, EngineMsg, TabId};
+use titanfox_ipc::{DialogKind, EngineMsg, LoadState, TabId};
 
 use super::{Emit, Shared, later, page_url};
 
@@ -84,6 +84,16 @@ define_class!(
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
         fn did_start_provisional_navigation(&self, _webview: &WKWebView, _navigation: Option<&WKNavigation>) {
             self.ivars().shared.navigation_started(self.ivars().id);
+        }
+
+        #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
+        fn did_fail_provisional_navigation(&self, webview: &WKWebView, _navigation: Option<&WKNavigation>, error: &NSError) {
+            self.navigation_failed(webview, error, true);
+        }
+
+        #[unsafe(method(webView:didFailNavigation:withError:))]
+        fn did_fail_navigation(&self, webview: &WKWebView, _navigation: Option<&WKNavigation>, error: &NSError) {
+            self.navigation_failed(webview, error, false);
         }
 
         #[unsafe(method(webView:didReceiveServerRedirectForProvisionalNavigation:))]
@@ -161,6 +171,41 @@ impl Navigation {
         let inner: &ProtocolObject<dyn WKNavigationDelegate> = &self.ivars().inner;
         // SAFETY: un objet de protocole est un objet Objective-C.
         unsafe { &*(inner as *const ProtocolObject<dyn WKNavigationDelegate>).cast::<AnyObject>() }
+    }
+
+    /// Chargement interrompu : le shell arrête d'attendre la page. Si
+    /// l'adresse n'a pas pu être ouverte (réseau, certificat…), une page
+    /// d'erreur de TitanFox la remplace, comme celle de WebView2.
+    fn navigation_failed(&self, webview: &WKWebView, error: &NSError, provisional: bool) {
+        let NavigationIvars { shared, id, .. } = self.ivars();
+        let id = *id;
+        let url = page_url(webview);
+        if !url.is_empty() {
+            shared.emit(EngineMsg::UrlChanged { id, url });
+        }
+        shared.emit(EngineMsg::LoadStateChanged { id, state: LoadState::Complete });
+        // SAFETY: WKWebView vivante, sur le fil principal.
+        let (back, forward) = unsafe { (webview.canGoBack(), webview.canGoForward()) };
+        shared.emit(EngineMsg::HistoryChanged { id, can_go_back: back, can_go_forward: forward });
+        // Chargement remplacé par un autre, devenu téléchargement, ou adresse
+        // qu'une autre application ouvre : pas une erreur.
+        let (domain, code) = (error.domain().to_string(), error.code());
+        let ignored = (domain == "NSURLErrorDomain" && code == NSURLErrorCancelled)
+            || (domain == "WebKitErrorDomain" && matches!(code, 101 | 102 | 204));
+        if !provisional || ignored {
+            return;
+        }
+        // SAFETY: clé constante de Foundation.
+        let failed = error
+            .userInfo()
+            .objectForKey(unsafe { NSURLErrorFailingURLErrorKey })
+            .and_then(|value| value.downcast::<NSURL>().ok())
+            .and_then(|value| value.absoluteString())
+            .map(|value| value.to_string());
+        if let Some(failed) = failed.filter(|url| url.starts_with("http://") || url.starts_with("https://")) {
+            let message = error.localizedDescription().to_string();
+            later(shared.key, move |state| state.show_error_page(id, failed, message));
+        }
     }
 
     /// Navigation traitée par TitanFox (et annulée côté WebKit) ?
