@@ -24,6 +24,7 @@ mod side_panel;
 mod sync_ui;
 mod tools;
 mod updates_page;
+mod hover_card;
 mod user_filters;
 
 use std::cell::{Cell, RefCell};
@@ -617,6 +618,10 @@ pub struct Browser {
     dragging_payload: Rc<RefCell<Option<DragPayload>>>,
     /// Positions mesurées des onglets et en-têtes de groupes (pour dépôt inter-fenêtres).
     tab_slot_bounds: Rc<RefCell<Vec<TabSlotRect>>>,
+    /// Carte au survol des onglets : onglet survolé, aperçus et mesures.
+    hover_cards: hover_card::HoverCards,
+    /// Place de la carte au survol (découpée dans la fenêtre des pages).
+    hover_card_rect: Rc<Cell<Option<Rect>>>,
     /// Fermeture provoquée par le transfert du dernier onglet vers une autre fenêtre.
     closing_for_merge: bool,
     /// Glisser-déposer d'un favori dans la barre.
@@ -915,6 +920,8 @@ impl Browser {
             external_tab_drop: None,
             dragging_payload: Rc::default(),
             tab_slot_bounds: Rc::default(),
+            hover_cards: hover_card::HoverCards::default(),
+            hover_card_rect: Rc::default(),
             closing_for_merge: false,
             bar_drop: None,
             private_permissions: HashMap::new(),
@@ -1867,6 +1874,8 @@ impl Browser {
             EngineMsg::EvalResult { request, result } => {
                 self.on_engine_result(request, result, window, cx)
             },
+            EngineMsg::TabPreview { id, jpeg } => self.on_tab_preview(id, &jpeg, cx),
+            EngineMsg::TabStats { stats } => self.on_tab_stats(stats, cx),
             EngineMsg::ScreenshotResult { request, result } => {
                 self.on_engine_result(request, result, window, cx)
             },

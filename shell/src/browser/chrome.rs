@@ -262,6 +262,7 @@ impl Browser {
             layers.extend(self.render_permission_prompt(window, cx));
         }
         layers.extend(self.render_overlay(window, cx));
+        layers.extend(self.render_hover_card(window, cx));
         layers.extend(self.render_page_dialog(cx).map(IntoElement::into_any_element));
         layers.extend(self.render_rename_bookmark_dialog(cx).map(IntoElement::into_any_element));
         layers.extend(self.render_install_dialog(window, cx).map(IntoElement::into_any_element));
@@ -740,11 +741,13 @@ impl Browser {
             }
         } else {
             let close_hover = theme.pressed(content);
+            // Croix au survol seulement (réglable) : sinon, le titre va jusqu'au bout de l'onglet.
+            let show_close = !self.settings().tab_close_on_hover || self.hover_cards.hovered == Some(id);
             pill = pill
                 .px(sp(10.))
                 .child(div().flex_1().min_w_0().truncate().label_large().child(tab.display_title()))
                 .children(sound)
-                .child(
+                .when(show_close, |pill| pill.child(
                     div()
                         .id(("tab-close", id))
                         .size(sp(20.))
@@ -756,10 +759,11 @@ impl Browser {
                         .hover(move |style| style.bg(close_hover))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
+                            this.hide_hover_card(cx);
                             this.close_tab_id(id, window, cx);
                         }))
                         .child(icon(Icon::Close, ic(14.), content)),
-                );
+                ));
         }
 
         let drag_ids = self.effective_selected_ids(id);
@@ -793,8 +797,13 @@ impl Browser {
             .occlude()
             .flex()
             .items_center()
-            .tooltip(crate::ui::tooltip(tab.display_title()))
+            // Carte d'aperçu immédiate (réglable), ou infobulle du titre.
+            .when(self.settings().tab_hover == crate::settings::TabHover::Tooltip, |tab_el| {
+                tab_el.tooltip(crate::ui::tooltip(tab.display_title()))
+            })
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.on_tab_hover(id, *hovered, cx)))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.hide_hover_card(cx);
                 this.on_tab_click(id, event.modifiers(), window, cx);
             }))
             .on_mouse_down(

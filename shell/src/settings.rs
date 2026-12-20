@@ -10,6 +10,17 @@ pub use titanfox_ipc::{DarkModeMode, FingerprintLevel, PerformanceConfig, Privac
 use crate::platform::GpuPreference;
 use crate::theme::{ColorSource, Contrast, Density, ThemeMode, ThemeStyle};
 
+/// Survol d'un onglet : carte d'aperçu ou infobulle simple.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabHover {
+    /// Carte immédiate : titre, adresse, aperçu de la page, mémoire et processeur.
+    #[default]
+    Card,
+    /// Infobulle du titre, après un court délai.
+    Tooltip,
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TabLayout {
@@ -389,6 +400,14 @@ pub struct Settings {
     pub download_dir: Option<String>,
     /// Demander où enregistrer chaque fichier (sinon, le dossier des téléchargements).
     pub download_ask: bool,
+    /// Survol d'un onglet : carte d'aperçu (par défaut) ou infobulle simple.
+    pub tab_hover: TabHover,
+    /// Carte au survol : aperçu de la page.
+    pub tab_hover_preview: bool,
+    /// Carte au survol : mémoire et processeur de l'onglet.
+    pub tab_hover_resources: bool,
+    /// Croix de fermeture seulement au survol : le titre prend toute la largeur.
+    pub tab_close_on_hover: bool,
     /// Navigateur annoncé aux sites (agent utilisateur et indices client).
     pub user_agent: titanfox_ipc::UserAgentPreset,
     /// Agent utilisateur complet du préréglage « Personnalisé ».
@@ -473,6 +492,10 @@ impl Default for Settings {
             zoom_per_site: true,
             download_dir: None,
             download_ask: false,
+            tab_hover: TabHover::Card,
+            tab_hover_preview: true,
+            tab_hover_resources: true,
+            tab_close_on_hover: false,
             user_agent: titanfox_ipc::UserAgentPreset::Chrome,
             custom_user_agent: String::new(),
             web_payments: false,

@@ -463,7 +463,24 @@ pub enum ShellMsg {
     SetDarkMode(DarkModeConfig),
     /// Suspend immédiatement les onglets inactifs en arrière-plan pour libérer la RAM.
     SuspendBackgroundTabs,
+    /// Aperçu de la page de l'onglet (carte au survol des onglets), s'il est
+    /// affiché ; réponse : [`EngineMsg::TabPreview`].
+    CaptureTabPreview { id: TabId },
+    /// Mémoire et processeur des onglets ; réponse : [`EngineMsg::TabStats`].
+    RequestTabStats,
     Shutdown,
+}
+
+/// Ressources d'un onglet : celles de son processus de rendu.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct TabStat {
+    pub id: TabId,
+    /// Mémoire privée du processus, en Kio.
+    pub memory_kb: u64,
+    /// Processeur depuis la mesure précédente, en % de la machine.
+    pub cpu_percent: f32,
+    /// Autres onglets servis par le même processus (même site).
+    pub shared_with: u32,
 }
 
 /// Action d'un menu contextuel de page, exécutée par le moteur.
@@ -620,6 +637,10 @@ pub enum EngineMsg {
     EvalResult { request: u64, result: Result<String, String> },
     /// Résultat de [`ShellMsg::Screenshot`] : l'image PNG encodée en base64.
     ScreenshotResult { request: u64, result: Result<String, String> },
+    /// Aperçu réduit de la page d'un onglet (JPEG en base64), pour la carte au survol.
+    TabPreview { id: TabId, jpeg: String },
+    /// Ressources des onglets (réponse à [`ShellMsg::RequestTabStats`]).
+    TabStats { stats: Vec<TabStat> },
     /// Icône du site (PNG 32×32 en base64), ou `None` si la page n'en a pas.
     Favicon { id: TabId, png: Option<String> },
     /// Clic dans la page : les menus du shell doivent se fermer.

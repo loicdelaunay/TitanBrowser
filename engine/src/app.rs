@@ -581,6 +581,8 @@ impl Engine {
             | ShellMsg::SetPrivacy(_)
             | ShellMsg::SetUserAgent(_)
             | ShellMsg::PickElement { .. }
+            | ShellMsg::CaptureTabPreview { .. }
+            | ShellMsg::RequestTabStats
             | ShellMsg::SetPerformance(_)
             | ShellMsg::SetDarkMode(_)
             | ShellMsg::SuspendBackgroundTabs => {},

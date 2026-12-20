@@ -18,7 +18,7 @@ use titanfox_host::ipc::{self, Outbox};
 use titanfox_host::{platform, shortcuts};
 use titanfox_ipc::{
     DarkModeConfig, ENGINE_TAB_ID_BASE, EngineMsg, LoadState, PerformanceConfig, PrivacyConfig,
-    Rect, ShellMsg, Shortcut, TabId, TrackingLevel,
+    Rect, ShellMsg, Shortcut, TabId, TabStat, TrackingLevel,
 };
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
@@ -27,6 +27,7 @@ use webview2_com::{
     CapturePreviewCompletedHandler, ClearBrowsingDataCompletedHandler,
     ContainsFullScreenElementChangedEventHandler, DownloadStartingEventHandler,
     ExecuteScriptCompletedHandler, FaviconChangedEventHandler, FocusChangedEventHandler,
+    GetProcessExtendedInfosCompletedHandler,
     GetCookiesCompletedHandler, GetFaviconCompletedHandler, HistoryChangedEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEventHandler,
     LaunchingExternalUriSchemeEventHandler, NavigationCompletedEventHandler,
@@ -70,6 +71,10 @@ pub enum UserEvent {
     RedirectTab { id: TabId, url: String, original_http: Option<String> },
     /// Résultat d'un script (le rappel de wry doit pouvoir changer de thread).
     Eval { request: u64, result: String },
+    /// Aperçu de l'onglet affiché à capturer (page chargée depuis un moment).
+    CapturePreview { id: TabId },
+    /// Aperçu réduit prêt (JPEG en base64).
+    TabPreview { id: TabId, jpeg: String },
     /// Lien magnet cliqué dans la page.
     Magnet { id: TabId, url: String },
     /// Des pages ont demandé de nouvelles fenêtres (`Shared::new_windows`).
@@ -217,6 +222,9 @@ struct Shared {
     /// domaine publicitaire y ferme l'onglet (fenêtres publicitaires).
     fresh_windows: RefCell<HashMap<TabId, (TabId, String)>>,
     environment: RefCell<Option<ICoreWebView2Environment>>,
+    /// Dernière mesure du temps processeur de chaque processus de rendu
+    /// (100 ns, instant) : le pourcentage se calcule entre deux mesures.
+    cpu_samples: RefCell<HashMap<u32, (u64, std::time::Instant)>>,
     /// Demandes d'autorisation en attente : arguments et report de WebView2.
     permissions: RefCell<HashMap<u64, (ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2Deferral)>>,
     next_request: Cell<u64>,
@@ -402,6 +410,132 @@ impl Shared {
         let host = url::Url::parse(&url).ok().and_then(|u| u.host_str().map(str::to_owned));
         self.send(&EngineMsg::BlockedCount { id, count, host });
     }
+}
+
+/// Processus de rendu et onglets qu'ils servent (cadres principaux).
+fn renderer_tabs(
+    infos: &ICoreWebView2ProcessExtendedInfoCollection,
+    frames: &HashMap<u32, TabId>,
+) -> Vec<(u32, Vec<TabId>)> {
+    let mut processes = Vec::new();
+    // SAFETY: lectures COM pendant le rappel de `GetProcessExtendedInfos`.
+    unsafe {
+        let mut count = 0u32;
+        if infos.Count(&mut count).is_err() {
+            return processes;
+        }
+        for index in 0..count {
+            let Ok(info) = infos.GetValueAtIndex(index) else { continue };
+            let Ok(process) = info.ProcessInfo() else { continue };
+            let mut kind = COREWEBVIEW2_PROCESS_KIND::default();
+            let mut pid = 0i32;
+            if process.Kind(&mut kind).is_err() || kind != COREWEBVIEW2_PROCESS_KIND_RENDERER || process.ProcessId(&mut pid).is_err() {
+                continue;
+            }
+            let mut tabs = Vec::new();
+            if let Ok(iterator) = info.AssociatedFrameInfos().and_then(|frames| frames.GetIterator()) {
+                let mut has = BOOL::default();
+                let _ = iterator.HasCurrent(&mut has);
+                while has.as_bool() {
+                    if let Ok(frame) = iterator.GetCurrent().and_then(|frame| frame.cast::<ICoreWebView2FrameInfo2>()) {
+                        let mut frame_kind = COREWEBVIEW2_FRAME_KIND::default();
+                        let mut frame_id = 0u32;
+                        if frame.FrameKind(&mut frame_kind).is_ok()
+                            && frame_kind == COREWEBVIEW2_FRAME_KIND_MAIN_FRAME
+                            && frame.FrameId(&mut frame_id).is_ok()
+                            && let Some(&tab) = frames.get(&frame_id)
+                        {
+                            tabs.push(tab);
+                        }
+                    }
+                    if iterator.MoveNext(&mut has).is_err() {
+                        break;
+                    }
+                }
+            }
+            if !tabs.is_empty() {
+                processes.push((pid as u32, tabs));
+            }
+        }
+    }
+    processes
+}
+
+/// Mémoire privée et part du processeur de chaque processus, rapportées à ses onglets.
+fn tab_stats(processes: &[(u32, Vec<TabId>)], samples: &mut HashMap<u32, (u64, std::time::Instant)>) -> Vec<TabStat> {
+    use windows::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
+    use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
+    let now = std::time::Instant::now();
+    let mut stats = Vec::new();
+    for (pid, tabs) in processes {
+        // SAFETY: poignée ouverte puis refermée ici ; structures de la taille annoncée.
+        let (memory_kb, cpu_time) = unsafe {
+            let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, *pid) else { continue };
+            let mut counters = PROCESS_MEMORY_COUNTERS_EX {
+                cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+                ..Default::default()
+            };
+            let memory = if K32GetProcessMemoryInfo(
+                handle,
+                (&mut counters as *mut PROCESS_MEMORY_COUNTERS_EX).cast::<PROCESS_MEMORY_COUNTERS>(),
+                counters.cb,
+            )
+            .as_bool()
+            {
+                counters.PrivateUsage as u64 / 1024
+            } else {
+                0
+            };
+            let (mut created, mut exited, mut kernel, mut user) =
+                (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+            let time = GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user)
+                .ok()
+                .map(|()| filetime(kernel) + filetime(user));
+            let _ = CloseHandle(handle);
+            (memory, time)
+        };
+        let cpu_percent = match (cpu_time, samples.get(pid)) {
+            (Some(time), Some(&(previous, at))) if time >= previous => {
+                let elapsed = now.duration_since(at).as_secs_f64();
+                if elapsed > 0.05 { ((time - previous) as f64 / 1e7 / elapsed / cores * 100.0) as f32 } else { 0.0 }
+            },
+            _ => 0.0,
+        };
+        if let Some(time) = cpu_time {
+            samples.insert(*pid, (time, now));
+        }
+        for &id in tabs {
+            stats.push(TabStat { id, memory_kb, cpu_percent: cpu_percent.clamp(0.0, 100.0), shared_with: tabs.len() as u32 - 1 });
+        }
+    }
+    // Processus disparus : leurs mesures ne servent plus.
+    samples.retain(|pid, _| processes.iter().any(|(p, _)| p == pid));
+    stats
+}
+
+/// Durée d'un `FILETIME`, en unités de 100 ns.
+fn filetime(time: windows::Win32::Foundation::FILETIME) -> u64 {
+    (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
+}
+
+/// Aperçu de page réduit pour la carte au survol des onglets : 360 px de
+/// large, le haut de la page au format 16:10, JPEG en base64 (quelques Ko).
+fn preview_jpeg(png: &[u8]) -> Option<String> {
+    use base64::Engine as _;
+    let image = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?;
+    if image.width() == 0 || image.height() == 0 {
+        return None;
+    }
+    let width = 360u32;
+    let height = (u64::from(image.height()) * u64::from(width) / u64::from(image.width())).max(1) as u32;
+    let small = image.resize_exact(width, height, image::imageops::FilterType::Triangle);
+    let cropped = small.crop_imm(0, 0, width, height.min(width * 10 / 16)).to_rgb8();
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 72).encode_image(&cropped).ok()?;
+    Some(base64::engine::general_purpose::STANDARD.encode(out))
 }
 
 /// Réglages de confidentialité lus à chaque requête (voir `Shared::on_request`).
@@ -1075,6 +1209,7 @@ impl Engine {
             documents: RefCell::default(),
             fresh_windows: RefCell::default(),
             environment: RefCell::default(),
+            cpu_samples: RefCell::default(),
             permissions: RefCell::default(),
             next_request: Cell::new(1),
             new_windows: RefCell::default(),
@@ -2517,6 +2652,12 @@ impl Engine {
                     // Première page web chargée : la fenêtre redevient un onglet ordinaire.
                     if sender.as_ref().is_some_and(|core| source(core).starts_with("http")) {
                         shared.fresh_windows.borrow_mut().remove(&id);
+                        // Aperçu pour la carte au survol des onglets, une fois la page dessinée.
+                        let proxy = shared.proxy.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_millis(1500));
+                            let _ = proxy.send_event(UserEvent::CapturePreview { id });
+                        });
                     }
                     let mut ok = BOOL::default();
                     let _ = args.IsSuccess(&mut ok);
@@ -3076,8 +3217,71 @@ impl Engine {
                 self.broadcast_runtime_state();
             },
             ShellMsg::SuspendBackgroundTabs => self.suspend_background_tabs(),
+            ShellMsg::CaptureTabPreview { id } => self.capture_tab_preview(id),
+            ShellMsg::RequestTabStats => self.request_tab_stats(),
             ShellMsg::Shutdown => {},
         }
+    }
+
+    /// Aperçu de l'onglet pour la carte au survol des onglets : seulement s'il
+    /// est affiché (une page cachée n'a rien à montrer). Réduit hors du fil
+    /// du moteur.
+    fn capture_tab_preview(&self, id: TabId) {
+        if self.active != Some(id) || !self.visible {
+            return;
+        }
+        let Some(tab) = self.tabs.get(&id) else { return };
+        let proxy = self.proxy.clone();
+        // SAFETY: le flux mémoire vit jusqu'au rappel, qui en garde une copie.
+        unsafe {
+            let Some(stream) = SHCreateMemStream(None) else { return };
+            let kept = stream.clone();
+            let _ = tab.core.CapturePreview(
+                COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+                &stream,
+                &CapturePreviewCompletedHandler::create(Box::new(move |result| {
+                    if let Ok(bytes) = result.and_then(|()| read_stream(&kept)) {
+                        let proxy = proxy.clone();
+                        std::thread::spawn(move || {
+                            if let Some(jpeg) = preview_jpeg(&bytes) {
+                                let _ = proxy.send_event(UserEvent::TabPreview { id, jpeg });
+                            }
+                        });
+                    }
+                    Ok(())
+                })),
+            );
+        }
+    }
+
+    /// Mémoire et processeur de chaque onglet : WebView2 donne ses processus
+    /// et les cadres qu'ils servent ; chaque onglet est retrouvé par
+    /// l'identifiant de son cadre principal.
+    fn request_tab_stats(&self) {
+        let mut frames: HashMap<u32, TabId> = HashMap::new();
+        for (&id, tab) in &self.tabs {
+            let mut frame = 0u32;
+            // SAFETY: appels COM sur des WebView vivantes.
+            if unsafe { tab.core.cast::<ICoreWebView2_20>().and_then(|core| core.FrameId(&mut frame)) }.is_ok() {
+                frames.insert(frame, id);
+            }
+        }
+        let Some(environment) = self.shared.environment.borrow().clone() else { return };
+        let Ok(environment) = environment.cast::<ICoreWebView2Environment13>() else { return };
+        let shared = self.shared.clone();
+        // SAFETY: le rappel est appelé sur ce fil avec une collection vivante.
+        let _ = unsafe {
+            environment.GetProcessExtendedInfos(&GetProcessExtendedInfosCompletedHandler::create(Box::new(
+                move |result, infos| {
+                    let Ok(()) = result else { return Ok(()) };
+                    let Some(infos) = infos else { return Ok(()) };
+                    let processes = renderer_tabs(&infos, &frames);
+                    let stats = tab_stats(&processes, &mut shared.cpu_samples.borrow_mut());
+                    shared.send(&EngineMsg::TabStats { stats });
+                    Ok(())
+                },
+            )))
+        };
     }
 
     /// Capture de la page en PNG ; la réponse part du rappel de WebView2.
@@ -3149,6 +3353,8 @@ impl Engine {
             UserEvent::Eval { request, result } => {
                 self.shared.send(&EngineMsg::EvalResult { request, result: Ok(result) });
             },
+            UserEvent::CapturePreview { id } => self.capture_tab_preview(id),
+            UserEvent::TabPreview { id, jpeg } => self.shared.send(&EngineMsg::TabPreview { id, jpeg }),
             UserEvent::CloseExtensionPopup => self.extension_popup = None,
             UserEvent::SettingsPageLoaded => self.run_settings_script(),
             UserEvent::SettingsPoll => self.poll_settings(),
