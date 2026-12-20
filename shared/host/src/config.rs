@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use titanfox_ipc::{
-    ENV_CACHE_SIZE_MB, ENV_DATABASE, ENV_DEVTOOLS_PORT, ENV_ENGINE_FLAGS, ENV_EXTENSIONS, ENV_GPU,
+    ENV_ADBLOCK_NATIVE, ENV_CACHE_SIZE_MB, ENV_DATABASE, ENV_DEVTOOLS_PORT, ENV_ENGINE_FLAGS, ENV_EXTENSIONS, ENV_GPU,
     ENV_PARENT_WINDOW, ENV_PORT, ENV_PRIVATE, ENV_PROFILE_DIR, ENV_TOKEN,
 };
 
@@ -29,6 +29,8 @@ pub struct Config {
     pub private: bool,
     /// Options de démarrage (accélération GPU, rasterisation, limitation arrière-plan, WebRTC).
     pub engine_flags: String,
+    /// Bloqueur appliqué par le moteur lui-même (WebView du système, hors navigation privée).
+    pub adblock_native: bool,
 }
 
 impl Config {
@@ -51,6 +53,7 @@ impl Config {
             extensions: std::env::var(ENV_EXTENSIONS).is_ok_and(|v| v == "1"),
             private: std::env::var(ENV_PRIVATE).is_ok_and(|v| v == "1"),
             engine_flags: std::env::var(ENV_ENGINE_FLAGS).unwrap_or_default(),
+            adblock_native: std::env::var(ENV_ADBLOCK_NATIVE).is_ok_and(|v| v == "1"),
         })
     }
 }

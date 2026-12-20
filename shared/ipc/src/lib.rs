@@ -34,6 +34,11 @@ pub const ENV_PRIVATE: &str = "TITANFOX_PRIVATE";
 /// Variable d'environnement : « 1 » pour charger les extensions du dossier
 /// `extensions` du profil (WebView du système).
 pub const ENV_EXTENSIONS: &str = "TITANFOX_EXTENSIONS";
+/// Variable d'environnement : « 1 » pour confier le bloqueur au moteur
+/// (WebView du système) : une extension `declarativeNetRequest` générée par
+/// TitanFox bloque les requêtes dans le moteur lui-même, au lieu d'une
+/// décision de TitanFox pour chacune. « 0 » ou absente : TitanFox décide.
+pub const ENV_ADBLOCK_NATIVE: &str = "TITANFOX_ADBLOCK_NATIVE";
 /// Variable d'environnement : port du serveur de débogage distant (protocole
 /// des outils de développement de Firefox). Absente : serveur coupé.
 pub const ENV_DEVTOOLS_PORT: &str = "TITANFOX_DEVTOOLS_PORT";
