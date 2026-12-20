@@ -28,11 +28,11 @@ use objc2_foundation::{
 };
 use objc2_web_kit::{
     WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
-    WKNavigationType, WKPermissionDecision, WKSecurityOrigin, WKUIDelegate, WKWebView,
+    WKNavigationType, WKPermissionDecision, WKSecurityOrigin, WKUIDelegate, WKWebExtensionTabChangedProperties, WKWebView,
 };
 use titanfox_ipc::{DialogKind, EngineMsg, LoadState, TabId};
 
-use super::{Emit, Shared, later, page_url};
+use super::{Shared, later, page_url};
 
 /// L'objet `inner` répond-il au message `selector` ?
 fn responds(inner: &AnyObject, selector: Sel) -> bool {
@@ -495,7 +495,7 @@ fn security_origin(origin: &WKSecurityOrigin) -> String {
 
 pub(super) struct UrlObserverIvars {
     webview: Retained<WKWebView>,
-    emit: Emit,
+    shared: Rc<Shared>,
     id: TabId,
 }
 
@@ -515,7 +515,7 @@ define_class!(
             _change: Option<&NSDictionary<NSKeyValueChangeKey, AnyObject>>,
             _context: *mut c_void,
         ) {
-            let UrlObserverIvars { webview, emit, id } = self.ivars();
+            let UrlObserverIvars { webview, shared, id } = self.ivars();
             // Pendant un chargement, c'est sa fin qui donne l'adresse (après
             // les redirections) : seules les adresses changées par la page
             // elle-même (`pushState`, ancres) passent ici.
@@ -526,12 +526,13 @@ define_class!(
             if key_path.is_some_and(|path| path.to_string() == "URL") {
                 let url = page_url(webview);
                 if !url.is_empty() {
-                    emit(EngineMsg::UrlChanged { id: *id, url });
+                    shared.emit(EngineMsg::UrlChanged { id: *id, url });
+                    shared.ext_tab_changed(*id, WKWebExtensionTabChangedProperties::URL);
                 }
             }
             // SAFETY: idem.
             let (back, forward) = unsafe { (webview.canGoBack(), webview.canGoForward()) };
-            emit(EngineMsg::HistoryChanged { id: *id, can_go_back: back, can_go_forward: forward });
+            shared.emit(EngineMsg::HistoryChanged { id: *id, can_go_back: back, can_go_forward: forward });
         }
     }
 
@@ -539,8 +540,8 @@ define_class!(
 );
 
 impl UrlObserver {
-    pub(super) fn new(webview: &WKWebView, emit: Emit, id: TabId, mtm: MainThreadMarker) -> Retained<Self> {
-        let this = mtm.alloc::<Self>().set_ivars(UrlObserverIvars { webview: webview.retain(), emit, id });
+    pub(super) fn new(webview: &WKWebView, shared: Rc<Shared>, id: TabId, mtm: MainThreadMarker) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(UrlObserverIvars { webview: webview.retain(), shared, id });
         // SAFETY: `init` de NSObject.
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
         // SAFETY: propriétés observables de WKWebView ; retirées dans `drop`.

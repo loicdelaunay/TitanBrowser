@@ -1,4 +1,4 @@
-//! Extensions du moteur WebView2 : installation depuis le Chrome Web Store ou
+//! Extensions des moteurs WebView2 et WebKit (macOS 15.4) : installation depuis le Chrome Web Store ou
 //! depuis un fichier/dossier local, liste, activation et suppression.
 //!
 //! Le moteur charge les extensions décompressées de `<profil>/extensions/<id>/`
@@ -67,6 +67,40 @@ pub struct ExtensionInfo {
     pub popup_path: Option<String>,
     /// Chemin relatif de la page d'options (`options_ui.page` / `options_page`), s'il existe.
     pub options_path: Option<String>,
+}
+
+/// Schéma des pages d'extension annoncé au shell (comme Chrome et WebView2).
+const CHROME_EXTENSION_SCHEME: &str = "chrome-extension://";
+/// Schéma des pages d'extension de WebKit (macOS).
+const WEBKIT_EXTENSION_SCHEME: &str = "webkit-extension://";
+
+/// Identifiant d'exécution d'une extension avec WebKit (macOS) : celui du
+/// Chrome Web Store tel quel, sinon un identifiant de même forme tiré du nom
+/// du dossier. Il ne change pas d'un lancement à l'autre (les données de
+/// l'extension sont rangées sous ce nom) et sert d'hôte à ses pages.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn runtime_id(folder: &str) -> String {
+    if is_store_id(folder) { folder.to_owned() } else { id_from_hash(&Sha256::digest(folder.as_bytes())) }
+}
+
+/// Adresse d'une page d'extension pour WebKit : `chrome-extension://<id>/…`
+/// (adresses construites par le shell) devient `webkit-extension://<id>/…`.
+/// `None` pour toute autre adresse.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn webkit_extension_url(url: &str) -> Option<String> {
+    let rest = url.strip_prefix(CHROME_EXTENSION_SCHEME)?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    (!host.is_empty() && host.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()))
+        .then(|| format!("{WEBKIT_EXTENSION_SCHEME}{rest}"))
+}
+
+/// Identifiant d'exécution d'une adresse de page d'extension (l'un ou
+/// l'autre schéma).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn extension_url_id(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix(CHROME_EXTENSION_SCHEME).or_else(|| url.strip_prefix(WEBKIT_EXTENSION_SCHEME))?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    (!host.is_empty()).then_some(host)
 }
 
 /// Vrai pour un identifiant du Chrome Web Store : exactement 32 lettres de `a` à `p`.
@@ -861,6 +895,27 @@ mod tests {
     use std::io::Write;
 
     const UBLOCK: &str = "cjpalhdlnbpafiamejdnhcphjbkeiagm";
+
+    #[test]
+    fn extensions_identifiant_et_adresses_webkit() {
+        // Extension du Chrome Web Store : son identifiant ; dossier libre :
+        // identifiant de même forme, toujours le même.
+        assert_eq!(runtime_id(UBLOCK), UBLOCK);
+        let local = runtime_id("Mon extension");
+        assert!(is_store_id(&local));
+        assert_eq!(local, runtime_id("Mon extension"));
+        assert_ne!(local, runtime_id("Autre extension"));
+        assert_eq!(
+            webkit_extension_url(&format!("chrome-extension://{UBLOCK}/popup/index.html?uilocation=popout#/vault")),
+            Some(format!("webkit-extension://{UBLOCK}/popup/index.html?uilocation=popout#/vault"))
+        );
+        assert_eq!(webkit_extension_url("https://example.org/"), None);
+        assert_eq!(webkit_extension_url("chrome-extension:///page.html"), None);
+        assert_eq!(webkit_extension_url("chrome-extension://Majuscules/page.html"), None);
+        assert_eq!(extension_url_id(&format!("webkit-extension://{UBLOCK}/options.html")), Some(UBLOCK));
+        assert_eq!(extension_url_id(&format!("chrome-extension://{UBLOCK}")), Some(UBLOCK));
+        assert_eq!(extension_url_id("https://example.org/"), None);
+    }
 
     /// Dossier temporaire supprimé en fin de test.
     struct TempDir(PathBuf);

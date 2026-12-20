@@ -23,6 +23,7 @@
 
 mod capture;
 mod delegates;
+mod extensions;
 mod rules;
 
 use std::cell::{Cell, OnceCell, RefCell};
@@ -37,10 +38,10 @@ use std::time::{Duration, Instant};
 
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::Retained;
-use objc2::{MainThreadMarker, MainThreadOnly};
+use objc2::{MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::NSView;
 use objc2_foundation::{NSString, NSURL};
-use objc2_web_kit::{WKUserContentController, WKUserScript, WKUserScriptInjectionTime};
+use objc2_web_kit::{WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebExtensionTabChangedProperties};
 use raw_window_handle::{AppKitWindowHandle, HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
 use titanfox_ipc::{
     DarkModeConfig, ENGINE_TAB_ID_BASE, EngineMsg, LoadState, PerformanceConfig, PrivacyConfig, Rect, ShellMsg,
@@ -49,7 +50,8 @@ use titanfox_ipc::{
 use titanfox_pages::blocker::{self, Blocker};
 use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::{
-    NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder, WebViewBuilderExtDarwin, WebViewExtMacOS, WryWebView,
+    NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder, WebViewBuilderExtDarwin, WebViewBuilderExtMacos,
+    WebViewExtMacOS, WryWebView,
 };
 
 /// Ce que le moteur rapporte au shell (aussi depuis les rappels de WebKit).
@@ -75,7 +77,15 @@ const PAGE_BRIDGE_JS: &str = r#"(() => {
     else if (e.metaKey && /^[1-9]$/.test(key)) name = 'select_tab:' + key;
     else if (e.metaKey) name = plain[key] || null;
     else if (e.ctrlKey && key === 'tab') name = e.shiftKey ? 'previous_tab' : 'next_tab';
-    if (!name) return;
+    if (!name) {
+      // Autre combinaison avec ⌘ : peut-être celle d'une extension (Bitwarden : ⌘⇧L).
+      if (e.metaKey && (e.shiftKey || e.altKey)) {
+        const code = e.code || '';
+        const base = code.startsWith('Key') ? code.slice(3).toLowerCase() : code.startsWith('Digit') ? code.slice(5) : '';
+        if (base) post('__tf_key:' + base + '|' + (e.shiftKey ? 's' : '') + (e.altKey ? 'a' : '') + (e.ctrlKey ? 'c' : ''));
+      }
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     post('__tf_shortcut:' + name);
@@ -191,6 +201,14 @@ fn run(key: u64, job: impl FnOnce(&mut State) + Send + 'static) {
     job(&mut borrowed);
 }
 
+/// Travail immédiat sur le moteur `key` (fil principal, depuis un rappel de
+/// WebKit) ; `None` s'il n'existe plus ou s'il est occupé.
+fn now<R>(key: u64, job: impl FnOnce(&mut State) -> R) -> Option<R> {
+    let state = ENGINES.with(|engines| engines.borrow().get(&key).and_then(Weak::upgrade))?;
+    let mut borrowed = state.try_borrow_mut().ok()?;
+    Some(job(&mut borrowed))
+}
+
 /// Travail sur le fil principal après `delay`.
 fn after(delay: Duration, job: impl FnOnce() + Send + 'static) {
     let when = DispatchTime::try_from(delay).unwrap_or(DispatchTime::NOW);
@@ -242,6 +260,8 @@ struct Shared {
     controllers: RefCell<HashMap<TabId, Retained<WKUserContentController>>>,
     /// Pages d'un site autorisé : sans listes de règles.
     unruled: RefCell<HashSet<TabId>>,
+    /// Onglets et fenêtre présentés aux extensions (voir `extensions`).
+    ext: RefCell<extensions::Tabs>,
 }
 
 impl Shared {
@@ -323,6 +343,8 @@ struct Page {
     /// La page joue du son (dernier relevé).
     audible: bool,
     muted: bool,
+    /// Identifiant de l'extension dont c'est une page (options, popup détaché).
+    extension: Option<String>,
 }
 
 struct State {
@@ -348,6 +370,8 @@ struct State {
     rules: rules::Rules,
     /// Dernière mesure du temps processeur de chaque processus des pages.
     cpu_samples: HashMap<i32, (u64, Instant)>,
+    /// Extensions chargées dans les pages de ce moteur (macOS 15.4).
+    extensions: bool,
 }
 
 /// Moteur WebKit d'une fenêtre ; le détruire ferme ses pages.
@@ -358,8 +382,15 @@ pub struct WebKitEngine {
 
 impl WebKitEngine {
     /// `window` : la fenêtre de TitanFox (vue de GPUI) ; `database` : base de
-    /// TitanFox, où sont gardées les listes du bloqueur.
-    pub fn new(window: RawWindowHandle, private: bool, database: Option<PathBuf>, emit: Emit) -> anyhow::Result<Self> {
+    /// TitanFox, où sont gardées les listes du bloqueur ; `extensions` :
+    /// dossier du profil quand les extensions sont activées.
+    pub fn new(
+        window: RawWindowHandle,
+        private: bool,
+        database: Option<PathBuf>,
+        extensions: Option<PathBuf>,
+        emit: Emit,
+    ) -> anyhow::Result<Self> {
         let RawWindowHandle::AppKit(handle) = window else { anyhow::bail!("fenêtre macOS attendue") };
         let mtm = MainThreadMarker::new().ok_or_else(|| anyhow::anyhow!("moteur WebKit hors du fil principal"))?;
         // SAFETY: GPUI donne la vue de sa fenêtre, vivante tant que la fenêtre l'est.
@@ -383,6 +414,7 @@ impl WebKitEngine {
             rule_lists: RefCell::default(),
             controllers: RefCell::default(),
             unruled: RefCell::default(),
+            ext: RefCell::default(),
         });
         let state = Rc::new(RefCell::new(State {
             parent: Parent(container),
@@ -400,8 +432,21 @@ impl WebKitEngine {
             user_agent: titanfox_ipc::UserAgentConfig::default(),
             rules: rules::Rules::default(),
             cpu_samples: HashMap::new(),
+            extensions: false,
         }));
         ENGINES.with(|engines| engines.borrow_mut().insert(key, Rc::downgrade(&state)));
+        // Extensions : WKWebExtension (macOS 15.4), jamais en navigation privée.
+        if let Some(profile) = extensions.filter(|_| !private) {
+            if extensions::available() {
+                let shared = state.borrow().shared.clone();
+                let window = extensions::ExtWindow::new(Rc::downgrade(&shared), gpui_view.retain(), mtm);
+                shared.ext_set_window(window.clone());
+                state.borrow_mut().extensions = true;
+                extensions::register(key, emit.clone(), window, &profile);
+            } else {
+                log::warn!("extensions : WebKit ne les prend en charge qu'à partir de macOS 15.4");
+            }
+        }
         poll_audio(key);
         let version = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersionString().to_string();
         // Menus contextuels, listes, sélecteur de fichiers et outils de
@@ -448,6 +493,11 @@ impl WebKitEngine {
 impl Drop for WebKitEngine {
     fn drop(&mut self) {
         ENGINES.with(|engines| engines.borrow_mut().remove(&self.key));
+        if let Ok(state) = self.state.try_borrow()
+            && state.extensions
+        {
+            extensions::unregister(self.key, &state.shared.ext_tabs());
+        }
         if let Ok(mut state) = self.state.try_borrow_mut() {
             state.shutdown();
             state.parent.0.removeFromSuperview();
@@ -473,15 +523,22 @@ impl State {
 
     fn handle(&mut self, msg: ShellMsg) {
         match msg {
-            ShellMsg::CreateTab { id, url, .. } => self.create(id, &url),
-            ShellMsg::CloseTab { id } => self.remove_page(id),
-            // Le shell n'affiche que la page de l'onglet actif : GPUI cache les autres.
-            ShellMsg::ActivateTab { .. } => {},
-            ShellMsg::Navigate { id, url } => {
-                if let Some(page) = self.pages.get(&id) {
-                    load(&page.view.webview(), &url);
+            ShellMsg::CreateTab { id, url, background } => {
+                self.create(id, &url);
+                // Onglet affiché d'emblée : actif pour les extensions.
+                if self.extensions && !background {
+                    self.shared.ext_activate_tab(id);
                 }
             },
+            ShellMsg::CloseTab { id } => self.remove_page(id),
+            // Le shell n'affiche que la page de l'onglet actif : GPUI cache
+            // les autres. Les extensions apprennent l'onglet actif.
+            ShellMsg::ActivateTab { id } => {
+                if self.extensions {
+                    self.shared.ext_activate_tab(id);
+                }
+            },
+            ShellMsg::Navigate { id, url } => self.navigate(id, &url),
             ShellMsg::GoBack { id } => self.native(id, |wk| unsafe { drop(wk.goBack()) }),
             ShellMsg::GoForward { id } => self.native(id, |wk| unsafe { drop(wk.goForward()) }),
             ShellMsg::Reload { id } => {
@@ -495,7 +552,10 @@ impl State {
             },
             // GPUI place et montre les pages (élément de la zone de contenu) ;
             // la taille ne sert qu'à créer les suivantes aux bonnes dimensions.
-            ShellMsg::SetBounds { rect, .. } => self.bounds = rect,
+            ShellMsg::SetBounds { rect, .. } => {
+                self.bounds = rect;
+                self.shared.ext.borrow_mut().set_bounds(rect);
+            },
             ShellMsg::SetZoom { id, zoom } => {
                 if let Some(page) = self.pages.get(&id) {
                     let _ = page.view.zoom(f64::from(zoom.clamp(0.25, 5.0)));
@@ -586,11 +646,17 @@ impl State {
                     capture::close_media_presentations(&page.view.webview());
                 }
             },
-            // Extensions et panneaux latéraux : WebView2 seulement.
-            ShellMsg::OpenExtensionPopup { .. }
-            | ShellMsg::CloseExtensionPopup
-            | ShellMsg::ExtensionSettings { .. }
-            | ShellMsg::OpenSidePanel { .. }
+            ShellMsg::OpenExtensionPopup { url, right_x } => {
+                if self.extensions {
+                    extensions::open_popup(&self.shared, &url, right_x);
+                }
+            },
+            ShellMsg::CloseExtensionPopup => extensions::close_popup(),
+            // WebKit garde les réglages synchronisés (`storage.sync`) des
+            // extensions pour lui : pas de lecture ni d'écriture possibles.
+            ShellMsg::ExtensionSettings { folder, .. } => self.emit(EngineMsg::ExtensionSettings { folder, json: None }),
+            // Panneaux latéraux : WebView2 seulement.
+            ShellMsg::OpenSidePanel { .. }
             | ShellMsg::ConfigureSidePanel { .. }
             | ShellMsg::SetSidePanelBounds { .. }
             | ShellMsg::ActivateSidePanel { .. }
@@ -605,7 +671,8 @@ impl State {
             ShellMsg::SetUserAgent(config) => {
                 self.user_agent = config;
                 let agent = self.user_agent_string().map(|agent| NSString::from_str(&agent));
-                for page in self.pages.values() {
+                // Les pages des extensions gardent l'agent de WebKit (voir `extensions`).
+                for page in self.pages.values().filter(|page| page.extension.is_none()) {
                     let webview = page.view.webview();
                     // SAFETY: WKWebView vivante, sur le fil principal ; pris en
                     // compte à la prochaine navigation.
@@ -662,6 +729,16 @@ impl State {
 
     /// Ferme la page d'un onglet (onglet fermé par le shell).
     fn remove_page(&mut self, id: TabId) {
+        self.drop_page(id, false);
+    }
+
+    /// Retire la page d'un onglet ; `replacing` : une autre page prend sa
+    /// place dans le même onglet (passage d'une page web à une page
+    /// d'extension, ou l'inverse).
+    fn drop_page(&mut self, id: TabId, replacing: bool) {
+        if self.extensions {
+            self.shared.ext_close_tab(id, replacing);
+        }
         // Dialogue et demandes de la page : refusés avant qu'elle disparaisse.
         let dialog = {
             let mut dialog = self.shared.dialog.borrow_mut();
@@ -708,6 +785,37 @@ impl State {
         let base = NSURL::URLWithString(&NSString::from_str(&url));
         // SAFETY: WKWebView vivante, sur le fil principal.
         unsafe { drop(page.view.webview().loadHTMLString_baseURL(&html, base.as_deref())) };
+    }
+
+    /// Adresse demandée par le shell. Une page web et une page d'extension ne
+    /// partagent pas la même configuration WebKit : passer de l'une à
+    /// l'autre remplace la page de l'onglet.
+    fn navigate(&mut self, id: TabId, url: &str) {
+        let url = if self.extensions { extensions::translate(url) } else { url.to_owned() };
+        let Some(page) = self.pages.get(&id) else { return };
+        if self.extensions && extensions::extension_of(&url) != page.extension {
+            self.drop_page(id, true);
+            self.create_page(id, &url, true);
+            // Le shell confie la nouvelle page à GPUI à son prochain rendu.
+            self.emit(EngineMsg::UrlChanged { id, url });
+            return;
+        }
+        load(&page.view.webview(), &url);
+    }
+
+    /// Onglet ouvert pour une extension (`tabs.create`, options, fenêtre) :
+    /// comme un onglet ouvert par une page, à côté de l'onglet actif.
+    fn open_extension_tab(&mut self, url: String, background: bool) -> Option<Retained<extensions::ExtTab>> {
+        let opener = self.shared.ext.borrow().active_id().unwrap_or_default();
+        let child = self.next_id;
+        self.next_id += 1;
+        self.create(child, &url);
+        if !self.pages.contains_key(&child) {
+            return None;
+        }
+        self.emit(EngineMsg::TabOpened { id: child, opener, background });
+        self.emit(EngineMsg::UrlChanged { id: child, url });
+        self.shared.ext.borrow().tab(child)
     }
 
     /// Nouvel onglet demandé par la page de l'onglet `opener` : fenêtre
@@ -768,19 +876,36 @@ impl State {
     }
 
     fn create(&mut self, id: TabId, url: &str) {
+        self.create_page(id, url, false);
+    }
+
+    /// Crée la page d'un onglet ; `replaces` : elle remplace une page
+    /// retirée juste avant (voir [`Self::navigate`]).
+    fn create_page(&mut self, id: TabId, url: &str, replaces: bool) {
         if self.pages.contains_key(&id) {
             return;
         }
         let Some(mtm) = MainThreadMarker::new() else { return };
+        // Avec les extensions : configuration reliée à leur contrôleur, ou
+        // celle de l'extension pour une de ses pages.
+        let url = if self.extensions { extensions::translate(url) } else { url.to_owned() };
+        let configuration = if self.extensions { extensions::page_configuration(&url) } else { None };
+        let extension = configuration.as_ref().and_then(|(_, extension)| extension.clone());
         let shared = self.shared.clone();
         let key = shared.key;
         let native: Rc<OnceCell<Retained<WryWebView>>> = Rc::new(OnceCell::new());
         let (load_shared, load_native) = (shared.clone(), native.clone());
-        let (title_emit, ipc_emit, download_emit, crash_emit) =
-            (shared.emit.clone(), shared.emit.clone(), shared.emit.clone(), shared.emit.clone());
+        let title_shared = shared.clone();
+        let (ipc_emit, download_emit, crash_emit) = (shared.emit.clone(), shared.emit.clone(), shared.emit.clone());
         let popup_shared = shared.clone();
         let mut builder = WebViewBuilder::new();
-        if let Some(agent) = self.user_agent_string() {
+        if let Some((configuration, _)) = configuration {
+            builder = builder.with_webview_configuration(configuration);
+        }
+        // Les pages des extensions gardent l'agent de WebKit (voir `extensions`).
+        if extension.is_none()
+            && let Some(agent) = self.user_agent_string()
+        {
             builder = builder.with_user_agent(agent);
         }
         // Pas d'adresse ni de script ici : la page se charge une fois les
@@ -808,6 +933,12 @@ impl State {
                 load_shared.sync_rules(id, &url);
                 load_shared.emit(EngineMsg::UrlChanged { id, url });
                 load_shared.emit(EngineMsg::LoadStateChanged { id, state });
+                load_shared.ext_tab_changed(
+                    id,
+                    WKWebExtensionTabChangedProperties::Loading
+                        | WKWebExtensionTabChangedProperties::URL
+                        | WKWebExtensionTabChangedProperties::Title,
+                );
                 if let Some(wk) = load_native.get() {
                     let (back, forward) = unsafe { (wk.canGoBack(), wk.canGoForward()) };
                     load_shared.emit(EngineMsg::HistoryChanged { id, can_go_back: back, can_go_forward: forward });
@@ -818,7 +949,8 @@ impl State {
                 }
             })
             .with_document_title_changed_handler(move |title| {
-                title_emit(EngineMsg::TitleChanged { id, title: (!title.is_empty()).then_some(title) });
+                title_shared.emit(EngineMsg::TitleChanged { id, title: (!title.is_empty()).then_some(title) });
+                title_shared.ext_tab_changed(id, WKWebExtensionTabChangedProperties::Title);
             })
             .with_ipc_handler(move |request| on_page_message(&ipc_emit, id, request.body()))
             .with_new_window_req_handler(move |url, features| {
@@ -878,7 +1010,7 @@ impl State {
         }
         let navigation = delegates::Navigation::install(&webview, shared.clone(), id, mtm);
         let ui = delegates::Ui::install(&webview, shared.clone(), id, mtm);
-        let url_observer = delegates::UrlObserver::new(&webview, shared.emit.clone(), id, mtm);
+        let url_observer = delegates::UrlObserver::new(&webview, shared.clone(), id, mtm);
         self.pages.insert(
             id,
             Page {
@@ -889,11 +1021,15 @@ impl State {
                 _url_observer: url_observer,
                 audible: false,
                 muted: false,
+                extension,
             },
         );
         self.new_pages.push(id);
+        if self.extensions {
+            self.shared.ext_open_tab(id, Retained::into_super(webview.clone()), replaces);
+        }
         if let Some(page) = self.pages.get(&id) {
-            load(&page.view.webview(), url);
+            load(&page.view.webview(), &url);
         }
     }
 
@@ -981,6 +1117,21 @@ fn on_page_message(emit: &Emit, id: TabId, body: &str) {
     if let Some(name) = body.strip_prefix("__tf_shortcut:") {
         if let Some(shortcut) = shortcut(name) {
             emit(EngineMsg::Shortcut { shortcut });
+        }
+    } else if let Some(rest) = body.strip_prefix("__tf_key:") {
+        // Raccourci d'une extension (`commands` du manifeste).
+        if let Some((key, modifiers)) = rest.split_once('|') {
+            let mut flags = objc2_app_kit::NSEventModifierFlags::Command;
+            for (letter, flag) in [
+                ('s', objc2_app_kit::NSEventModifierFlags::Shift),
+                ('a', objc2_app_kit::NSEventModifierFlags::Option),
+                ('c', objc2_app_kit::NSEventModifierFlags::Control),
+            ] {
+                if modifiers.contains(letter) {
+                    flags |= flag;
+                }
+            }
+            extensions::perform_key_command(key, flags);
         }
     } else if body == "__tf_pointerdown" {
         emit(EngineMsg::ContentPointerDown);
