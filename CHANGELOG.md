@@ -8,12 +8,16 @@ page des mises à jour, suivi du détail par sections.
 Trop d'onglets pour la largeur de la fenêtre : la barre défile au lieu de
 cacher des onglets hors de la fenêtre ou sous ses boutons. Sur Mac,
 TitanFox rattrape la version Windows : bloqueur de publicités, carte au
-survol des onglets, dialogues des pages ; il a aussi son icône, se met à
-jour tout seul et s'agrandit d'un double-clic sur la barre du haut.
+survol des onglets, dialogues des pages, et extensions du Chrome Web Store
+dès macOS 15.4 (Bitwarden remplit les mots de passe) ; il a aussi son
+icône, se met à jour tout seul et s'agrandit d'un double-clic sur la barre
+du haut.
 
 ### Nouveautés
 - Ordinateur : la barre d'onglets défile (molette ou pavé tactile) quand les onglets n'y tiennent plus ; l'onglet actif est toujours ramené dans la partie visible et le bouton « + » reste à droite. Même chose pour les onglets d'une application web.
 - macOS : bloqueur de publicités : listes de filtres et « Mes filtres » appliqués par WebKit lui-même ; « Bloquer ce site », sites autorisés, fenêtres publicitaires refusées, compteur du bouclier.
+- macOS : extensions du Chrome Web Store (macOS 15.4 et plus récent, réglage « Extensions » activé, comme sous Windows) : chargées dans toutes les fenêtres sauf en navigation privée, données conservées entre les lancements, permissions du manifeste accordées ; popup sous leur bouton de la barre d'outils, pages d'options et onglets ouverts par les extensions.
+- macOS : Bitwarden : remplissage automatique et suggestions dans les pages, raccourcis ⌘⇧L et ⌘⇧Y, copier-coller et export du coffre. Pas avec WebKit : déverrouillage biométrique, panneau latéral, remplissage des authentifications HTTP, éléments du menu contextuel.
 - macOS : carte au survol des onglets : aperçu de la page, mémoire et processeur.
 - macOS : son des onglets : icône quand un onglet joue du son, coupure du son.
 - macOS : `alert()`, `confirm()`, `prompt()` et demandes de caméra / micro dans les dialogues de TitanFox.
