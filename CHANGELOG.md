@@ -3,6 +3,35 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.10 — 2026-12-20
+
+Trop d'onglets pour la largeur de la fenêtre : la barre défile au lieu de
+cacher des onglets hors de la fenêtre ou sous ses boutons. Sur Mac,
+TitanFox rattrape la version Windows : bloqueur de publicités, carte au
+survol des onglets, dialogues des pages, et extensions du Chrome Web Store
+dès macOS 15.4 (Bitwarden remplit les mots de passe) ; il a aussi son
+icône, se met à jour tout seul et s'agrandit d'un double-clic sur la barre
+du haut.
+
+### Nouveautés
+- Ordinateur : la barre d'onglets défile (molette ou pavé tactile) quand les onglets n'y tiennent plus ; l'onglet actif est toujours ramené dans la partie visible et le bouton « + » reste à droite. Même chose pour les onglets d'une application web.
+- macOS : bloqueur de publicités : listes de filtres et « Mes filtres » appliqués par WebKit lui-même ; « Bloquer ce site », sites autorisés, fenêtres publicitaires refusées, compteur du bouclier.
+- macOS : extensions du Chrome Web Store (macOS 15.4 et plus récent, réglage « Extensions » activé, comme sous Windows) : chargées dans toutes les fenêtres sauf en navigation privée, données conservées entre les lancements, permissions du manifeste accordées ; popup sous leur bouton de la barre d'outils, pages d'options et onglets ouverts par les extensions.
+- macOS : Bitwarden : remplissage automatique et suggestions dans les pages, raccourcis ⌘⇧L et ⌘⇧Y, copier-coller et export du coffre. Pas avec WebKit : déverrouillage biométrique, panneau latéral, remplissage des authentifications HTTP, éléments du menu contextuel.
+- macOS : carte au survol des onglets : aperçu de la page, mémoire et processeur.
+- macOS : son des onglets : icône quand un onglet joue du son, coupure du son.
+- macOS : `alert()`, `confirm()`, `prompt()` et demandes de caméra / micro dans les dialogues de TitanFox.
+- macOS : inspecteur web de Safari (F12), capture de page, vidage du cache, thème clair ou sombre transmis aux pages.
+- macOS : icône de l'application (Dock, Finder, Launchpad).
+- macOS : double-clic sur la barre du haut pour agrandir la fenêtre (ou la réduire, selon les réglages du système) et glisser pour la déplacer.
+- macOS : mises à jour automatiques, comme sous Windows, quand TitanFox est rangé dans Applications. Seules les versions publiées avec macOS sont proposées.
+
+### Changements
+- macOS : les données (historique, marque-pages, session, réglages) sont rangées dans `~/Library/Application Support/TitanFox` et non plus dans `TitanFox.app`, remplacé à chaque mise à jour.
+
+### Corrections
+- macOS : adresse à jour sur les sites à une seule page ; Cmd+clic ouvre le lien dans un onglet en arrière-plan ; page d'erreur quand un site ne répond pas ; une adresse invalide ne ferme plus l'application.
+
 ## 0.5.9 — 2026-12-20
 
 Une page lourde ne fige plus les autres onglets sur téléphone : moins de

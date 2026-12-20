@@ -116,9 +116,16 @@ impl Engine {
         Ok((Self { inner: Inner::Process { child, outgoing: outgoing_tx } }, events_rx))
     }
 
-    /// Moteur WebKit (macOS), dans la fenêtre `window` de TitanFox.
+    /// Moteur WebKit (macOS), dans la fenêtre `window` de TitanFox ; les
+    /// listes du bloqueur sont gardées dans la base du profil, les
+    /// extensions (`extensions`) lues dans son dossier.
     #[cfg(target_os = "macos")]
-    pub fn webkit(window: &gpui::Window, private: bool) -> Result<(Self, UnboundedReceiver<EngineEvent>)> {
+    pub fn webkit(
+        window: &gpui::Window,
+        private: bool,
+        profile: &Profile,
+        extensions: bool,
+    ) -> Result<(Self, UnboundedReceiver<EngineEvent>)> {
         use raw_window_handle::HasWindowHandle;
         let handle = HasWindowHandle::window_handle(window)
             .map_err(|error| anyhow::anyhow!("fenêtre native indisponible : {error}"))?
@@ -127,7 +134,13 @@ impl Engine {
         let emit: crate::webkit::Emit = std::sync::Arc::new(move |msg| {
             let _ = events_tx.unbounded_send(EngineEvent::Msg(msg));
         });
-        let engine = crate::webkit::WebKitEngine::new(handle, private, emit)?;
+        let engine = crate::webkit::WebKitEngine::new(
+            handle,
+            private,
+            Some(profile.database.clone()),
+            extensions.then(|| profile.data_dir.clone()),
+            emit,
+        )?;
         Ok((Self { inner: Inner::WebKit(engine) }, events_rx))
     }
 

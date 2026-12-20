@@ -2147,7 +2147,7 @@ impl Browser {
             theme,
             Self::setter(cx, |this, minutes, _, cx| this.update_settings(cx, |s| s.update_check_minutes = minutes)),
         );
-        let installable = self.profile.portable;
+        let installable = self.can_self_update();
         let mut rows = vec![
             Row::new(
                 "Rechercher automatiquement",
@@ -2167,7 +2167,11 @@ impl Browser {
                 if installable {
                     "La nouvelle version se prépare en arrière-plan et s'installe au redémarrage de TitanFox."
                 } else {
-                    "Disponible en mode portable : ici, la notification propose la page de téléchargement."
+                    if cfg!(target_os = "macos") {
+                        "Disponible quand TitanFox est rangé dans Applications : ici, la notification propose la page de téléchargement."
+                    } else {
+                        "Disponible en mode portable : ici, la notification propose la page de téléchargement."
+                    }
                 },
             )
             .keywords("auto installer telechargement")

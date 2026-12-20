@@ -14,7 +14,6 @@ use gpui::{
 use super::Browser;
 use crate::assets::Icon;
 use crate::omnibox::InternalPage;
-use crate::profile;
 use crate::theme::{Theme, Typography, ic, shape, sp};
 use crate::ui::{filled_button, icon, text_button};
 use crate::update::{self, Block, Emphasis, Release, Version};
@@ -144,9 +143,14 @@ impl Browser {
         }
     }
 
-    /// L'archive de cette version peut être installée ici (mode portable).
+    /// L'archive de cette version peut être installée ici (installation
+    /// portable sous Windows, TitanFox.app dans Applications sous macOS).
     fn can_install(&self, release: &Release) -> bool {
-        release.asset.is_some() && self.profile.portable
+        release.asset.is_some() && self.can_self_update()
+    }
+
+    pub(super) fn can_self_update(&self) -> bool {
+        update::self_update_dir(self.profile.portable).is_some()
     }
 
     /// Affiche la notification de la dernière version trouvée. Sans `asked`,
@@ -193,7 +197,7 @@ impl Browser {
             return;
         }
         let Some(latest) = self.update_releases.first().cloned() else { return };
-        let Some(asset) = latest.asset.clone().filter(|_| self.profile.portable) else { return };
+        let Some(asset) = latest.asset.clone().filter(|_| self.can_self_update()) else { return };
         let staging = self.profile.data_dir.join(update::STAGING_DIR);
         let received = Arc::new(AtomicU64::new(0));
         self.update = UpdateStatus::Downloading { received: 0, total: asset.size };
@@ -246,8 +250,8 @@ impl Browser {
     /// et quitte celle-ci.
     fn restart(&mut self, cx: &mut Context<Self>) {
         self.save_session(true);
-        let install_dir = profile::exe_dir();
-        if let Some(dir) = install_dir.as_deref().filter(|_| self.profile.portable) {
+        let install_dir = update::self_update_dir(self.profile.portable);
+        if let Some(dir) = install_dir.as_deref() {
             let staging = self.profile.data_dir.join(update::STAGING_DIR);
             if let Err(error) = update::apply_staged(&staging, dir, &Version::current()) {
                 log::error!("installation de la mise à jour : {error:#}");

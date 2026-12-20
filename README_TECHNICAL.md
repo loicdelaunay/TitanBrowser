@@ -220,12 +220,13 @@ Le travail courant se fait sur `develop` (testée et compilée par le workflow `
 - **Recherche** au démarrage puis toutes les heures (*Réglages › Mises à jour › Fréquence* : 15 min à 24 h) via l'API Releases de GitHub.
 - **Téléchargement en arrière-plan** (mode portable) : l'archive est vérifiée (SHA-256 fourni par GitHub) puis décompressée dans `data/update/` avec un fichier `version.txt`. Les exécutables en service ne sont pas touchés : une fenêtre ouverte entre-temps démarre toujours un moteur de la même version que le shell.
 - **Installation** au clic sur *Redémarrer* ou, à défaut, au lancement suivant (avant toute fenêtre, seulement si aucune autre instance ne tourne) : les anciens exécutables deviennent `*.old` (supprimés au démarrage suivant), puis la nouvelle version est relancée.
+- **macOS** (Apple Silicon) : archive `TitanFox-macos-arm64.zip`, installée quand `TitanFox.app` est dans un dossier modifiable (`/Applications` pour un administrateur ; pas une copie lancée en quarantaine depuis un dossier temporaire, voir `update::self_update_dir`). Le paquet entier est décompressé avec ses droits, puis remplace l'ancien, gardé en `.TitanFox.app.old` (caché) jusqu'au démarrage suivant. Les données ne sont jamais dans le paquet : `~/Library/Application Support/TitanFox` (`profile.rs`). macOS n'étant construit que sur demande, une version sans archive macOS est sautée : la proposition est la plus récente qui en a une, avec les notes des versions sautées (`keep_installable`).
 - **Notification** en haut à droite de la page (découpée dans la fenêtre du moteur comme les menus) : résumé, *Voir plus* pour le détail de chaque version, *Plus tard* (elle ne revient plus pour cette version ; la puce de la barre d'outils la rouvre).
 - **Essai sans GitHub** : la variable `TITANFOX_UPDATE_FEED` désigne un fichier JSON au format de l'API Releases.
 
 ---
 
-### macOS : moteur WebKit (`shell/src/webkit.rs`)
+### macOS : moteur WebKit (`shell/src/webkit.rs` et `shell/src/webkit/`)
 
 - Une vue WebKit (WKWebView, par `wry`) par onglet, dans la fenêtre de
   TitanFox et dans le même processus : macOS ne permet pas d'afficher la
@@ -241,12 +242,65 @@ Le travail courant se fait sur `develop` (testée et compilée par le workflow `
   retirée pour GPUI.
 - Barre de titre : les boutons de la fenêtre sont centrés sur la barre qui
   en tient lieu (`place_mac_window_buttons`) et le contenu de cette barre
-  commence après eux (`title_bar_start`), sauf en plein écran.
+  commence après eux (`title_bar_start`), sauf en plein écran. Double-clic
+  (agrandir ou réduire, selon les réglages du système) et glisser pour
+  déplacer la fenêtre : `title_bar_gestures` (`titlebar_double_click`,
+  `start_window_move`), seulement sur la barre elle-même, pas sur les
+  onglets ni les boutons (`occlude`).
+- Icône : `shell/assets/macos/TitanFox-1024.png`, convertie en
+  `TitanFox.icns` par `.github/scripts/macos_app.sh` (`sips`, `iconutil`).
+- Vérifier la compilation sans Mac : `tools/check-macos.sh -p titanfox`
+  (`cargo check --target aarch64-apple-darwin` avec un faux compilateur C,
+  un faux `xcrun` et des shaders Metal vides : seul le Rust est vérifié).
 - Script des pages de `titanfox-pages` (mode sombre, confidentialité,
-  couleur de thème) ; raccourcis ⌘ renvoyés au shell par la page ; menu
-  Édition natif pour copier-coller. Pas encore : bloqueur (WebKit
-  n'intercepte pas les requêtes ; il faudra des `WKContentRuleList`),
-  extensions (`WKWebExtensionController`, macOS 15.4+), panneaux latéraux.
+  couleur de thème, éléments masqués, publicités YouTube) ; remplacé dans
+  chaque page à chaque changement de réglage, comme avec WebView2 ;
+  raccourcis ⌘ renvoyés au shell par la page ; menu Édition natif pour
+  copier-coller.
+- Délégués de TitanFox posés devant ceux de wry (`webkit/delegates.rs`),
+  qui leur transmettent tout ce qu'ils ne traitent pas
+  (`forwardingTargetForSelector:`) : décisions de navigation (sites
+  bloqués, fenêtres publicitaires, Cmd+clic et clic molette en onglet
+  d'arrière-plan, liens magnet), début et échec des chargements (page
+  d'erreur de TitanFox), `alert()` / `confirm()` / `prompt()` et caméra /
+  micro confiés aux dialogues du shell. Menus contextuels, listes
+  `<select>`, sélecteur de fichiers et inspecteur web (F12) : ceux de
+  WebKit (`native_ui`). Adresse des sites à une seule page suivie par
+  observation (KVO) de `URL`.
+- Bloqueur (`webkit/rules.rs`) : WebKit n'intercepte pas les requêtes ; les
+  listes (même cache `filter_lists` que les autres moteurs) sont converties
+  en listes de règles de blocage de contenu (`titanfox_pages::content_rules`,
+  50 000 règles par liste au plus), compilées par `WKContentRuleListStore`
+  (gardées d'un lancement à l'autre : identifiant d'après le contenu) et
+  ajoutées au `WKUserContentController` de chaque page. adblock-rust juge
+  toujours les pages entières (« Bloquer ce site ») et les fenêtres
+  publicitaires. Sites autorisés : listes retirées des pages de ces sites à
+  chaque navigation, sans recompilation. Bouclier : fenêtres refusées par
+  TitanFox, et ressources bloquées par WebKit quand il les signale (message
+  privé `_webView:contentRuleListWithIdentifier:performedAction:forURL:`).
+- Carte au survol, son, mesures (`webkit/capture.rs`) : aperçu par
+  `takeSnapshotWithConfiguration`, mémoire et processeur du processus de la
+  page (`_webProcessIdentifier`, `proc_pid_rusage`), son par
+  `_isPlayingAudio` / `_setPageMuted:` ; propriétés privées vérifiées avant
+  chaque appel (sans elles, rien n'est rapporté).
+- Extensions (`webkit/extensions.rs`, macOS 15.4 et suivants, classes
+  vérifiées à l'exécution) : les dossiers de `<profil>/extensions/` (ceux de
+  WebView2) sont chargés par un `WKWebExtensionController` commun aux
+  fenêtres, persistant (données par profil). Identifiant stable par
+  extension (`extensions::runtime_id`) ; pages à `webkit-extension://<id>/`
+  (le shell construit `chrome-extension://<id>/`, traduit par le moteur).
+  Permissions et sites du manifeste accordés à l'installation. Chaque page
+  est créée avec le contrôleur (scripts de contenu) ; une page d'extension
+  avec la configuration de son contexte (l'onglet change de page en
+  passant de l'une à l'autre). Onglets et fenêtres présentés aux extensions
+  (`ExtTab`, `ExtWindow`), popup de la barre d'outils dans le `NSPopover` de
+  WebKit, raccourcis des extensions par la page, messages « natifs » de
+  Bitwarden pour Safari (presse-papiers, export). Pages des extensions avec
+  l'agent utilisateur de Safari. Réglages synchronisés (`storage.sync`) non
+  lisibles.
+- Pas encore : panneaux latéraux, inspecteur réseau, lien entre une fenêtre
+  ouverte par une page et celle-ci (`window.opener`, connexions OAuth en
+  fenêtre), éléments des extensions dans le menu contextuel.
 - `gpui_platform` avec `font-kit` : sans lui, GPUI n'affiche aucun texte sur macOS.
 
 ### Application Android (`android/`, `shared/core-ffi/`)

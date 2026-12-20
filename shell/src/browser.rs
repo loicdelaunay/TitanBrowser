@@ -618,6 +618,14 @@ pub struct Browser {
     dragging_payload: Rc<RefCell<Option<DragPayload>>>,
     /// Positions mesurées des onglets et en-têtes de groupes (pour dépôt inter-fenêtres).
     tab_slot_bounds: Rc<RefCell<Vec<TabSlotRect>>>,
+    /// macOS : bouton enfoncé sur la barre du haut (glisser = déplacer la fenêtre).
+    #[cfg(target_os = "macos")]
+    title_bar_pressed: Rc<Cell<bool>>,
+    /// Défilement horizontal de la barre d'onglets quand ils n'y tiennent plus.
+    tab_strip_scroll: gpui::ScrollHandle,
+    /// Onglet amené dans la partie visible de la barre (on n'y revient qu'au
+    /// changement d'onglet, pour laisser défiler librement).
+    tab_strip_revealed: Cell<Option<TabId>>,
     /// Carte au survol des onglets : onglet survolé, aperçus et mesures.
     hover_cards: hover_card::HoverCards,
     /// Place de la carte au survol (découpée dans la fenêtre des pages).
@@ -920,6 +928,10 @@ impl Browser {
             external_tab_drop: None,
             dragging_payload: Rc::default(),
             tab_slot_bounds: Rc::default(),
+            #[cfg(target_os = "macos")]
+            title_bar_pressed: Rc::default(),
+            tab_strip_scroll: gpui::ScrollHandle::new(),
+            tab_strip_revealed: Cell::new(None),
             hover_cards: hover_card::HoverCards::default(),
             hover_card_rect: Rc::default(),
             closing_for_merge: false,
@@ -1359,7 +1371,9 @@ impl Browser {
         if self.settings().engine == EngineKind::System || matches!(self.mode, Mode::Viewer { .. }) {
             self.engine_name = None;
             self.native_ui = false;
-            match Engine::webkit(window, self.is_private()) {
+            // Extensions : comme avec WebView2, si elles sont activées (jamais en privé).
+            let extensions = self.settings().webview_extensions && !self.is_private();
+            match Engine::webkit(window, self.is_private(), &self.profile, extensions) {
                 Ok((engine, events)) => self.attach_engine(engine, events, window, cx),
                 Err(error) => self.engine_state = EngineState::Failed(format!("{error:#}")),
             }

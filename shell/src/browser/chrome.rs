@@ -180,6 +180,10 @@ fn tab_bottom_ear(right_side: bool, fill: Hsla, stroke: Option<Hsla>) -> AnyElem
 /// Barre d'onglets du haut : l'onglet relié (36 de haut) garde cet espace
 /// sous son contenu…
 const STRIP_TAB_GAP: f32 = 2.;
+/// Largeur minimale d'un onglet de la barre (icône et début du titre) ;
+/// l'onglet actif garde aussi sa croix. Au-delà, la barre défile.
+const STRIP_TAB_MIN_WIDTH: f32 = 72.;
+const STRIP_ACTIVE_TAB_MIN_WIDTH: f32 = 100.;
 /// macOS : bord gauche du premier bouton de la fenêtre (fermer), en points.
 const MAC_WINDOW_BUTTONS_LEFT: f32 = 14.;
 /// macOS : taille d'un bouton de la fenêtre, en points.
@@ -861,9 +865,11 @@ impl Browser {
             );
         match place {
             TabPlace::Strip { fill_height } => {
+                // Au-delà, la barre défile plutôt que d'écraser les onglets.
+                let min_width = if active { STRIP_ACTIVE_TAB_MIN_WIDTH } else { STRIP_TAB_MIN_WIDTH };
                 let outer = outer
                     .flex_1()
-                    .min_w(sp(40.))
+                    .min_w(sp(min_width))
                     .max_w(sp(232.))
                     .items_end()
                     .when(!active, |s| s.pb(sp(STRIP_PILL_GAP)));
@@ -908,6 +914,27 @@ impl Browser {
         items
     }
 
+    /// Place de l'onglet actif parmi les éléments de la barre (en-têtes de
+    /// groupes compris), dans l'ordre de [`Self::render_tab_items`].
+    fn active_tab_item(&self) -> Option<usize> {
+        let mut item = 0;
+        for index in 0..self.tabs.len() {
+            let group = self.tabs[index].group;
+            let prev = index.checked_sub(1).and_then(|i| self.tabs[i].group);
+            if group.is_some() && group != prev {
+                item += 1;
+            }
+            if self.is_tab_collapsed(index) {
+                continue;
+            }
+            if index == self.active {
+                return Some(item);
+            }
+            item += 1;
+        }
+        None
+    }
+
     /// Onglet glissé hors des onglets : sur la barre, il ira à la fin ;
     /// ailleurs, le trait disparaît.
     fn tab_area_drag_move(&mut self, event: &DragMoveEvent<DraggedTab>, _: &mut Window, cx: &mut Context<Self>) {
@@ -934,35 +961,76 @@ impl Browser {
         let fill_height = Self::touches_screen_top(window);
         let tabs = self.render_tab_items(TabPlace::Strip { fill_height }, cx);
         let hover = theme.hover(theme.on_surface_variant);
-        let new_tab = div()
-            .id("new-tab")
-            .group("new-tab")
-            .occlude()
-            .w(sp(36.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .tooltip(crate::ui::tooltip("Nouvel onglet (Ctrl+T)"))
-            .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx)))
-            .child(
-                div()
-                    .size(sp(32.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .group_hover("new-tab", move |style| style.bg(hover))
-                    .child(icon(Icon::Add, ic(20.), theme.on_surface_variant)),
-            );
-        // Bouton de 32 centré sur la ligne de texte des onglets.
-        let new_tab_gap = sp(36. - (36. - STRIP_TAB_GAP) / 2. - 16.);
-        let new_tab = if fill_height {
-            new_tab.h_full().items_end().pb(new_tab_gap)
-        } else {
-            new_tab.h(sp(36.)).items_end().pb(new_tab_gap)
+        let plus_color = theme.on_surface_variant;
+        let new_tab_button = move |cx: &mut Context<Self>| {
+            let button = div()
+                .id("new-tab")
+                .group("new-tab")
+                .occlude()
+                .w(sp(36.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .tooltip(crate::ui::tooltip("Nouvel onglet (Ctrl+T)"))
+                .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx)))
+                .child(
+                    div()
+                        .size(sp(32.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .group_hover("new-tab", move |style| style.bg(hover))
+                        .child(icon(Icon::Add, ic(20.), plus_color)),
+                );
+            // Bouton de 32 centré sur la ligne de texte des onglets.
+            let gap = sp(36. - (36. - STRIP_TAB_GAP) / 2. - 16.);
+            if fill_height { button.h_full().items_end().pb(gap) } else { button.h(sp(36.)).items_end().pb(gap) }
         };
         let receiving_external = self.external_tab_drop.is_some();
+
+        // Trop d'onglets pour la largeur : ils défilent (molette ou pavé
+        // tactile) au lieu de passer sous les boutons de la fenêtre, et le
+        // bouton « + » reste visible à droite.
+        let overflowing = self.tab_strip_scroll.max_offset().x > px(0.5);
+        let active_id = self.tabs[self.active].id;
+        if self.tab_strip_revealed.get() != Some(active_id)
+            && let Some(item) = self.active_tab_item()
+        {
+            self.tab_strip_scroll.scroll_to_item(item);
+            self.tab_strip_revealed.set(Some(active_id));
+        }
+        let scroll = self.tab_strip_scroll.clone();
+        let entity = cx.entity().downgrade();
+        let scroller = div()
+            .id("tab-strip-scroll")
+            .h_full()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_end()
+            .gap(sp(6.))
+            .overflow_x_scroll()
+            .track_scroll(&self.tab_strip_scroll)
+            .children(tabs)
+            .when(!overflowing, |s| s.child(new_tab_button(cx)))
+            // Le débordement se connaît après la mise en page : s'il change,
+            // la barre est redessinée (le « + » change de place).
+            .child(
+                canvas(
+                    move |_, window, _| {
+                        if (scroll.max_offset().x > px(0.5)) != overflowing
+                            && let Some(entity) = entity.upgrade()
+                        {
+                            window.on_next_frame(move |_, cx| entity.update(cx, |_, cx| cx.notify()));
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_0(),
+            );
         div()
             .h(sp(42.))
             .w_full()
@@ -971,6 +1039,7 @@ impl Browser {
             .items_end()
             .bg(if receiving_external { theme.primary.opacity(0.08) } else { theme.surface_container_low })
             .window_control_area(WindowControlArea::Drag)
+            .map(|bar| self.title_bar_gestures(bar))
             .child(
                 div()
                     .id("tab-strip")
@@ -985,8 +1054,8 @@ impl Browser {
                     .on_drop(cx.listener(|this, dragged: &DraggedTab, _, cx| {
                         this.drop_payload(dragged.payload.clone(), cx);
                     }))
-                    .children(tabs)
-                    .child(new_tab),
+                    .child(scroller)
+                    .when(overflowing, |s| s.child(new_tab_button(cx))),
             )
             // Toujours un peu de place pour attraper la fenêtre.
             .child(div().w(sp(40.)).flex_none())
@@ -1000,16 +1069,18 @@ impl Browser {
         let tabs: Vec<_> = (0..self.tabs.len())
             .map(|index| self.render_tab(index, TabPlace::Strip { fill_height: false }, index == last, cx).max_w(sp(200.)))
             .collect();
-        div()
-            .h(sp(40.))
-            .w_full()
-            .flex_none()
-            .flex()
-            .items_end()
-            .gap(sp(6.))
-            .px(sp(10.))
-            .bg(theme.surface_container_low)
-            .children(tabs)
+        div().h(sp(40.)).w_full().flex_none().flex().bg(theme.surface_container_low).child(
+            div()
+                .id("app-tab-strip")
+                .size_full()
+                .flex()
+                .items_end()
+                .gap(sp(6.))
+                .px(sp(10.))
+                // Trop d'onglets pour la largeur : ils défilent.
+                .overflow_x_scroll()
+                .children(tabs),
+        )
     }
 
     /// Barre de titre d'une application web : icône, titre, navigation.
@@ -1029,6 +1100,7 @@ impl Browser {
             .gap(sp(4.))
             .pl(Self::title_bar_start(window, sp(10.)))
             .window_control_area(WindowControlArea::Drag)
+            .map(|bar| self.title_bar_gestures(bar))
             .child(match icon_image {
                 Some(image) => img(image).size(ic(20.)).flex_none().into_any_element(),
                 None => icon(Icon::Web, ic(20.), theme.primary).into_any_element(),
@@ -1150,7 +1222,7 @@ impl Browser {
             .pl(if is_title_bar { Self::title_bar_start(window, sp(8.)) } else { sp(8.) })
             .bg(self.frame_color(cx));
         if is_title_bar {
-            bar = bar.window_control_area(WindowControlArea::Drag).child(
+            bar = bar.window_control_area(WindowControlArea::Drag).map(|bar| self.title_bar_gestures(bar)).child(
                 icon_button(
                     "rail-toggle",
                     if self.settings().rail_collapsed { Icon::PanelOpen } else { Icon::PanelClose },
@@ -1580,6 +1652,36 @@ impl Browser {
     /// marge habituelle). Sur macOS, les boutons de la fenêtre (fermer,
     /// réduire, agrandir) sont posés à gauche : la barre commence après eux,
     /// sauf en plein écran où ils disparaissent.
+    /// macOS : la barre du haut se comporte comme une barre de titre native.
+    /// Un double-clic agrandit la fenêtre (ou la réduit, selon les réglages
+    /// du système) et un glisser la déplace. Les onglets et boutons, qui
+    /// masquent la barre sous eux (`occlude`), gardent leurs propres gestes.
+    /// Sous Windows, la zone `Drag` suffit : le système s'en charge.
+    #[cfg(target_os = "macos")]
+    fn title_bar_gestures<E: InteractiveElement>(&self, bar: E) -> E {
+        let pressed = self.title_bar_pressed.clone();
+        let (on_move, on_up) = (pressed.clone(), pressed.clone());
+        bar.on_mouse_down(MouseButton::Left, move |event, window, _| {
+            if event.click_count == 2 {
+                pressed.set(false);
+                window.titlebar_double_click();
+            } else {
+                pressed.set(true);
+            }
+        })
+        .on_mouse_move(move |event, window, _| {
+            if on_move.replace(false) && event.pressed_button == Some(MouseButton::Left) {
+                window.start_window_move();
+            }
+        })
+        .on_mouse_up(MouseButton::Left, move |_, _, _| on_up.set(false))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn title_bar_gestures<E>(&self, bar: E) -> E {
+        bar
+    }
+
     fn title_bar_start(window: &Window, base: Pixels) -> Pixels {
         if cfg!(target_os = "macos") && !window.is_fullscreen() { px(MAC_WINDOW_BUTTONS_END) + base } else { base }
     }

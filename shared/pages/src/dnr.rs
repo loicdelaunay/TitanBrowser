@@ -222,25 +222,26 @@ impl Conversion {
     }
 }
 
-/// Pourquoi une règle n'est pas convertie.
+/// Pourquoi une règle n'est pas convertie (aussi pour WebKit, voir
+/// [`crate::content_rules`]).
 #[derive(Debug, Eq, PartialEq)]
-enum Skip {
+pub(crate) enum Skip {
     Unsupported,
     HostOnly,
 }
 
 /// Règle réseau lue.
 #[derive(Debug, Default)]
-struct Parsed {
-    allow: bool,
-    important: bool,
+pub(crate) struct Parsed {
+    pub(crate) allow: bool,
+    pub(crate) important: bool,
     /// Hôte d'un motif `||hôte^`, regroupé avec d'autres dans `requestDomains`.
-    host: Option<String>,
-    condition: Condition,
+    pub(crate) host: Option<String>,
+    pub(crate) condition: Condition,
     /// `@@…$document` : rien n'est bloqué sur les pages visées.
-    allow_document: bool,
+    pub(crate) allow_document: bool,
     /// Le filtre vise d'autres types que la page (`@@…$document,script`).
-    has_types: bool,
+    pub(crate) has_types: bool,
 }
 
 impl Parsed {
@@ -391,7 +392,7 @@ fn add_single(
 
 /// Ligne d'une liste qui est une règle réseau (ni commentaire, ni en-tête,
 /// ni règle cosmétique ou de filtrage HTML).
-fn is_network_filter(line: &str) -> bool {
+pub(crate) fn is_network_filter(line: &str) -> bool {
     !line.is_empty()
         && !line.starts_with('!')
         && !line.starts_with('[')
@@ -400,7 +401,7 @@ fn is_network_filter(line: &str) -> bool {
 }
 
 /// Règle visée par une règle `$badfilter` (elle-même, sans cette option).
-fn badfilter_target(line: &str) -> Option<String> {
+pub(crate) fn badfilter_target(line: &str) -> Option<String> {
     let (pattern, options) = line.rsplit_once('$')?;
     let mut found = false;
     let kept: Vec<&str> = options
@@ -418,7 +419,7 @@ fn badfilter_target(line: &str) -> Option<String> {
 }
 
 /// Lit une règle réseau.
-fn parse(line: &str) -> Result<Parsed, Skip> {
+pub(crate) fn parse(line: &str) -> Result<Parsed, Skip> {
     let mut parsed = Parsed::default();
     let mut rest = line;
     if let Some(stripped) = rest.strip_prefix("@@") {
@@ -617,7 +618,7 @@ fn domain_list(list: &str, included: &mut Vec<String>, excluded: &mut Vec<String
 }
 
 /// Domaine en minuscules et en ASCII (punycode), sans « www. » implicite.
-fn normalize_domain(entry: &str) -> Option<String> {
+pub(crate) fn normalize_domain(entry: &str) -> Option<String> {
     if entry.contains('*') || entry.starts_with('/') || entry.contains('/') {
         return None;
     }

@@ -78,7 +78,7 @@ fn main() {
         // aucune autre instance ne tourne (voir `forward`), ses fichiers
         // peuvent prendre la place des anciens, puis la nouvelle version
         // est relancée avec les mêmes arguments.
-        if profile.portable {
+        if let Some(dir) = update::self_update_dir(profile.portable) {
             let staging = profile.data_dir.join(update::STAGING_DIR);
             match update::apply_staged(&staging, &dir, &update::Version::current()) {
                 Ok(Some(version)) => {

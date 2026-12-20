@@ -1,13 +1,24 @@
 #!/usr/bin/env bash
-# Assemble TitanFox.app (macOS) : binaires, Info.plist, signature locale.
+# Assemble TitanFox.app (macOS) : binaires, icône, Info.plist, signature locale.
 # Utilisation : macos_app.sh <version> <dossier de sortie> <binaire>...
 set -euo pipefail
 version="$1"
 dist="$2"
 shift 2
 contents="$dist/TitanFox.app/Contents"
-mkdir -p "$contents/MacOS"
+mkdir -p "$contents/MacOS" "$contents/Resources"
 cp "$@" "$contents/MacOS/"
+
+# Icône (Dock, Finder, Launchpad) : jeu de tailles tiré de l'image 1024 px,
+# assemblé en .icns par les outils d'Apple.
+icon="$(cd "$(dirname "$0")/../.." && pwd)/shell/assets/macos/TitanFox-1024.png"
+iconset="$(mktemp -d)/TitanFox.iconset"
+mkdir -p "$iconset"
+for size in 16 32 128 256 512; do
+  sips -z "$size" "$size" "$icon" --out "$iconset/icon_${size}x${size}.png" >/dev/null
+  sips -z $((size * 2)) $((size * 2)) "$icon" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$iconset" -o "$contents/Resources/TitanFox.icns"
 cat > "$contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -17,6 +28,7 @@ cat > "$contents/Info.plist" <<EOF
   <key>CFBundleDisplayName</key><string>TitanFox</string>
   <key>CFBundleIdentifier</key><string>io.github.loicdelaunay.titanfox</string>
   <key>CFBundleExecutable</key><string>titanfox</string>
+  <key>CFBundleIconFile</key><string>TitanFox</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$version</string>
