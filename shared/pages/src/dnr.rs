@@ -705,7 +705,15 @@ pub fn dynamic_rules(exceptions: &[String], privacy: &PrivacyConfig) -> Vec<Rule
                 request_headers: vec![HeaderOp { header: "Cookie", operation: "remove", value: None }],
                 ..Action::of(ActionKind::ModifyHeaders)
             },
-            condition: Condition { domain_type: Some("thirdParty"), resource_types: all_types(), ..Condition::default() },
+            // Pas les pages principales : arriver sur un site depuis un autre
+            // (lien, retour d'une connexion Google, fenêtre de connexion)
+            // doit garder ses cookies, sinon on y paraît déconnecté. Comme le
+            // mode TitanFox, qui ne juge tiers que les sous-ressources.
+            condition: Condition {
+                domain_type: Some("thirdParty"),
+                resource_types: ALL_RESOURCE_TYPES.iter().copied().filter(|kind| *kind != "main_frame").collect(),
+                ..Condition::default()
+            },
         });
     }
     if privacy.strict_referrer {
@@ -1139,6 +1147,11 @@ mod tests {
             serde_json::json!({ "type": "modifyHeaders", "requestHeaders": [{ "header": "Sec-GPC", "operation": "set", "value": "1" }] })
         );
         assert!(DYNAMIC_BLOCK_IDS.contains(&ID_BEACONS) && !DYNAMIC_BLOCK_IDS.contains(&ID_SITE_EXCEPTIONS));
+        // Cookies tiers : jamais retirés d'une page principale (arrivée sur
+        // un site depuis un autre, retour d'une connexion).
+        let cookies = rules.iter().find(|r| r.id == ID_THIRD_PARTY_COOKIES).unwrap();
+        assert!(!cookies.condition.resource_types.contains(&"main_frame"));
+        assert!(cookies.condition.resource_types.contains(&"sub_frame"));
         let none = dynamic_rules(&[], &PrivacyConfig { send_gpc: false, send_dnt: false, strict_referrer: false, block_beacons: false, ..PrivacyConfig::default() });
         assert!(none.is_empty());
     }
