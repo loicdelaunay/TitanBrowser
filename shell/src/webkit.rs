@@ -312,7 +312,8 @@ impl Shared {
 
 struct Page {
     view: WebView,
-    /// Script des pages, remplacé quand les réglages changent.
+    /// Script des pages (tous les cadres, comme avec WebView2), remplacé
+    /// quand les réglages changent.
     script: Retained<WKUserScript>,
     /// Délégués de TitanFox posés devant ceux de wry (la WKWebView ne les
     /// retient pas).
@@ -332,8 +333,6 @@ struct State {
     new_pages: Vec<TabId>,
     /// Zone des pages (pixels physiques), pour leur taille à la création.
     bounds: Rect,
-    /// Onglet affiché (le shell ne montre que sa page).
-    active: Option<TabId>,
     next_id: TabId,
     private: bool,
     /// Base de TitanFox : cache des listes du bloqueur.
@@ -391,7 +390,6 @@ impl WebKitEngine {
             pages: HashMap::new(),
             new_pages: Vec::new(),
             bounds: Rect { x: 0, y: 0, width: 0, height: 0 },
-            active: None,
             next_id: ENGINE_TAB_ID_BASE,
             private,
             database,
@@ -478,7 +476,7 @@ impl State {
             ShellMsg::CreateTab { id, url, .. } => self.create(id, &url),
             ShellMsg::CloseTab { id } => self.remove_page(id),
             // Le shell n'affiche que la page de l'onglet actif : GPUI cache les autres.
-            ShellMsg::ActivateTab { id } => self.active = Some(id),
+            ShellMsg::ActivateTab { .. } => {},
             ShellMsg::Navigate { id, url } => {
                 if let Some(page) = self.pages.get(&id) {
                     load(&page.view.webview(), &url);
@@ -626,11 +624,10 @@ impl State {
             // rendu) et n'offre pas de mise en veille d'une page à la demande :
             // la mise en veille des onglets reste celle du shell.
             ShellMsg::SuspendBackgroundTabs => {},
+            // Le shell ne le demande que pour l'onglet affiché ; une page
+            // cachée n'a rien à montrer (WebKit refuse la capture).
             ShellMsg::CaptureTabPreview { id } => {
-                // Une page cachée n'a rien à montrer.
-                if self.active == Some(id)
-                    && let Some(page) = self.pages.get(&id)
-                {
+                if let Some(page) = self.pages.get(&id) {
                     capture::tab_preview(&page.view.webview(), id, self.shared.emit.clone());
                 }
             },
@@ -684,9 +681,6 @@ impl State {
         self.shared.blocked.borrow_mut().remove(&id);
         self.shared.fresh.borrow_mut().remove(&id);
         self.shared.allowed_once.borrow_mut().remove(&id);
-        if self.active == Some(id) {
-            self.active = None;
-        }
     }
 
     /// Ferme une page de lui-même (fenêtre publicitaire) : le shell ferme l'onglet.
@@ -755,10 +749,7 @@ impl State {
     }
 
     fn page_script(&self) -> String {
-        format!(
-            "{}\n{PAGE_BRIDGE_JS}",
-            titanfox_pages::scripts::build_document_script(&self.privacy, &self.performance, &self.dark)
-        )
+        titanfox_pages::scripts::build_document_script(&self.privacy, &self.performance, &self.dark)
     }
 
     /// Réglages des pages changés : le script de chaque page est remplacé
@@ -769,7 +760,7 @@ impl State {
         let source = NSString::from_str(&self.page_script());
         let live = titanfox_pages::scripts::build_live_update_script(&self.privacy, &self.performance, &self.dark);
         for page in self.pages.values_mut() {
-            let script = user_script(&source, mtm);
+            let script = user_script(&source, false, mtm);
             replace_user_script(&page.view.manager(), &page.script, &script);
             page.script = script;
             let _ = page.view.evaluate_script(&live);
@@ -869,11 +860,17 @@ impl State {
         };
         let webview = view.webview();
         let _ = native.set(webview.clone());
-        // Script des pages, après celui de wry (`window.ipc`).
-        let script = user_script(&NSString::from_str(&self.page_script()), mtm);
+        // Scripts de TitanFox, après celui de wry (`window.ipc`) : raccourcis
+        // (page principale seule : dans un cadre, ils passent par les menus
+        // de l'application) et script des pages, dans tous les cadres.
+        let bridge = user_script(&NSString::from_str(PAGE_BRIDGE_JS), true, mtm);
+        let script = user_script(&NSString::from_str(&self.page_script()), false, mtm);
         let controller = view.manager();
         // SAFETY: contrôleur de la page, sur le fil principal.
-        unsafe { controller.addUserScript(&script) };
+        unsafe {
+            controller.addUserScript(&bridge);
+            controller.addUserScript(&script);
+        }
         // Règles du bloqueur avant le premier chargement.
         shared.attach_rules(id, controller);
         if let Some(dark) = self.dark_scheme {
@@ -942,15 +939,16 @@ h1{{font-size:24px;margin:16px 0 8px}}p{{opacity:.75;line-height:1.5}}
     )
 }
 
-/// Script des pages : au début de chaque document, page principale seule.
-fn user_script(source: &NSString, mtm: MainThreadMarker) -> Retained<WKUserScript> {
+/// Script injecté au début de chaque document (`main_frame_only` : page
+/// principale seule, sinon aussi ses cadres).
+fn user_script(source: &NSString, main_frame_only: bool, mtm: MainThreadMarker) -> Retained<WKUserScript> {
     // SAFETY: création d'un objet WebKit sur le fil principal.
     unsafe {
         WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
             WKUserScript::alloc(mtm),
             source,
             WKUserScriptInjectionTime::AtDocumentStart,
-            true,
+            main_frame_only,
         )
     }
 }
