@@ -220,6 +220,7 @@ Le travail courant se fait sur `develop` (testée et compilée par le workflow `
 - **Recherche** au démarrage puis toutes les heures (*Réglages › Mises à jour › Fréquence* : 15 min à 24 h) via l'API Releases de GitHub.
 - **Téléchargement en arrière-plan** (mode portable) : l'archive est vérifiée (SHA-256 fourni par GitHub) puis décompressée dans `data/update/` avec un fichier `version.txt`. Les exécutables en service ne sont pas touchés : une fenêtre ouverte entre-temps démarre toujours un moteur de la même version que le shell.
 - **Installation** au clic sur *Redémarrer* ou, à défaut, au lancement suivant (avant toute fenêtre, seulement si aucune autre instance ne tourne) : les anciens exécutables deviennent `*.old` (supprimés au démarrage suivant), puis la nouvelle version est relancée.
+- **macOS** (Apple Silicon) : archive `TitanFox-macos-arm64.zip`, installée quand `TitanFox.app` est dans un dossier modifiable (`/Applications` pour un administrateur ; pas une copie lancée en quarantaine depuis un dossier temporaire, voir `update::self_update_dir`). Le paquet entier est décompressé avec ses droits, puis remplace l'ancien, gardé en `.TitanFox.app.old` (caché) jusqu'au démarrage suivant. Les données ne sont jamais dans le paquet : `~/Library/Application Support/TitanFox` (`profile.rs`). macOS n'étant construit que sur demande, une version sans archive macOS est sautée : la proposition est la plus récente qui en a une, avec les notes des versions sautées (`keep_installable`).
 - **Notification** en haut à droite de la page (découpée dans la fenêtre du moteur comme les menus) : résumé, *Voir plus* pour le détail de chaque version, *Plus tard* (elle ne revient plus pour cette version ; la puce de la barre d'outils la rouvre).
 - **Essai sans GitHub** : la variable `TITANFOX_UPDATE_FEED` désigne un fichier JSON au format de l'API Releases.
 
@@ -241,7 +242,16 @@ Le travail courant se fait sur `develop` (testée et compilée par le workflow `
   retirée pour GPUI.
 - Barre de titre : les boutons de la fenêtre sont centrés sur la barre qui
   en tient lieu (`place_mac_window_buttons`) et le contenu de cette barre
-  commence après eux (`title_bar_start`), sauf en plein écran.
+  commence après eux (`title_bar_start`), sauf en plein écran. Double-clic
+  (agrandir ou réduire, selon les réglages du système) et glisser pour
+  déplacer la fenêtre : `title_bar_gestures` (`titlebar_double_click`,
+  `start_window_move`), seulement sur la barre elle-même, pas sur les
+  onglets ni les boutons (`occlude`).
+- Icône : `shell/assets/macos/TitanFox-1024.png`, convertie en
+  `TitanFox.icns` par `.github/scripts/macos_app.sh` (`sips`, `iconutil`).
+- Vérifier la compilation sans Mac : `tools/check-macos.sh -p titanfox`
+  (`cargo check --target aarch64-apple-darwin` avec un faux compilateur C,
+  un faux `xcrun` et des shaders Metal vides : seul le Rust est vérifié).
 - Script des pages de `titanfox-pages` (mode sombre, confidentialité,
   couleur de thème) ; raccourcis ⌘ renvoyés au shell par la page ; menu
   Édition natif pour copier-coller. Pas encore : bloqueur (WebKit

@@ -22,7 +22,33 @@ const MAX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Archive publiée pour ce système.
 pub fn platform_asset_name() -> Option<&'static str> {
-    if cfg!(all(windows, target_arch = "x86_64")) { Some("TitanFox-windows-x64.zip") } else { None }
+    if cfg!(all(windows, target_arch = "x86_64")) {
+        Some("TitanFox-windows-x64.zip")
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        Some("TitanFox-macos-arm64.zip")
+    } else {
+        None
+    }
+}
+
+/// Paquet d'application dans l'archive macOS.
+const APP_BUNDLE: &str = "TitanFox.app";
+
+/// Dossier d'installation que TitanFox met à jour lui-même : celui de
+/// l'exécutable d'une installation portable (Windows), ou `Contents/MacOS`
+/// d'un paquet TitanFox.app rangé dans un dossier modifiable (macOS :
+/// `/Applications` pour un administrateur ; pas une copie en quarantaine
+/// lancée depuis un emplacement temporaire). Calculé une fois.
+pub fn self_update_dir(portable: bool) -> Option<PathBuf> {
+    static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = crate::profile::exe_dir()?;
+        match crate::profile::app_bundle(&dir) {
+            Some(bundle) => bundle.parent().is_some_and(crate::profile::is_writable).then_some(dir),
+            None => portable.then_some(dir),
+        }
+    })
+    .clone()
 }
 
 // --- Versions ---------------------------------------------------------------
@@ -187,7 +213,21 @@ pub fn parse_releases(json: &str) -> Result<Vec<Release>> {
 pub fn newer_releases(mut releases: Vec<Release>, current: &Version, include_prereleases: bool) -> Vec<Release> {
     releases.retain(|release| &release.version > current && (include_prereleases || !release.prerelease));
     releases.sort_by(|a, b| b.version.cmp(&a.version));
+    if platform_asset_name().is_some() {
+        keep_installable(&mut releases);
+    }
     releases
+}
+
+/// Versions pas encore construites pour ce système (macOS ne l'est que sur
+/// demande) : on attend la plus récente qui a son archive, et les notes des
+/// versions sautées restent affichées avec elle. `releases` est trié de la
+/// plus récente à la plus ancienne.
+fn keep_installable(releases: &mut Vec<Release>) {
+    match releases.iter().position(|release| release.asset.is_some()) {
+        Some(first) => drop(releases.drain(..first)),
+        None => releases.clear(),
+    }
 }
 
 /// Variable d'environnement : fichier JSON (même format que l'API GitHub)
@@ -352,10 +392,12 @@ pub fn verify_digest(bytes: &[u8], digest: &str) -> Result<()> {
     Ok(())
 }
 
-/// Seuls ces fichiers de l'archive sont installés.
+/// Seuls ces fichiers de l'archive sont installés (les exécutables sans
+/// extension hors de Windows compris).
 fn installable(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     [".exe", ".dll", ".md", ".txt"].iter().any(|ext| lower.ends_with(ext))
+        || (!cfg!(windows) && ["titanfox", "titanfox-engine"].contains(&lower.as_str()))
 }
 
 /// Télécharge l'archive et la décompresse dans `staging`. `progress` reçoit
@@ -386,8 +428,12 @@ pub fn download(asset: &Asset, staging: &Path, mut progress: impl FnMut(u64)) ->
     extract(&bytes, staging)
 }
 
-/// Décompresse les fichiers installables de l'archive à plat dans `dest`.
+/// Décompresse les fichiers installables de l'archive à plat dans `dest`
+/// (sous macOS : le paquet TitanFox.app entier).
 pub fn extract(zip_bytes: &[u8], dest: &Path) -> Result<Vec<PathBuf>> {
+    if cfg!(target_os = "macos") {
+        return extract_app_bundle(zip_bytes, dest);
+    }
     let _ = fs::remove_dir_all(dest);
     fs::create_dir_all(dest)?;
     let mut archive = zip::ZipArchive::new(Cursor::new(zip_bytes)).context("archive illisible")?;
@@ -416,10 +462,74 @@ pub fn extract(zip_bytes: &[u8], dest: &Path) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
+/// macOS : décompresse le paquet `TitanFox.app` de l'archive dans `dest`,
+/// avec son arborescence et ses droits d'exécution.
+pub fn extract_app_bundle(zip_bytes: &[u8], dest: &Path) -> Result<Vec<PathBuf>> {
+    let _ = fs::remove_dir_all(dest);
+    fs::create_dir_all(dest)?;
+    let mut archive = zip::ZipArchive::new(Cursor::new(zip_bytes)).context("archive illisible")?;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index)?;
+        // `enclosed_name` refuse les chemins qui sortiraient du dossier ;
+        // seul le paquet est extrait (pas « __MACOSX/ » ni les « ._* »).
+        let Some(relative) = entry.enclosed_name() else { continue };
+        let in_bundle = relative.components().next().is_some_and(|part| part.as_os_str() == APP_BUNDLE);
+        let resource_fork = relative.file_name().is_some_and(|name| name.to_string_lossy().starts_with("._"));
+        if !in_bundle || resource_fork {
+            continue;
+        }
+        let path = dest.join(&relative);
+        if entry.is_dir() {
+            fs::create_dir_all(&path)?;
+            continue;
+        }
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        if entry.is_symlink() {
+            // Lien relatif interne au paquet (cadres d'application) ; un lien
+            // absolu ou qui remonte hors du paquet est ignoré.
+            let mut target = String::new();
+            entry.read_to_string(&mut target)?;
+            let inside = !target.starts_with('/') && relative.parent().is_some_and(|dir| {
+                let depth = dir.components().count() as isize;
+                let ups = target.split('/').filter(|part| *part == "..").count() as isize;
+                ups < depth
+            });
+            #[cfg(unix)]
+            if inside {
+                std::os::unix::fs::symlink(&target, &path)?;
+            }
+            #[cfg(not(unix))]
+            let _ = inside;
+            continue;
+        }
+        let mut out = fs::File::create(&path)?;
+        std::io::copy(&mut entry, &mut out)?;
+        #[cfg(unix)]
+        if let Some(mode) = entry.unix_mode() {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode & 0o777))?;
+        }
+    }
+    let bundle = dest.join(APP_BUNDLE);
+    if !shell_path(&bundle.join("Contents/MacOS")).is_file() {
+        bail!("l'archive ne contient pas {APP_BUNDLE}");
+    }
+    Ok(vec![bundle])
+}
+
 /// Met les fichiers préparés à la place des anciens. Un exécutable en cours
 /// d'utilisation ne peut pas être remplacé sous Windows, mais il peut être
-/// renommé : l'ancien devient `*.old`, supprimé au démarrage suivant.
+/// renommé : l'ancien devient `*.old`, supprimé au démarrage suivant. Sous
+/// macOS, c'est le paquet TitanFox.app entier qui est remplacé.
 pub fn apply(staged: &[PathBuf], install_dir: &Path) -> Result<()> {
+    if let [bundle] = staged
+        && bundle.is_dir()
+    {
+        let target = crate::profile::app_bundle(install_dir).context("paquet TitanFox.app introuvable")?;
+        return replace_bundle(bundle, &target);
+    }
     let mut done: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
     let result = (|| -> Result<()> {
         for file in staged {
@@ -450,14 +560,60 @@ pub fn apply(staged: &[PathBuf], install_dir: &Path) -> Result<()> {
     result
 }
 
+/// macOS : met le nouveau paquet à la place de l'ancien. Une application
+/// en service peut être déplacée : l'ancien paquet est gardé de côté
+/// (caché, voir [`bundle_backup`]) jusqu'au démarrage suivant.
+fn replace_bundle(new: &Path, target: &Path) -> Result<()> {
+    let backup = bundle_backup(target).context("paquet sans nom")?;
+    let _ = fs::remove_dir_all(&backup);
+    fs::rename(target, &backup).with_context(|| format!("{} n'a pas pu être remplacé", target.display()))?;
+    // Même volume en général ; sinon, copie.
+    let moved = fs::rename(new, target).or_else(|_| copy_dir(new, target));
+    if let Err(error) = moved {
+        let _ = fs::remove_dir_all(target);
+        let _ = fs::rename(&backup, target);
+        return Err(error).context("installation du nouveau paquet TitanFox.app");
+    }
+    Ok(())
+}
+
+/// Ancien paquet gardé à côté du nouveau : `.TitanFox.app.old` (caché).
+fn bundle_backup(bundle: &Path) -> Option<PathBuf> {
+    let name = bundle.file_name()?.to_string_lossy().into_owned();
+    Some(bundle.with_file_name(format!(".{name}.old")))
+}
+
+/// Copie récursive (droits compris), liens symboliques recopiés tels quels.
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let (source, target) = (entry.path(), to.join(entry.file_name()));
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_dir(&source, &target)?;
+        } else if kind.is_symlink() {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(fs::read_link(&source)?, &target)?;
+        } else {
+            fs::copy(&source, &target)?;
+        }
+    }
+    Ok(())
+}
+
 fn old_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(".old");
     PathBuf::from(name)
 }
 
-/// Supprime les anciens exécutables laissés par une mise à jour précédente.
+/// Supprime les anciens exécutables (ou l'ancien paquet macOS) laissés par
+/// une mise à jour précédente.
 pub fn cleanup(install_dir: &Path) {
+    if let Some(backup) = crate::profile::app_bundle(install_dir).and_then(|bundle| bundle_backup(&bundle)) {
+        let _ = fs::remove_dir_all(backup);
+    }
     let Ok(entries) = fs::read_dir(install_dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
@@ -492,7 +648,8 @@ pub fn staged(staging: &Path) -> Option<(Version, Vec<PathBuf>)> {
         .ok()?
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| path.is_file() && path.file_name().is_some_and(|name| name != STAGED_MARKER))
+        // Des fichiers, ou le paquet TitanFox.app (macOS).
+        .filter(|path| path.file_name().is_some_and(|name| name != STAGED_MARKER))
         .collect();
     files.sort();
     Some((version, files))
@@ -724,6 +881,102 @@ mod tests {
         assert_eq!(fs::read(install.join("titanfox.exe")).unwrap(), b"new");
         assert!(!staging.exists());
         assert_eq!(shell_path(&install), install.join(format!("titanfox{}", std::env::consts::EXE_SUFFIX)));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn release(version: &str, with_asset: bool) -> Release {
+        Release {
+            version: v(version),
+            name: format!("TitanFox {version}"),
+            body: String::new(),
+            date: String::new(),
+            prerelease: false,
+            page_url: String::new(),
+            asset: with_asset.then(|| Asset {
+                name: "TitanFox-macos-arm64.zip".into(),
+                url: format!("https://example.test/{version}.zip"),
+                size: 1,
+                digest: None,
+            }),
+        }
+    }
+
+    #[test]
+    fn versions_not_built_for_this_system_wait() {
+        // 0.6.0 n'a pas (encore) d'archive pour ce système : la proposition
+        // est 0.5.10, et les notes de 0.5.9 (sautée) restent avec elle.
+        let mut releases = vec![release("0.6.0", false), release("0.5.10", true), release("0.5.9", false)];
+        keep_installable(&mut releases);
+        let versions: Vec<_> = releases.iter().map(|r| r.version.to_string()).collect();
+        assert_eq!(versions, ["0.5.10", "0.5.9"]);
+
+        let mut none = vec![release("0.6.0", false)];
+        keep_installable(&mut none);
+        assert!(none.is_empty(), "rien à installer : pas de proposition");
+    }
+
+    /// Archive comme celle de `ditto -c -k --keepParent TitanFox.app`.
+    fn mac_zip() -> Vec<u8> {
+        use zip::write::SimpleFileOptions;
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let exec = SimpleFileOptions::default().unix_permissions(0o755);
+        let plain = SimpleFileOptions::default().unix_permissions(0o644);
+        writer.add_directory("TitanFox.app/Contents/MacOS/", plain).unwrap();
+        writer.start_file("TitanFox.app/Contents/MacOS/titanfox", exec).unwrap();
+        writer.write_all(b"new shell").unwrap();
+        writer.start_file("TitanFox.app/Contents/Info.plist", plain).unwrap();
+        writer.write_all(b"<plist/>").unwrap();
+        writer.start_file("TitanFox.app/Contents/Resources/._TitanFox.icns", plain).unwrap();
+        writer.write_all(b"fork").unwrap();
+        writer.start_file("__MACOSX/TitanFox.app/._Info.plist", plain).unwrap();
+        writer.write_all(b"fork").unwrap();
+        writer.add_symlink("TitanFox.app/Contents/Current", "MacOS", plain).unwrap();
+        writer.add_symlink("TitanFox.app/Contents/Escape", "../../../etc", plain).unwrap();
+        writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn mac_bundle_is_extracted_whole() {
+        let dir = temp("mac-extract");
+        let staging = dir.join("staging");
+        let files = extract_app_bundle(&mac_zip(), &staging).unwrap();
+        let bundle = staging.join("TitanFox.app");
+        assert_eq!(files, std::slice::from_ref(&bundle));
+        assert_eq!(fs::read(bundle.join("Contents/MacOS/titanfox")).unwrap(), b"new shell");
+        assert!(bundle.join("Contents/Info.plist").is_file());
+        assert!(!bundle.join("Contents/Resources/._TitanFox.icns").exists(), "pas de fourches de ressources");
+        assert!(!staging.join("__MACOSX").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(bundle.join("Contents/MacOS/titanfox")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o111, 0o111, "le shell reste exécutable");
+            assert_eq!(fs::read_link(bundle.join("Contents/Current")).unwrap(), Path::new("MacOS"));
+            assert!(fs::symlink_metadata(bundle.join("Contents/Escape")).is_err(), "lien vers l'extérieur ignoré");
+        }
+        assert!(extract_app_bundle(&zip_with(&[("TitanFox.app/Contents/Info.plist", b"x")]), &dir.join("s2")).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn mac_bundle_is_replaced_and_old_one_cleaned_up() {
+        let dir = temp("mac-apply");
+        let install = dir.join("Applications/TitanFox.app/Contents/MacOS");
+        fs::create_dir_all(&install).unwrap();
+        fs::write(install.join("titanfox"), b"old").unwrap();
+        let staging = dir.join("staging");
+        extract_app_bundle(&mac_zip(), &staging).unwrap();
+        mark_staged(&staging, &v("0.6.0")).unwrap();
+
+        assert_eq!(apply_staged(&staging, &install, &v("0.5.9")).unwrap(), Some(v("0.6.0")));
+        assert_eq!(fs::read(shell_path(&install)).unwrap(), b"new shell");
+        let backup = dir.join("Applications/.TitanFox.app.old");
+        assert_eq!(fs::read(backup.join("Contents/MacOS/titanfox")).unwrap(), b"old");
+        assert!(!staging.exists());
+
+        cleanup(&install);
+        assert!(!backup.exists());
+        assert!(shell_path(&install).is_file());
         fs::remove_dir_all(dir).unwrap();
     }
 }

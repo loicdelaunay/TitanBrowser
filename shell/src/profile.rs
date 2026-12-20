@@ -13,6 +13,8 @@
 //!
 //! Si le dossier de l'exécutable n'est pas modifiable (installation dans
 //! « Program Files »), les données vont dans le dossier de l'utilisateur.
+//! Sous macOS, elles y vont toujours : le paquet `TitanFox.app` est remplacé
+//! en entier à chaque mise à jour.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -48,7 +50,7 @@ impl Profile {
         if let Some(dir) = std::env::var_os("TITANFOX_PROFILE_DIR").filter(|d| !d.is_empty()) {
             return Self::in_dir(Path::new(&dir));
         }
-        if let Some(exe_dir) = exe_dir() {
+        if let Some(exe_dir) = exe_dir().filter(|dir| app_bundle(dir).is_none()) {
             let portable = Self::portable(&exe_dir);
             if is_writable(&portable.data_dir) {
                 return portable;
@@ -66,6 +68,15 @@ pub fn exe_dir() -> Option<PathBuf> {
     std::env::current_exe().ok()?.parent().map(Path::to_path_buf)
 }
 
+/// Paquet d'application macOS (`…/TitanFox.app`) dont `exe_dir` est le
+/// dossier `Contents/MacOS`.
+pub fn app_bundle(exe_dir: &Path) -> Option<PathBuf> {
+    let contents = exe_dir.parent()?;
+    let bundle = contents.parent()?;
+    (exe_dir.file_name()? == "MacOS" && contents.file_name()? == "Contents" && bundle.extension()? == "app")
+        .then(|| bundle.to_path_buf())
+}
+
 /// Dossier des données d'application de l'utilisateur.
 fn user_data_dir() -> PathBuf {
     let base = if cfg!(windows) {
@@ -81,7 +92,7 @@ fn user_data_dir() -> PathBuf {
 }
 
 /// Le dossier existe (ou peut être créé) et on peut y écrire.
-fn is_writable(dir: &Path) -> bool {
+pub fn is_writable(dir: &Path) -> bool {
     if fs::create_dir_all(dir).is_err() {
         return false;
     }
@@ -102,6 +113,17 @@ mod tests {
         assert_eq!(profile.data_dir, Path::new("D:/Apps/TitanFox/data"));
         assert_eq!(profile.logs_dir(), Path::new("D:/Apps/TitanFox/data/logs"));
         assert!(profile.portable);
+    }
+
+    #[test]
+    fn mac_bundle_is_recognised() {
+        assert_eq!(
+            app_bundle(Path::new("/Applications/TitanFox.app/Contents/MacOS")),
+            Some(PathBuf::from("/Applications/TitanFox.app"))
+        );
+        assert_eq!(app_bundle(Path::new("/Applications/TitanFox.app/Contents")), None);
+        assert_eq!(app_bundle(Path::new("D:/Apps/TitanFox")), None);
+        assert_eq!(app_bundle(Path::new("/opt/Contents/MacOS")), None);
     }
 
     #[test]
