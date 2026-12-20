@@ -245,6 +245,16 @@ data class AppSettings(
     /** Navigation privée : réglages propres (moteur, bloqueur, mode sombre, cookies, lecture automatique). */
     val privateOwnSettings: Boolean = false,
     val privateSettings: PrivatePrefs = PrivatePrefs(),
+    /**
+     * Onglets en arrière-plan gardés actifs (les autres dorment). Toutes les
+     * pages d'Android partagent un même fil de rendu : moins il y en a,
+     * plus la page affichée reste fluide.
+     */
+    val backgroundLivePages: Int = 2,
+    /** Mise en veille des onglets en arrière-plan après ce délai, en secondes (0 : jamais). */
+    val sleepBackgroundAfter: Int = 120,
+    /** Un onglet qui joue du son (musique, vidéo) n'est pas mis en veille. */
+    val keepPlayingTabsAwake: Boolean = true,
     /** Économie de mémoire automatique quand Android est en économie d'énergie. */
     val memorySaverAuto: Boolean = true,
     /** Masquer les barres en faisant défiler la page vers le bas. */

@@ -234,6 +234,13 @@ impl Browser {
 
     fn appearance_block(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Block {
         let settings = self.settings().clone();
+        let tab_hover = segmented(
+            "tab-hover",
+            &[(crate::settings::TabHover::Card, "Carte d'aperçu"), (crate::settings::TabHover::Tooltip, "Infobulle")],
+            settings.tab_hover,
+            theme,
+            Self::setter(cx, |this, hover, _, cx| this.update_settings(cx, |s| s.tab_hover = hover)),
+        );
         let mode = segmented(
             "theme-mode",
             &[(ThemeMode::System, "Système"), (ThemeMode::Light, "Clair"), (ThemeMode::Dark, "Sombre")],
@@ -328,10 +335,34 @@ impl Browser {
                 Row::new("Couleur", "« Système » reprend la couleur d'accentuation du système.")
                     .keywords("accent dynamique material you")
                     .wide(swatches),
+                Row::new(
+                    "Survol des onglets",
+                    "Carte d'aperçu tout de suite (page, mémoire, processeur), ou infobulle du titre après un court délai.",
+                )
+                .keywords("survol infobulle apercu carte onglet memoire processeur cpu ram")
+                .control(tab_hover),
+                Row::new("Croix des onglets seulement au survol", "Le titre va jusqu'au bout de l'onglet ; la croix apparaît sous la souris.")
+                    .keywords("croix fermer onglet survol titre")
+                    .control(switch("tab-close-on-hover", settings.tab_close_on_hover, theme).on_click(cx.listener(
+                        |this, _: &ClickEvent, _, cx| this.update_settings(cx, |s| s.tab_close_on_hover = !s.tab_close_on_hover),
+                    ))),
             ],
             advanced: vec![
                 Row::new("Style de palette", "Manière de dériver les teintes de la couleur.").keywords("variante").wide(styles),
                 Row::new("Contraste", "Renforce l'écart entre le texte et le fond.").keywords("accessibilite lisibilite").control(contrast),
+                Row::new("Carte des onglets : aperçu de la page", "Image de la page, prise quand l'onglet est affiché.")
+                    .keywords("apercu image miniature onglet")
+                    .control(switch("tab-hover-preview", settings.tab_hover_preview, theme).on_click(cx.listener(
+                        |this, _: &ClickEvent, _, cx| this.update_settings(cx, |s| s.tab_hover_preview = !s.tab_hover_preview),
+                    ))),
+                Row::new(
+                    "Carte des onglets : mémoire et processeur",
+                    "Ressources du processus de la page (moteur WebView2) ; plusieurs onglets d'un même site peuvent le partager.",
+                )
+                .keywords("memoire ram processeur cpu onglet")
+                .control(switch("tab-hover-resources", settings.tab_hover_resources, theme).on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| this.update_settings(cx, |s| s.tab_hover_resources = !s.tab_hover_resources),
+                ))),
             ],
         }
     }
@@ -1355,6 +1386,21 @@ impl Browser {
                 Row::new("Sites autorisés", "Le bloqueur ne bloque rien sur ces sites.")
                     .keywords("exception liste blanche autoriser")
                     .wide(exceptions),
+                Row::new(
+                    "Moteur du bloqueur",
+                    "« Intégré au moteur » : WebView2 bloque lui-même, sans interroger TitanFox à chaque requête ; \
+                     une page lourde ne ralentit plus les autres onglets. « TitanFox » : chaque requête est jugée \
+                     par TitanFox, avec toutes les règles des listes (si un site se comporte mal). Les fenêtres \
+                     privées utilisent TitanFox. Redémarre le moteur.",
+                )
+                .keywords("bloqueur moteur integre rapide declarativenetrequest ublock lite compatibilite lenteur webview2")
+                .wide(segmented(
+                    "adblock-engine",
+                    &crate::settings::AdblockEngine::ALL,
+                    settings.adblock_engine,
+                    theme,
+                    Self::setter(cx, |this, kind, window, cx| this.set_adblock_engine(kind, window, cx)),
+                )),
             ],
         }
     }

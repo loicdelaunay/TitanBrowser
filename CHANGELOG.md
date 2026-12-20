@@ -3,6 +3,26 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.9 — 2026-12-20
+
+Une page lourde ne fige plus les autres onglets sur téléphone : moins de
+pages restent actives en arrière-plan et les onglets inactifs s'endorment,
+réglable dans *Performances*. Sur ordinateur, le bloqueur passe dans le
+moteur lui-même : une page lourde ne fait plus attendre les autres onglets.
+Survoler un onglet montre
+tout de suite une carte avec l'aperçu de la page, sa mémoire et son
+processeur, et la croix des onglets peut n'apparaître qu'au survol.
+
+### Nouveautés
+- Ordinateur : carte au survol des onglets, sans délai : titre, adresse, aperçu de la page, mémoire et processeur de l'onglet (processus de WebView2, avec le nombre d'onglets qui le partagent). *Réglages › Apparence › Survol des onglets* : carte ou infobulle ; en *Avancé*, aperçu et ressources à afficher ou non.
+- Ordinateur : « Croix des onglets seulement au survol » (*Apparence*) : le titre va jusqu'au bout de l'onglet.
+- Ordinateur : bloqueur intégré au moteur (WebView2) : les listes sont converties en une extension `declarativeNetRequest`, comme uBlock Origin Lite, et le moteur bloque lui-même, sans demander à TitanFox pour chaque requête. *Bloqueur de publicités › Avancé › Moteur du bloqueur* : « Intégré au moteur (rapide) » (par défaut) ou « TitanFox (compatibilité) » ; retour automatique au mode TitanFox si le moteur refuse l'extension, et toujours en navigation privée.
+- Android : *Réglages › Performances* : mise en veille des onglets en arrière-plan après 30 s, 2 min (par défaut), 5 min, 10 min ou jamais ; en *Avancé*, le nombre d'onglets gardés actifs en arrière-plan (2 par défaut, 5 avant) et « Garder éveillés les onglets qui jouent du son ».
+
+### Corrections
+- Android : toutes les pages d'Android partagent un même fil de rendu ; jusqu'à 5 pages lourdes restaient actives en arrière-plan et ralentissaient celle affichée. Un onglet qui a encore une fenêtre de connexion ouverte n'est plus endormi.
+- Ordinateur : la vérification de chaque requête par le bloqueur ne copie plus tous les réglages de confidentialité et ignore ce qui ne passe pas par le réseau : moins d'attente quand une page lourde charge des centaines de ressources.
+
 ## 0.5.8 — 2026-12-18
 
 Les fenêtres publicitaires ne s'ouvrent plus du tout : le bloqueur les

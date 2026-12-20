@@ -159,6 +159,9 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Étiquettes : la version d'essai porte le numéro de la dernière version publiée.
+          fetch-depth: 0
 
       - name: Toolchain Rust
         run: rustup show
@@ -172,7 +175,10 @@ jobs:
 
       - name: Application TitanFox.app
         run: |
-          version=$(grep -m1 '^version' shell/Cargo.toml | cut -d'"' -f2)
+          # Dernière version publiée (v0.5.8 → 0.5.8), sinon celle de shell/Cargo.toml.
+          # (les étiquettes sont posées sur main, pas forcément dans l'historique de develop).
+          version=$(git tag --list 'v[0-9]*' --sort=-v:refname | head -1 | sed 's/^v//')
+          [ -n "$version" ] || version=$(grep -m1 '^version' shell/Cargo.toml | cut -d'"' -f2)
           bash .github/scripts/macos_app.sh "$version-test" dist target/release/titanfox
           (cd dist && ditto -c -k --keepParent TitanFox.app ../TitanFox-macos-test.zip)
 

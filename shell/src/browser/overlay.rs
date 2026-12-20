@@ -254,6 +254,7 @@ impl Browser {
             self.permission_rect.get(),
             self.tooltip_rect.get(),
             self.update_toast_rect.get(),
+            self.hover_card_rect.get(),
         ]
         .into_iter()
         .flatten()

@@ -5,3 +5,6 @@
 /server/**/bin/
 /server/**/obj/
 /server/**/TestResults/
+
+# Copies de travail temporaires des agents (Claude Code)
+.claude/worktrees/

@@ -24,6 +24,7 @@ mod side_panel;
 mod sync_ui;
 mod tools;
 mod updates_page;
+mod hover_card;
 mod user_filters;
 
 use std::cell::{Cell, RefCell};
@@ -617,6 +618,10 @@ pub struct Browser {
     dragging_payload: Rc<RefCell<Option<DragPayload>>>,
     /// Positions mesurées des onglets et en-têtes de groupes (pour dépôt inter-fenêtres).
     tab_slot_bounds: Rc<RefCell<Vec<TabSlotRect>>>,
+    /// Carte au survol des onglets : onglet survolé, aperçus et mesures.
+    hover_cards: hover_card::HoverCards,
+    /// Place de la carte au survol (découpée dans la fenêtre des pages).
+    hover_card_rect: Rc<Cell<Option<Rect>>>,
     /// Fermeture provoquée par le transfert du dernier onglet vers une autre fenêtre.
     closing_for_merge: bool,
     /// Glisser-déposer d'un favori dans la barre.
@@ -915,6 +920,8 @@ impl Browser {
             external_tab_drop: None,
             dragging_payload: Rc::default(),
             tab_slot_bounds: Rc::default(),
+            hover_cards: hover_card::HoverCards::default(),
+            hover_card_rect: Rc::default(),
             closing_for_merge: false,
             bar_drop: None,
             private_permissions: HashMap::new(),
@@ -1398,6 +1405,8 @@ impl Browser {
                 if self.settings().webview_extensions {
                     env.push((titanfox_ipc::ENV_EXTENSIONS, "1".to_owned()));
                 }
+                let native = self.settings().adblock_engine == crate::settings::AdblockEngine::Native;
+                env.push((titanfox_ipc::ENV_ADBLOCK_NATIVE, if native { "1" } else { "0" }.to_owned()));
                 let flags = self.settings().engine_flags_env();
                 if !flags.is_empty() {
                     env.push((titanfox_ipc::ENV_ENGINE_FLAGS, flags));
@@ -1533,6 +1542,31 @@ impl Browser {
             tab.can_go_forward = false;
         }
         self.spawn_engine(window, cx);
+    }
+
+    /// Change le moteur du bloqueur. Les moteurs WebView2 de toutes les
+    /// fenêtres partagent le même profil, donc la même extension du bloqueur
+    /// intégré : ils redémarrent tous pour appliquer le même mode.
+    fn set_adblock_engine(&mut self, kind: crate::settings::AdblockEngine, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings().adblock_engine == kind {
+            return;
+        }
+        self.update_settings(cx, |s| s.adblock_engine = kind);
+        if self.settings().engine == EngineKind::System {
+            self.restart_engine(window, cx);
+        }
+        let me = self.window_id;
+        for other in cx.windows().into_iter().filter_map(|w| w.downcast::<Browser>()) {
+            if other.read(cx).ok().and_then(|b| b.window_id) == me {
+                continue;
+            }
+            let _ = other.update(cx, |browser, window, cx| {
+                browser.settings.settings.adblock_engine = kind;
+                if browser.settings().engine == EngineKind::System && !browser.is_private() {
+                    browser.restart_engine(window, cx);
+                }
+            });
+        }
     }
 
     /// Réglages du moteur qui ne dépendent pas d'un onglet.
@@ -1867,6 +1901,8 @@ impl Browser {
             EngineMsg::EvalResult { request, result } => {
                 self.on_engine_result(request, result, window, cx)
             },
+            EngineMsg::TabPreview { id, jpeg } => self.on_tab_preview(id, &jpeg, cx),
+            EngineMsg::TabStats { stats } => self.on_tab_stats(stats, cx),
             EngineMsg::ScreenshotResult { request, result } => {
                 self.on_engine_result(request, result, window, cx)
             },

@@ -56,7 +56,7 @@ private val SECTIONS = listOf(
     Section("permissions", R.drawable.ic_shield_lock, "Autorisations des sites", "Caméra, micro, position, par site"),
     Section("downloads", R.drawable.ic_download, "Téléchargements", "Segments, téléchargements simultanés, dossier"),
     Section("reader", R.drawable.ic_description, "Mode lecture", "Thème, taille du texte, sites ouverts en lecture"),
-    Section("performance", R.drawable.ic_memory, "Performances", "Économie de mémoire"),
+    Section("performance", R.drawable.ic_memory, "Performances", "Onglets en arrière-plan, économie de mémoire"),
     Section("updates", R.drawable.ic_update, "Mises à jour", "Vérification automatique"),
     Section("about", R.drawable.ic_info, "À propos", "Version, licence"),
 )
@@ -627,18 +627,52 @@ private fun PrivacySection(model: AppModel, s: AppSettings, update: ((AppSetting
 
 @Composable
 private fun PerformanceSection(model: AppModel, s: AppSettings, update: ((AppSettings) -> AppSettings) -> Unit) {
-    Group(null) {
+    Group("Onglets en arrière-plan") {
+        ChoiceRow("Mise en veille après", SLEEP_CHOICES, s.sleepBackgroundAfter) { v -> update { it.copy(sleepBackgroundAfter = v) } }
+        Text(
+            "Toutes les pages d'Android partagent un même fil de rendu : une page lourde laissée active ralentit celle que vous " +
+                "regardez. Un onglet endormi garde son historique et se recharge quand vous y revenez.",
+            Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         SwitchRow(
             "Économie de mémoire automatique",
             if (model.browser.memorySaver) {
-                "Active maintenant (économie d'énergie) : 2 pages gardées en mémoire au lieu de 6, les autres onglets dorment."
+                "Active maintenant (économie d'énergie) : un seul onglet en arrière-plan reste actif, mise en veille après 30 secondes."
             } else {
-                "Quand Android est en économie d'énergie : 2 pages gardées en mémoire au lieu de 6, les autres onglets dorment."
+                "Quand Android est en économie d'énergie : un seul onglet en arrière-plan reste actif, mise en veille après 30 secondes."
             },
             s.memorySaverAuto,
         ) { v -> update { it.copy(memorySaverAuto = v) } }
     }
+    AdvancedGroup {
+        ChoiceRow("Onglets gardés actifs en arrière-plan", LIVE_PAGES_CHOICES, s.backgroundLivePages) { v -> update { it.copy(backgroundLivePages = v) } }
+        SwitchRow(
+            "Garder éveillés les onglets qui jouent du son",
+            "Musique ou vidéo en cours : l'onglet ne s'endort pas (sauf en mémoire basse)",
+            s.keepPlayingTabsAwake,
+        ) { v -> update { it.copy(keepPlayingTabsAwake = v) } }
+    }
 }
+
+/** Délais de mise en veille des onglets en arrière-plan, en secondes. */
+private val SLEEP_CHOICES = listOf(
+    30 to "30 secondes",
+    120 to "2 minutes (recommandé)",
+    300 to "5 minutes",
+    600 to "10 minutes",
+    0 to "Jamais",
+)
+
+/** Onglets en arrière-plan gardés actifs. */
+private val LIVE_PAGES_CHOICES = listOf(
+    0 to "Aucun : seul l'onglet affiché",
+    1 to "1",
+    2 to "2 (recommandé)",
+    3 to "3",
+    5 to "5 (plus de mémoire, moins fluide)",
+)
 
 @Composable
 private fun UpdatesSection(model: AppModel, s: AppSettings, update: ((AppSettings) -> AppSettings) -> Unit) {

@@ -8,6 +8,7 @@
 ## Plateformes
 - Par défaut, chaque Release ne construit que Windows (et le serveur de synchronisation, Windows et Linux).
 - macOS (aperçu) seulement sur demande explicite (« build pour macOS ») : fusionner dans `main` avec `git merge --no-ff develop` et un message contenant `[macos]`. Le job s'ajoute à la Release sans la bloquer.
+- macOS pour une version déjà publiée (rien de nouveau à publier) : lancer à la main le workflow `Release` sur `develop` avec `macos=true` et `existing_tag=vX.Y.Z` ; l'application est compilée depuis le code de cette étiquette et ajoutée à sa Release.
 - Android (application dédiée, dossier `android/`) seulement sur demande explicite (« build pour Android ») : comme macOS, `git merge --no-ff develop` avec `[android]` dans le message (les deux peuvent se cumuler). L'APK s'ajoute à la Release sans la bloquer ; il faut les secrets `ANDROID_KEYSTORE` et `ANDROID_KEYSTORE_PASSWORD` (voir `android/README.md`).
 
 ## Versions

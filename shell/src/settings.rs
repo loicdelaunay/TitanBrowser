@@ -10,6 +10,17 @@ pub use titanfox_ipc::{DarkModeMode, FingerprintLevel, PerformanceConfig, Privac
 use crate::platform::GpuPreference;
 use crate::theme::{ColorSource, Contrast, Density, ThemeMode, ThemeStyle};
 
+/// Survol d'un onglet : carte d'aperçu ou infobulle simple.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabHover {
+    /// Carte immédiate : titre, adresse, aperçu de la page, mémoire et processeur.
+    #[default]
+    Card,
+    /// Infobulle du titre, après un court délai.
+    Tooltip,
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TabLayout {
@@ -82,6 +93,23 @@ pub enum EngineKind {
 
 impl EngineKind {
     pub const ALL: [(Self, &'static str); 2] = [(Self::System, "WebView du système"), (Self::Servo, "Servo")];
+}
+
+/// Qui applique le bloqueur de publicités avec le WebView du système.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdblockEngine {
+    /// Le moteur lui-même : TitanFox lui confie ses listes sous forme
+    /// d'extension (`declarativeNetRequest`, comme uBlock Origin Lite).
+    #[default]
+    Native,
+    /// TitanFox juge chaque requête (adblock-rust).
+    Compat,
+}
+
+impl AdblockEngine {
+    pub const ALL: [(Self, &'static str); 2] =
+        [(Self::Native, "Intégré au moteur (rapide)"), (Self::Compat, "TitanFox (compatibilité)")];
 }
 
 /// Quand afficher la barre de favoris.
@@ -379,6 +407,8 @@ pub struct Settings {
     pub engine: EngineKind,
     /// Extensions du dossier `extensions` du profil (WebView du système).
     pub webview_extensions: bool,
+    /// Moteur du bloqueur avec le WebView du système (propre à cet appareil).
+    pub adblock_engine: AdblockEngine,
     /// Identifiants des extensions épinglées dans la barre d'outils.
     pub pinned_extensions: Vec<String>,
     /// Zoom des pages sans zoom propre (1.0 = 100 %).
@@ -389,6 +419,14 @@ pub struct Settings {
     pub download_dir: Option<String>,
     /// Demander où enregistrer chaque fichier (sinon, le dossier des téléchargements).
     pub download_ask: bool,
+    /// Survol d'un onglet : carte d'aperçu (par défaut) ou infobulle simple.
+    pub tab_hover: TabHover,
+    /// Carte au survol : aperçu de la page.
+    pub tab_hover_preview: bool,
+    /// Carte au survol : mémoire et processeur de l'onglet.
+    pub tab_hover_resources: bool,
+    /// Croix de fermeture seulement au survol : le titre prend toute la largeur.
+    pub tab_close_on_hover: bool,
     /// Navigateur annoncé aux sites (agent utilisateur et indices client).
     pub user_agent: titanfox_ipc::UserAgentPreset,
     /// Agent utilisateur complet du préréglage « Personnalisé ».
@@ -468,11 +506,16 @@ impl Default for Settings {
             inspector_height: 0.4,
             engine: EngineKind::default(),
             webview_extensions: false,
+            adblock_engine: AdblockEngine::default(),
             pinned_extensions: Vec::new(),
             default_zoom: 1.0,
             zoom_per_site: true,
             download_dir: None,
             download_ask: false,
+            tab_hover: TabHover::Card,
+            tab_hover_preview: true,
+            tab_hover_resources: true,
+            tab_close_on_hover: false,
             user_agent: titanfox_ipc::UserAgentPreset::Chrome,
             custom_user_agent: String::new(),
             web_payments: false,

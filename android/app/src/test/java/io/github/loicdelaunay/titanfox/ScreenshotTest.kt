@@ -542,6 +542,16 @@ class ScreenshotTest {
 
     @Test
     @Config(qualifiers = "w841dp-h701dp-xhdpi")
+    fun unfolded_settings_performance() {
+        val ui = UiState().apply { screen = Screen.SETTINGS; settingsSection = "performance" }
+        show(model(AppSettings(sleepBackgroundAfter = 300, backgroundLivePages = 1)), ui = ui)
+        compose.onNodeWithText("Avancé").performClick()
+        compose.waitForIdle()
+        shot("unfolded_settings_performance")
+    }
+
+    @Test
+    @Config(qualifiers = "w841dp-h701dp-xhdpi")
     fun unfolded_settings_privacy() {
         show(model(AppSettings(userAgent = "custom", customUserAgent = "Mozilla/5.0 (Test)")), ui = UiState().apply { screen = Screen.SETTINGS; settingsSection = "privacy" })
         shot("unfolded_settings_privacy")
