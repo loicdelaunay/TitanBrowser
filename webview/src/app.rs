@@ -58,6 +58,9 @@ use wry::{
 use crate::lists::ListCache;
 use crate::{popup, scripts};
 
+mod native_blocker;
+use native_blocker::{NativeBlocker, NativeEvent};
+
 /// Événements postés dans la boucle winit.
 pub enum UserEvent {
     Shell(ShellMsg),
@@ -89,6 +92,8 @@ pub enum UserEvent {
     SettingsPoll,
     /// Résultat lu (JSON d'une chaîne, ou `null` si pas encore prêt).
     SettingsResult(String),
+    /// Bloqueur intégré au moteur (extension `declarativeNetRequest`).
+    Native(NativeEvent),
 }
 
 /// Lecture ou écriture des réglages synchronisés d'une extension.
@@ -245,6 +250,10 @@ struct Shared {
     https_upgraded: RefCell<HashMap<TabId, String>>,
     /// Hôtes ayant échoué en HTTPS durant cette session (évite une boucle de redirection).
     https_fallback_hosts: RefCell<HashSet<String>>,
+    /// Bloqueur intégré au moteur demandé (voir `native_blocker`) ; actif :
+    /// les WebView ne soumettent plus à `on_request` que leurs pages.
+    native_wanted: bool,
+    native_fast: Cell<bool>,
 }
 
 impl Shared {
@@ -294,6 +303,12 @@ impl Shared {
                 || raw_source == "about:blank"
                 || self.documents.borrow().get(&id).is_some_and(|document| *document == url)
                 || page == url);
+        // Bloqueur intégré au moteur : Chromium juge lui-même les ressources et
+        // les cadres ; restent ici les pages (sites bloqués) et l'onglet inspecté.
+        let native = self.native_fast.get();
+        if native && !main_frame && self.network_capture.get() != Some(id) {
+            return;
+        }
         // Site bloqué en entier (« Bloquer ce site », listes de sites
         // dangereux) : la page de TitanFox remplace la sienne.
         if main_frame && method.eq_ignore_ascii_case("GET") && self.blocker.borrow().should_block_document(&url) {
@@ -400,6 +415,10 @@ impl Shared {
                     let _ = args.SetResponse(&response);
                 }
             }
+        }
+        // Déjà compté par l'extension du bloqueur intégré.
+        if native {
+            return;
         }
         let count = {
             let mut blocked = self.blocked.borrow_mut();
@@ -668,6 +687,12 @@ fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) 
     let ipc_proxy = shared.proxy.clone();
     let nav_proxy = shared.proxy.clone();
     let theme = if shared.dark.get() { wry::Theme::Dark } else { wry::Theme::Light };
+    // Compteur du bouclier avec le bloqueur intégré au moteur (voir `native_blocker`).
+    let builder = if shared.native_wanted {
+        builder.with_initialization_script(titanfox_pages::dnr::PAGE_COUNTER_SCRIPT)
+    } else {
+        builder
+    };
     builder
         .with_devtools(true)
         .with_incognito(shared.private)
@@ -689,6 +714,8 @@ fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) 
                 ipc_shared.send(&EngineMsg::PwaThemeColor { id, color });
             } else if let Some(selector) = body.strip_prefix("__tf_pick:") {
                 ipc_shared.send(&EngineMsg::ElementPicked { id, selector: selector.to_owned() });
+            } else if let Some(hosts) = body.strip_prefix(titanfox_pages::dnr::BLOCKED_MESSAGE_PREFIX) {
+                ipc_shared.count_native_blocked(id, hosts);
             } else if let Some(rest) = body.strip_prefix("__tf_dark_report:") {
                 let mut parts = rest.split('|');
                 if let (Some(host), Some(dark_s), Some(applied_s), Some(af_s)) =
@@ -1163,6 +1190,8 @@ struct Engine {
     openers: HashMap<TabId, TabId>,
     /// Extensions déjà synchronisées avec le profil WebView2.
     extensions_synced: bool,
+    /// Bloqueur intégré au moteur (extension `declarativeNetRequest`).
+    native: NativeBlocker,
     active: Option<TabId>,
     visible: bool,
     dark: bool,
@@ -1223,8 +1252,11 @@ impl Engine {
             dark_mode: RefCell::default(),
             https_upgraded: RefCell::default(),
             https_fallback_hosts: RefCell::default(),
+            native_wanted: config.adblock_native && !config.private,
+            native_fast: Cell::new(false),
         });
         shared.send(&EngineMsg::Ready { gpu: String::new(), engine: format!("WebView2 {version}"), native_ui: true });
+        let native = NativeBlocker::new(&config);
         Ok(Self {
             config,
             window,
@@ -1247,6 +1279,7 @@ impl Engine {
             popup_windows: HashMap::new(),
             openers: HashMap::new(),
             extensions_synced: false,
+            native,
             active: None,
             visible: false,
             dark: false,
@@ -1367,7 +1400,10 @@ impl Engine {
             .with_visible(visible)
             .with_focused(false)
             .with_additional_browser_args(args);
-        if extensions_enabled {
+        // Extensions prises en charge par tous les moteurs du profil (WebView2
+        // refuse deux options différentes sur un même dossier de données) :
+        // celles de l'utilisateur et celle du bloqueur intégré.
+        if !self.config.private {
             builder = builder.with_browser_extensions_enabled(true);
         }
         let webview = builder.build_as_child(&*self.window).map_err(|e| format!("création de la WebView : {e}"))?;
@@ -1379,6 +1415,8 @@ impl Engine {
             if extensions_enabled {
                 self.sync_extensions(&core);
             }
+            self.native_start(&core);
+            self.native_advance();
         }
         if let Err(error) = Self::attach_events(&self.shared, id, &core, &controller) {
             eprintln!("titanfox-webview : événements de l'onglet {id} : {error}");
@@ -1836,7 +1874,10 @@ impl Engine {
             .with_visible(visible)
             .with_focused(false)
             .with_additional_browser_args(args);
-        if extensions_enabled {
+        // Extensions prises en charge par tous les moteurs du profil (WebView2
+        // refuse deux options différentes sur un même dossier de données) :
+        // celles de l'utilisateur et celle du bloqueur intégré.
+        if !self.config.private {
             builder = builder.with_browser_extensions_enabled(true);
         }
         let webview = builder
@@ -1850,6 +1891,8 @@ impl Engine {
             if extensions_enabled {
                 self.sync_extensions(&core);
             }
+            self.native_start(&core);
+            self.native_advance();
         }
         self.attach_side_panel_events(id, &core, &controller);
         self.apply_side_panel_mode(&core, mobile);
@@ -1957,17 +2000,11 @@ impl Engine {
                 &mut token,
             );
             // Bloqueur de publicités également actif dans les panneaux latéraux.
-            // `DOCUMENT` (et non `ALL`) évite le blocage connu des Service Workers
-            // de WebView2 au démarrage à froid (YouTube, Twitter/X…).
-            let filter = HSTRING::from("*");
-            let _ = match core.cast::<ICoreWebView2_22>() {
-                Ok(core22) => core22.AddWebResourceRequestedFilterWithRequestSourceKinds(
-                    &filter,
-                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-                    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_DOCUMENT,
-                ),
-                Err(_) => core.AddWebResourceRequestedFilter(&filter, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL),
-            };
+            // Requêtes des documents seulement (pas des Service Workers : blocage
+            // connu de WebView2 au démarrage à froid, YouTube, Twitter/X…) ;
+            // pages seules avec le bloqueur intégré au moteur.
+            let fast = self.shared.native_fast.get();
+            let _ = native_blocker::add_request_filter(core, native_blocker::filter_context(fast));
             let shared = self.shared.clone();
             let synthetic_id = (1u64 << 62) | id;
             let _ = core.add_WebResourceRequested(
@@ -2083,7 +2120,8 @@ impl Engine {
             };
         }
 
-        let kept = Rc::new(RefCell::new(HashSet::<String>::new()));
+        // L'extension du bloqueur intégré n'est pas dans ce dossier : elle reste.
+        let kept = Rc::new(RefCell::new(HashSet::from([titanfox_pages::dnr::EXTENSION_ID.to_owned()])));
         if folders.is_empty() {
             prune_stale(&profile, kept);
             return;
@@ -2102,6 +2140,8 @@ impl Engine {
                         if result.is_ok()
                             && let Some(ext) = ext
                         {
+                            // Désactivée si les extensions ont été coupées (voir `native_start`).
+                            native_blocker::enable_if_disabled(&ext);
                             let mut id_pwstr = PWSTR::null();
                             if ext.Id(&mut id_pwstr).is_ok() {
                                 let runtime_id = take_pwstr(id_pwstr);
@@ -2296,7 +2336,7 @@ impl Engine {
             .with_browser_accelerator_keys(true)
             .with_default_context_menus(true)
             .with_additional_browser_args(args);
-        if self.config.extensions && !self.config.private {
+        if !self.config.private {
             builder = builder.with_browser_extensions_enabled(true);
         }
         match builder.build_as_child(&*self.window) {
@@ -2685,15 +2725,10 @@ impl Engine {
             // On utilise `DOCUMENT` (et non `ALL`) pour éviter le deadlock connu de
             // WebView2 sur l'initialisation des Service Workers au démarrage à froid
             // (ex. squelette YouTube figé sans rechargement manuel).
-            let filter = HSTRING::from("*");
-            match core.cast::<ICoreWebView2_22>() {
-                Ok(core22) => core22.AddWebResourceRequestedFilterWithRequestSourceKinds(
-                    &filter,
-                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-                    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_DOCUMENT,
-                )?,
-                Err(_) => core.AddWebResourceRequestedFilter(&filter, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?,
-            }
+            // Avec le bloqueur intégré au moteur, seules les pages passent par
+            // TitanFox (sauf l'onglet inspecté) : voir `native_blocker`.
+            let fast = shared_ref.native_fast.get() && shared_ref.network_capture.get() != Some(id);
+            native_blocker::add_request_filter(core, native_blocker::filter_context(fast))?;
             let shared = shared_ref.clone();
             core.add_WebResourceRequested(
                 &WebResourceRequestedEventHandler::create(Box::new(move |sender, args| {
@@ -2980,6 +3015,9 @@ impl Engine {
                 }
             },
             ShellMsg::Reload { id } => {
+                if self.native_defers_reload(id) {
+                    return;
+                }
                 if let Some(tab) = self.tabs.get(&id) {
                     let _ = unsafe { tab.core.Reload() };
                 }
@@ -3005,10 +3043,13 @@ impl Engine {
             },
             ShellMsg::SetAdblock { enabled, lists, user_filters } => {
                 let generation = self.shared.blocker.borrow_mut().configure(enabled);
+                self.native.set_adblock(enabled, generation);
                 if enabled {
                     let database = self.config.database.clone();
                     let proxy = self.proxy.clone();
-                    blocker::spawn_loader(
+                    // Bloqueur intégré au moteur : les mêmes listes deviennent une extension.
+                    let native_base = self.native.base_for_lists();
+                    blocker::spawn_loader_with_lists(
                         move || {
                             database.and_then(|path| {
                                 ListCache::open(&path)
@@ -3018,18 +3059,29 @@ impl Engine {
                         },
                         lists,
                         user_filters,
-                        move |filters, rules| {
+                        move |filters, rules, texts| {
                             let _ = proxy.send_event(UserEvent::Filters { filters: Box::new(filters), rules, generation });
+                            if let Some(base) = &native_base {
+                                let _ = proxy.send_event(UserEvent::Native(native_blocker::prepare(base, generation, texts)));
+                            }
                         },
                     );
                 } else {
                     self.shared.send(&EngineMsg::AdblockStatus { enabled: false, rules: 0 });
                 }
+                self.native_advance();
             },
-            ShellMsg::SetAdblockExceptions { hosts } => self.shared.blocker.borrow_mut().set_exceptions(hosts),
+            ShellMsg::SetAdblockExceptions { hosts } => {
+                self.native.set_exceptions(&hosts);
+                self.shared.blocker.borrow_mut().set_exceptions(hosts);
+                self.native_advance();
+            },
             // Pris en compte à la création de l'environnement (premier onglet).
             ShellMsg::SetSmoothScrolling { enabled } => self.smooth_scrolling = enabled,
-            ShellMsg::SetNetworkCapture { id } => self.shared.network_capture.set(id),
+            ShellMsg::SetNetworkCapture { id } => {
+                self.shared.network_capture.set(id);
+                self.native_capture_changed(id);
+            },
             ShellMsg::SetOcclusion { rects } => {
                 self.shell_holes = rects;
                 self.sync_holes();
@@ -3185,6 +3237,8 @@ impl Engine {
             ShellMsg::SetPrivacy(privacy) => {
                 *self.shared.privacy.borrow_mut() = privacy;
                 self.broadcast_runtime_state();
+                self.native.privacy_changed();
+                self.native_advance();
             },
             ShellMsg::SetUserAgent(config) => {
                 if self.user_agent != config {
@@ -3359,6 +3413,7 @@ impl Engine {
             UserEvent::SettingsPageLoaded => self.run_settings_script(),
             UserEvent::SettingsPoll => self.poll_settings(),
             UserEvent::SettingsResult(result) => self.on_settings_result(&result),
+            UserEvent::Native(event) => self.on_native_event(event),
             UserEvent::NewWindows | UserEvent::Shell(_) | UserEvent::ShellGone => {},
         }
     }

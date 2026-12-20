@@ -1405,6 +1405,8 @@ impl Browser {
                 if self.settings().webview_extensions {
                     env.push((titanfox_ipc::ENV_EXTENSIONS, "1".to_owned()));
                 }
+                let native = self.settings().adblock_engine == crate::settings::AdblockEngine::Native;
+                env.push((titanfox_ipc::ENV_ADBLOCK_NATIVE, if native { "1" } else { "0" }.to_owned()));
                 let flags = self.settings().engine_flags_env();
                 if !flags.is_empty() {
                     env.push((titanfox_ipc::ENV_ENGINE_FLAGS, flags));
@@ -1540,6 +1542,31 @@ impl Browser {
             tab.can_go_forward = false;
         }
         self.spawn_engine(window, cx);
+    }
+
+    /// Change le moteur du bloqueur. Les moteurs WebView2 de toutes les
+    /// fenêtres partagent le même profil, donc la même extension du bloqueur
+    /// intégré : ils redémarrent tous pour appliquer le même mode.
+    fn set_adblock_engine(&mut self, kind: crate::settings::AdblockEngine, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings().adblock_engine == kind {
+            return;
+        }
+        self.update_settings(cx, |s| s.adblock_engine = kind);
+        if self.settings().engine == EngineKind::System {
+            self.restart_engine(window, cx);
+        }
+        let me = self.window_id;
+        for other in cx.windows().into_iter().filter_map(|w| w.downcast::<Browser>()) {
+            if other.read(cx).ok().and_then(|b| b.window_id) == me {
+                continue;
+            }
+            let _ = other.update(cx, |browser, window, cx| {
+                browser.settings.settings.adblock_engine = kind;
+                if browser.settings().engine == EngineKind::System && !browser.is_private() {
+                    browser.restart_engine(window, cx);
+                }
+            });
+        }
     }
 
     /// Réglages du moteur qui ne dépendent pas d'un onglet.
