@@ -1355,6 +1355,21 @@ impl Browser {
                 Row::new("Sites autorisés", "Le bloqueur ne bloque rien sur ces sites.")
                     .keywords("exception liste blanche autoriser")
                     .wide(exceptions),
+                Row::new(
+                    "Moteur du bloqueur",
+                    "« Intégré au moteur » : WebView2 bloque lui-même, sans interroger TitanFox à chaque requête ; \
+                     une page lourde ne ralentit plus les autres onglets. « TitanFox » : chaque requête est jugée \
+                     par TitanFox, avec toutes les règles des listes (si un site se comporte mal). Les fenêtres \
+                     privées utilisent TitanFox. Redémarre le moteur.",
+                )
+                .keywords("bloqueur moteur integre rapide declarativenetrequest ublock lite compatibilite lenteur webview2")
+                .wide(segmented(
+                    "adblock-engine",
+                    &crate::settings::AdblockEngine::ALL,
+                    settings.adblock_engine,
+                    theme,
+                    Self::setter(cx, |this, kind, window, cx| this.set_adblock_engine(kind, window, cx)),
+                )),
             ],
         }
     }
