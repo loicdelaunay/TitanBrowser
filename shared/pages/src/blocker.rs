@@ -12,7 +12,7 @@ pub use adblock::Engine;
 use adblock::lists::{FilterSet, ParseOptions, RuleTypes};
 use adblock::request::Request;
 
-const BUILTIN_FILTERS: &str = include_str!("../assets/builtin-filters.txt");
+pub(crate) const BUILTIN_FILTERS: &str = include_str!("../assets/builtin-filters.txt");
 /// Durée pendant laquelle une liste en cache est considérée à jour.
 const LIST_MAX_AGE: Duration = Duration::from_secs(4 * 24 * 3600);
 const LIST_MAX_BYTES: u64 = 32 * 1024 * 1024;
@@ -134,11 +134,24 @@ pub fn spawn_loader<S: ListStore>(
     user_filters: String,
     on_ready: impl Fn(Engine, u32) + Send + 'static,
 ) {
+    spawn_loader_with_lists(open_store, list_urls, user_filters, move |engine, rules, _| on_ready(engine, rules));
+}
+
+/// Comme [`spawn_loader`], mais `on_ready` reçoit aussi, sur le même thread,
+/// le texte des listes chargées suivi des filtres de l'utilisateur (le
+/// bloqueur intégré au moteur de WebView2 les convertit à son tour).
+pub fn spawn_loader_with_lists<S: ListStore>(
+    open_store: impl FnOnce() -> Option<S> + Send + 'static,
+    list_urls: Vec<String>,
+    user_filters: String,
+    on_ready: impl Fn(Engine, u32, &[&str]) + Send + 'static,
+) {
     let spawned = thread::Builder::new().name("titanfox-adblock".into()).spawn(move || {
         let cache = open_store();
         let send = |lists: &[Option<String>]| {
-            let (engine, rules) = build(lists.iter().flatten().map(String::as_str).chain([user_filters.as_str()]));
-            on_ready(engine, rules);
+            let texts: Vec<&str> = lists.iter().flatten().map(String::as_str).chain([user_filters.as_str()]).collect();
+            let (engine, rules) = build(texts.iter().copied());
+            on_ready(engine, rules, &texts);
         };
 
         let now = unix_now();

@@ -7749,8 +7749,10 @@ name = "titanfox-pages"
 version = "0.4.0"
 dependencies = [
  "adblock",
+ "base64",
  "serde",
  "serde_json",
+ "sha2",
  "titanfox-ipc",
  "ureq",
  "url",
