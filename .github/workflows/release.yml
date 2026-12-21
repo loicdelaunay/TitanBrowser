@@ -24,6 +24,12 @@ name: Release
 #
 # Pousser sans publier : ajouter [skip ci] au message du commit.
 #
+# Tests : la CI de develop vient en général de tester exactement ce code (la
+# fusion dans main a le même arbre que le commit de develop fusionné). Si une
+# exécution réussie de « CI » existe pour un commit au même arbre, les tests
+# ne sont pas rejoués (.github/scripts/ci_status.py) ; sinon, ou en cas de
+# doute, ils le sont. Les trois exécutables sont toujours compilés ici.
+#
 # Ajouter macOS à une version déjà publiée : lancement manuel avec l'option
 # macOS et l'étiquette de la version (existing_tag, ex. v0.5.8). Rien
 # d'autre n'est construit : l'application est compilée depuis le code de
@@ -54,6 +60,8 @@ on:
 
 permissions:
   contents: write
+  # Lecture des exécutions du workflow « CI » (tests déjà passés).
+  actions: read
 
 # Une publication à la fois. Une poussée plus récente remplace celle en
 # cours : sa version contient aussi les commits précédents.
@@ -76,6 +84,7 @@ jobs:
       version: ${{ steps.info.outputs.version }}
       tag: ${{ steps.info.outputs.tag }}
       prerelease: ${{ steps.info.outputs.prerelease }}
+      tested: ${{ steps.ci.outputs.tested }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -85,6 +94,13 @@ jobs:
       - name: Calcul de la version
         id: info
         run: python3 .github/scripts/release_info.py release
+
+      - name: Tests déjà passés par la CI ?
+        id: ci
+        if: steps.info.outputs.skip != 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/ci_status.py
 
       - if: steps.info.outputs.skip != 'true'
         uses: actions/upload-artifact@v4
@@ -129,7 +145,9 @@ jobs:
             . -> target
             engine -> ../target
 
+      # Même code déjà testé par la CI de develop : pas besoin de recommencer.
       - name: Tests
+        if: needs.prepare.outputs.tested != 'true'
         run: |
           cargo test --workspace --release
           cargo test --release --manifest-path engine/Cargo.toml
@@ -167,6 +185,7 @@ jobs:
           dotnet-version: "10.0.x"
 
       - name: Tests
+        if: needs.prepare.outputs.tested != 'true'
         run: dotnet test server/TitanFoxSync.slnx
 
       # Un exécutable autonome par système, à la version de TitanFox.
@@ -379,10 +398,11 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      # Version publiée : téléphones ARM 64 bits seulement (voir android/README.md).
       - name: Toolchain Rust
         run: |
           rustup show
-          rustup target add aarch64-linux-android x86_64-linux-android
+          rustup target add aarch64-linux-android
 
       - uses: taiki-e/install-action@v2
         with:
@@ -404,7 +424,7 @@ jobs:
           TITANFOX_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           TITANFOX_KEY_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
-          ./gradlew --no-daemon :app:assembleRelease
+          ./gradlew --no-daemon :app:assembleRelease -Ptitanfox.abis=arm64-v8a
           cp app/build/outputs/apk/release/app-release.apk ../TitanFox-android.apk
           "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs ../TitanFox-android.apk
 

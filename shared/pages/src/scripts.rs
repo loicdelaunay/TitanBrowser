@@ -208,6 +208,39 @@ pub fn build_document_script(privacy: &PrivacyConfig, performance: &PerformanceC
     format!("window.__TF_INITIAL_STATE__ = {json};\n{RUNTIME_JS}")
 }
 
+/// Préfixe du message d'état de la page (défilement et saisie en cours, voir
+/// la section 5 du script) : `__tf_page_state:x|y|0 ou 1`.
+pub const PAGE_STATE_PREFIX: &str = "__tf_page_state:";
+
+/// État de la page signalé par son script (corps du message après
+/// [`PAGE_STATE_PREFIX`]) : défilement horizontal et vertical, champ modifié.
+pub fn parse_page_state(body: &str) -> Option<(i32, i32, bool)> {
+    let mut parts = body.split('|');
+    let x = parts.next()?.trim().parse().ok()?;
+    let y = parts.next()?.trim().parse().ok()?;
+    let dirty = match parts.next()? {
+        "1" => true,
+        "0" => false,
+        _ => return None,
+    };
+    parts.next().is_none().then_some((x, y, dirty))
+}
+
+/// Rétablit une position de défilement après le rechargement d'un onglet
+/// déchargé. La page peut encore grandir (images, contenu chargé ensuite) :
+/// nouvel essai toutes les 300 ms pendant 3 s, abandonné dès que
+/// l'utilisateur fait défiler lui-même.
+pub fn restore_scroll_script(x: i32, y: i32) -> String {
+    format!(
+        "(() => {{ const x = {x}, y = {y}; let tries = 0, stop = false;
+  const cancel = () => {{ stop = true; }};
+  for (const type of ['wheel', 'touchstart', 'keydown', 'mousedown']) window.addEventListener(type, cancel, {{ once: true, passive: true, capture: true }});
+  const go = () => {{ if (stop) return; window.scrollTo(x, y);
+    if ((Math.abs(window.scrollY - y) > 2 || Math.abs(window.scrollX - x) > 2) && ++tries < 10) setTimeout(go, 300); }};
+  go(); return true; }})()"
+    )
+}
+
 /// Appel léger pour mettre à jour un onglet déjà chargé sans le recharger.
 pub fn build_live_update_script(privacy: &PrivacyConfig, performance: &PerformanceConfig, dark: &DarkModeConfig) -> String {
     let json = serialize_state(privacy, performance, dark);
@@ -1253,6 +1286,57 @@ const RUNTIME_JS: &str = r#"(() => {
   }
 
   // =========================================================================
+  // 5. ÉTAT DE LA PAGE POUR LA MISE EN VEILLE (défilement, saisie en cours)
+  // =========================================================================
+  // Le navigateur décharge un onglet inactif quand la mémoire manque : il
+  // retient la position de défilement pour la rétablir au rechargement, et
+  // n'y touche pas tant qu'un champ modifié n'a pas été envoyé. Cadre
+  // principal seulement ; signalé seulement quand l'état change.
+  if (isWeb && window.top === window) {
+    const edited = new Set();
+    const ignoredTypes = /^(button|submit|reset|image|hidden)$/i;
+    const isField = (el) => !!el && (el.isContentEditable ||
+      ((el.tagName === 'INPUT' && !ignoredTypes.test(el.type || '')) || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT'));
+    // Modifié = différent de sa valeur d'origine (un message envoyé puis
+    // effacé, comme dans une messagerie, ne compte plus).
+    const isModified = (el) => {
+      if (el.isContentEditable) return (el.textContent || '').trim() !== '';
+      if (el.tagName === 'SELECT') return Array.from(el.options).some((o) => o.selected !== o.defaultSelected);
+      if (el.type === 'checkbox' || el.type === 'radio') return el.checked !== el.defaultChecked;
+      return el.value !== el.defaultValue;
+    };
+    const formDirty = () => {
+      for (const el of edited) {
+        if (!el.isConnected) { edited.delete(el); continue; }
+        if (isModified(el)) return true;
+      }
+      return false;
+    };
+    let lastPageState = '';
+    let pageStateTimer = 0;
+    const reportPageState = () => {
+      pageStateTimer = 0;
+      const msg = Math.round(window.scrollX) + '|' + Math.round(window.scrollY) + '|' + (formDirty() ? 1 : 0);
+      if (msg !== lastPageState) {
+        lastPageState = msg;
+        post('__tf_page_state:' + msg);
+      }
+    };
+    const schedulePageState = () => {
+      if (!pageStateTimer) pageStateTimer = setTimeout(reportPageState, 800);
+    };
+    const onFieldEdit = (event) => {
+      const target = event.composedPath ? event.composedPath()[0] : event.target;
+      if (isField(target)) { edited.add(target); schedulePageState(); }
+    };
+    document.addEventListener('input', onFieldEdit, true);
+    document.addEventListener('change', onFieldEdit, true);
+    // Formulaire envoyé : plus rien à perdre.
+    document.addEventListener('submit', () => { edited.clear(); schedulePageState(); }, true);
+    window.addEventListener('scroll', schedulePageState, { passive: true });
+  }
+
+  // =========================================================================
   // POINT D'ENTRÉE & MISE À JOUR EN DIRECT
   // =========================================================================
   window.__tfApplyState = function(nextState) {
@@ -1309,6 +1393,20 @@ const RUNTIME_JS: &str = r#"(() => {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn page_state_messages_are_parsed_strictly() {
+        assert_eq!(super::parse_page_state("0|1250|1"), Some((0, 1250, true)));
+        assert_eq!(super::parse_page_state("-3|0|0"), Some((-3, 0, false)));
+        assert_eq!(super::parse_page_state("0|12"), None);
+        assert_eq!(super::parse_page_state("0|12|2"), None);
+        assert_eq!(super::parse_page_state("0|12|1|x"), None);
+        assert_eq!(super::parse_page_state("a|12|1"), None);
+        let script = build_document_script(&PrivacyConfig::default(), &PerformanceConfig::default(), &DarkModeConfig::default());
+        assert!(script.contains(&format!("post('{}'", super::PAGE_STATE_PREFIX)));
+        let restore = super::restore_scroll_script(10, 2400);
+        assert!(restore.contains("const x = 10, y = 2400;"));
+    }
 
     #[test]
     fn sites_without_blocking_and_sign_in_pages_are_left_untouched() {

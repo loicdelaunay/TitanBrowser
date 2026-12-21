@@ -4,6 +4,7 @@
 mod bookmarks_bar;
 pub(crate) mod chrome;
 mod dark_mode;
+mod db;
 mod dialogs;
 mod extensions_page;
 mod downloads;
@@ -21,6 +22,7 @@ mod permissions;
 mod session;
 mod settings_page;
 mod side_panel;
+mod sleep;
 mod sync_ui;
 mod tools;
 mod updates_page;
@@ -492,6 +494,11 @@ pub struct Browser {
     profile: Profile,
     settings: SettingsFile,
     store: Option<Store>,
+    /// Fils de fond de la base : écritures fréquentes en file, recherches de
+    /// la barre d'adresse (voir `db`).
+    db: db::Db,
+    /// Veille des onglets : état des pages, défilement à rétablir (voir `sleep`).
+    sleep: sleep::SleepState,
 
     engine: Option<Engine>,
     engine_state: EngineState,
@@ -827,6 +834,9 @@ impl Browser {
             }),
             cx.observe_window_appearance(window, |this, window, cx| this.apply_theme(window, cx)),
             cx.on_app_quit(|this, _| {
+                // Écritures en file (visites, icônes…) avant la sortie, même
+                // pour une fenêtre sans session (application web).
+                this.flush_writes();
                 this.save_session(true);
                 async {}
             }),
@@ -867,6 +877,8 @@ impl Browser {
             focus_handle: cx.focus_handle(),
             window_id: platform::window_id(window),
             visible,
+            db: db::Db::new(&profile.database),
+            sleep: sleep::SleepState::default(),
             profile,
             settings,
             store,
@@ -1308,6 +1320,8 @@ impl Browser {
 
     /// Onglets partis dans une autre fenêtre (fusion) : sa session n'a plus lieu d'être.
     pub(super) fn forget_session(&mut self) {
+        // Une session en file ne doit pas la recréer ensuite.
+        self.flush_writes();
         if let (Some(store), Some(key)) = (self.store.as_mut(), self.session_key.as_deref()) {
             let _ = store.forget_window_session(key);
         }
@@ -1628,6 +1642,9 @@ impl Browser {
         if muted {
             self.send(ShellMsg::SetMuted { id, muted });
         }
+        if self.tabs[index].keep_awake {
+            self.send_keep_awake(index);
+        }
     }
 
     /// Servo s'est arrêté avant d'être prêt alors qu'un GPU particulier
@@ -1847,7 +1864,8 @@ impl Browser {
                     self.apply_zoom(index, zoom, false);
                 }
                 if is_web_url(&url) && !self.is_private() {
-                    self.with_store(|store| store.record_visit(&url, "", now()));
+                    let visited = url.clone();
+                    self.write_later("visite", move |store| store.record_visit(&visited, "", now()));
                 }
                 if index == self.active {
                     self.sync_address(window, cx);
@@ -1858,7 +1876,8 @@ impl Browser {
                 let title = title.unwrap_or_default();
                 let url = self.tabs[index].url.clone();
                 if !title.is_empty() && is_web_url(&url) && !self.is_private() {
-                    self.with_store(|store| store.set_history_title(&url, &title));
+                    let title = title.clone();
+                    self.write_later("titre", move |store| store.set_history_title(&url, &title));
                 }
                 self.tabs[index].title = title;
             },
@@ -1874,6 +1893,7 @@ impl Browser {
                 self.send(ShellMsg::Print { id });
             },
             EngineMsg::LoadStateChanged { id, state } => {
+                self.sleep_on_load_state(id, state);
                 if let Some(index) = self.index_of(id) {
                     self.tabs[index].loading = state != LoadState::Complete;
                     if state == LoadState::Started {
@@ -1893,6 +1913,11 @@ impl Browser {
             },
             // Pas encore d'endroit où l'afficher sans recouvrir la page.
             EngineMsg::StatusText { .. } => return,
+            // Rien de visible : retenu pour la mise en veille.
+            EngineMsg::PageState { id, scroll_x, scroll_y, form_dirty } => {
+                self.on_page_state(id, scroll_x, scroll_y, form_dirty);
+                return;
+            },
             EngineMsg::TabOpened { id, opener, background } => {
                 let opener_index = self.index_of(opener);
                 let position = opener_index.map_or(self.tabs.len(), |index| index + 1);
@@ -2283,7 +2308,8 @@ impl Browser {
             && !document
         {
             if !self.is_private() {
-                self.with_store(|store| store.set_favicon(&host, &bytes, now()));
+                let host = host.clone();
+                self.write_later("icône", move |store| store.set_favicon(&host, &bytes, now()));
             }
             self.favicon_colors.insert(host.clone(), fav_color);
             self.favicons.insert(host, image);

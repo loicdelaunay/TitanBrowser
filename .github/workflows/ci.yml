@@ -17,6 +17,10 @@ on:
         description: "Vérifier aussi la version macOS (moteur WebKit)"
         type: boolean
         default: false
+      servo:
+        description: "Tester et recompiler Servo même s'il n'a pas changé"
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -46,17 +50,50 @@ jobs:
             . -> target
             engine -> ../target
 
+      # Servo (engine/, workspace à part) ne change presque jamais, mais ses
+      # tests et sa compilation prenaient la moitié du job. Son exécutable est
+      # gardé en cache sous l'empreinte de tout ce dont il dépend (engine/ et
+      # les crates partagées qu'il utilise, toolchain) ; le cache n'est écrit
+      # qu'après des tests et une compilation réussis. Même empreinte : rien
+      # à refaire. L'option « servo » du lancement manuel force les deux.
+      - name: Servo déjà testé et compilé ?
+        id: servo
+        if: ${{ !inputs.servo }}
+        uses: actions/cache/restore@v4
+        with:
+          path: servo-cache
+          key: servo-${{ runner.os }}-${{ hashFiles('engine/**', 'shared/ipc/**', 'shared/host/**', 'shared/pages/**', 'rust-toolchain.toml', '.cargo/config.toml') }}
+
       - name: Tests du shell, du moteur WebView et du code partagé
         run: cargo test --workspace --release
 
       - name: Tests du moteur
+        if: steps.servo.outputs.cache-hit != 'true'
         run: cargo test --release --manifest-path engine/Cargo.toml
 
       - name: Build du shell et du moteur WebView
         run: cargo build --release -p titanfox -p titanfox-webview
 
       - name: Build du moteur Servo
-        run: cargo build --release --manifest-path engine/Cargo.toml
+        if: steps.servo.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          cargo build --release --manifest-path engine/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force servo-cache | Out-Null
+          Copy-Item target/release/titanfox-engine.exe servo-cache/
+
+      - name: Servo inchangé (exécutable du cache)
+        if: steps.servo.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: Copy-Item servo-cache/titanfox-engine.exe target/release/
+
+      - name: Mise en cache de Servo
+        if: steps.servo.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: servo-cache
+          key: servo-${{ runner.os }}-${{ hashFiles('engine/**', 'shared/ipc/**', 'shared/host/**', 'shared/pages/**', 'rust-toolchain.toml', '.cargo/config.toml') }}
 
       - name: Assemblage
         shell: pwsh

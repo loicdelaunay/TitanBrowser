@@ -28,7 +28,69 @@ pub enum GpuPreference {
 }
 
 /// Version du schéma, dans `PRAGMA user_version`.
-const SCHEMA_VERSION: i32 = 8;
+const SCHEMA_VERSION: i32 = 9;
+
+/// Index de recherche de l'historique (schéma 9) : table FTS5 à trigrammes
+/// sur l'adresse et le titre, tenue à jour par des déclencheurs. Les
+/// trigrammes servent les recherches « contient » (`LIKE '%texte%'`) dès 3
+/// caractères, sans parcourir toute la table ; `detail=none` garde l'index
+/// petit, le texte est revérifié sur la table `history` elle-même.
+const HISTORY_FTS: &str = "
+    CREATE VIRTUAL TABLE history_fts USING fts5(
+        url, title, content='history', content_rowid='id', tokenize='trigram', detail='none'
+    );
+    CREATE TRIGGER history_fts_insert AFTER INSERT ON history BEGIN
+        INSERT INTO history_fts (rowid, url, title) VALUES (new.id, new.url, new.title);
+    END;
+    CREATE TRIGGER history_fts_delete AFTER DELETE ON history BEGIN
+        INSERT INTO history_fts (history_fts, rowid, url, title) VALUES ('delete', old.id, old.url, old.title);
+    END;
+    CREATE TRIGGER history_fts_update AFTER UPDATE OF url, title ON history
+    WHEN old.url IS NOT new.url OR old.title IS NOT new.title BEGIN
+        INSERT INTO history_fts (history_fts, rowid, url, title) VALUES ('delete', old.id, old.url, old.title);
+        INSERT INTO history_fts (rowid, url, title) VALUES (new.id, new.url, new.title);
+    END;
+    INSERT INTO history_fts (history_fts) VALUES ('rebuild');";
+
+/// Supprime l'index de recherche (vidage complet de l'historique : plus
+/// rapide de le reconstruire vide que d'y retirer chaque ligne).
+const DROP_HISTORY_FTS: &str = "
+    DROP TRIGGER history_fts_insert;
+    DROP TRIGGER history_fts_delete;
+    DROP TRIGGER history_fts_update;
+    DROP TABLE history_fts;";
+
+/// Recherche dans l'historique : nombre d'entrées, les plus visitées ou les
+/// plus récentes, parcourues d'abord. Une saisie courante (« htt », « goo »)
+/// y trouve déjà ses résultats ; sinon l'index de recherche prend le relais.
+const HISTORY_SCAN_FIRST: i64 = 1000;
+
+/// Conservation de l'historique par défaut, en jours (réglable ; 0 : sans limite).
+pub const DEFAULT_HISTORY_RETENTION_DAYS: u32 = 365;
+
+/// Date (secondes Unix) avant laquelle l'historique est purgé, pour une
+/// conservation de `retention_days` jours ; `None` : sans limite.
+pub fn history_cutoff(now: i64, retention_days: u32) -> Option<i64> {
+    (retention_days > 0).then(|| now - i64::from(retention_days) * 86_400)
+}
+
+/// Ordre des résultats d'une recherche dans l'historique.
+#[derive(Clone, Copy)]
+enum HistoryOrder {
+    /// Les plus récentes d'abord (page Historique).
+    Recent,
+    /// Les plus visitées d'abord (barre d'adresse).
+    Frequent,
+}
+
+impl HistoryOrder {
+    fn sql(self) -> &'static str {
+        match self {
+            Self::Recent => "last_visit DESC, id DESC",
+            Self::Frequent => "visit_count DESC, last_visit DESC",
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct HistoryEntry {
@@ -359,6 +421,18 @@ impl Store {
                  COMMIT;",
             )?;
         }
+        if version < 9 {
+            // Recherche de la barre d'adresse sans parcourir tout l'historique :
+            // index des plus visitées (sites fréquents, autocomplétion) et
+            // index de recherche à trigrammes (voir `HISTORY_FTS`).
+            conn.execute_batch(&format!(
+                "BEGIN;
+                 CREATE INDEX history_frequent ON history(visit_count DESC, last_visit DESC);
+                 {HISTORY_FTS}
+                 PRAGMA user_version = 9;
+                 COMMIT;"
+            ))?;
+        }
         Ok(Self { conn })
     }
 
@@ -624,13 +698,63 @@ impl Store {
 
     /// Entrées les plus récentes d'abord ; `query` filtre sur le titre et l'adresse.
     pub fn history(&self, query: &str, limit: usize) -> Result<Vec<HistoryEntry>> {
-        let mut statement = self.conn.prepare_cached(
-            "SELECT id, url, title, last_visit, visit_count FROM history
-             WHERE ?1 = '' OR url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\'
-             ORDER BY last_visit DESC, id DESC LIMIT ?2",
-        )?;
-        let rows = statement.query_map(params![like_pattern(query), limit as i64], history_row)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        if query.trim().is_empty() {
+            let mut statement = self.conn.prepare_cached(
+                "SELECT id, url, title, last_visit, visit_count FROM history ORDER BY last_visit DESC, id DESC LIMIT ?1",
+            )?;
+            let rows = statement.query_map(params![limit as i64], history_row)?;
+            return Ok(rows.collect::<rusqlite::Result<_>>()?);
+        }
+        self.search_history(query, limit, HistoryOrder::Recent)
+    }
+
+    /// Entrées dont l'adresse ou le titre contient `query` (tel quel, sans
+    /// tenir compte de la casse ASCII, comme `LIKE`), dans l'ordre `order`.
+    ///
+    /// 1. Les `HISTORY_SCAN_FIRST` premières entrées dans cet ordre (lues par
+    ///    leur index) : une saisie courante y trouve ses `limit` résultats, qui
+    ///    sont alors forcément les premiers de toute la table.
+    /// 2. Sinon, dès 3 caractères sans joker : les candidates de l'index de
+    ///    recherche (`history_fts`), revérifiées et triées.
+    /// 3. Sinon (1 ou 2 caractères, « % » ou « _ » saisis) : toute la table.
+    fn search_history(&self, query: &str, limit: usize, order: HistoryOrder) -> Result<Vec<HistoryEntry>> {
+        let query = query.trim();
+        let pattern = like_pattern(query);
+        let order_by = order.sql();
+        let mut found: Vec<HistoryEntry> = {
+            let mut statement = self.conn.prepare_cached(&format!(
+                "SELECT id, url, title, last_visit, visit_count FROM
+                     (SELECT * FROM history ORDER BY {order_by} LIMIT ?3)
+                 WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\'
+                 ORDER BY {order_by} LIMIT ?2"
+            ))?;
+            let rows = statement.query_map(params![pattern, limit as i64, HISTORY_SCAN_FIRST], history_row)?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        if found.len() >= limit {
+            return Ok(found);
+        }
+        let indexed = query.chars().count() >= 3 && !query.contains(['%', '_']);
+        let mut statement = if indexed {
+            // Sans ESCAPE : FTS5 n'utilise pas son index avec. La saisie n'a
+            // pas de joker, `\` y est un caractère comme un autre.
+            self.conn.prepare_cached(&format!(
+                "SELECT id, url, title, last_visit, visit_count FROM history WHERE id IN (
+                     SELECT rowid FROM history_fts WHERE url LIKE ?1
+                     UNION SELECT rowid FROM history_fts WHERE title LIKE ?1)
+                 ORDER BY {order_by} LIMIT ?2"
+            ))?
+        } else {
+            self.conn.prepare_cached(&format!(
+                "SELECT id, url, title, last_visit, visit_count FROM history NOT INDEXED
+                 WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\'
+                 ORDER BY {order_by} LIMIT ?2"
+            ))?
+        };
+        let argument = if indexed { format!("%{query}%") } else { pattern };
+        let rows = statement.query_map(params![argument, limit as i64], history_row)?;
+        found = rows.collect::<rusqlite::Result<_>>()?;
+        Ok(found)
     }
 
     /// Sites les plus visités, pour la page « Nouvel onglet ».
@@ -654,10 +778,35 @@ impl Store {
     }
 
     /// Efface tout l'historique ; synchronisé, il l'est partout (marque « * »).
+    /// L'index de recherche est recréé vide plutôt que vidé ligne à ligne.
     pub fn clear_history(&self) -> Result<()> {
-        self.conn.execute("INSERT OR IGNORE INTO sync_deleted (collection, natural) VALUES ('history', '*')", [])?;
-        self.conn.execute("DELETE FROM history", [])?;
+        self.conn.execute_batch(&format!(
+            "BEGIN;
+             INSERT OR IGNORE INTO sync_deleted (collection, natural) VALUES ('history', '*');
+             {DROP_HISTORY_FTS}
+             DELETE FROM history;
+             {HISTORY_FTS}
+             COMMIT;"
+        ))?;
         Ok(())
+    }
+
+    /// Oublie les pages dont la dernière visite précède `before` (secondes
+    /// Unix) et renvoie leur nombre. Celles déjà envoyées au serveur de
+    /// synchronisation y sont aussi effacées (`sync_deleted`), comme une
+    /// suppression à la main : elles ne reviennent pas à la synchronisation
+    /// suivante. Les autres ne laissent pas de trace.
+    pub fn purge_history(&mut self, before: i64) -> Result<usize> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT OR IGNORE INTO sync_deleted (collection, natural)
+             SELECT 'history', url FROM history WHERE last_visit < ?1
+                 AND url IN (SELECT natural FROM sync_state WHERE collection = 'history')",
+            params![before],
+        )?;
+        let purged = tx.execute("DELETE FROM history WHERE last_visit < ?1", params![before])?;
+        tx.commit()?;
+        Ok(purged)
     }
 
     /// Entrées visitées depuis `since` (secondes), les plus anciennes d'abord.
@@ -735,13 +884,10 @@ impl Store {
     /// Pages de l'historique qui correspondent à la saisie, les plus visitées
     /// d'abord (candidates de l'autocomplétion).
     pub fn history_matches(&self, query: &str, limit: usize) -> Result<Vec<HistoryEntry>> {
-        let mut statement = self.conn.prepare_cached(
-            "SELECT id, url, title, last_visit, visit_count FROM history
-             WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\'
-             ORDER BY visit_count DESC, last_visit DESC LIMIT ?2",
-        )?;
-        let rows = statement.query_map(params![like_pattern(query), limit as i64], history_row)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        if query.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        self.search_history(query, limit, HistoryOrder::Frequent)
     }
 
     pub fn remove_bookmark(&self, url: &str) -> Result<()> {
@@ -1267,6 +1413,123 @@ mod tests {
         let found = s.history_matches("you", 10).unwrap();
         assert_eq!(found.len(), 2);
         assert_eq!(found[0].url, "https://www.youtube.com/watch");
+    }
+
+    /// Même résultat que l'ancienne requête (`LIKE` sur toute la table), quel
+    /// que soit le chemin pris : premières entrées, index de recherche ou
+    /// parcours complet.
+    #[test]
+    fn history_search_matches_a_full_scan() {
+        let s = store();
+        let words = ["alpha", "beta", "gamma", "delta", "youtube", "wiki", "rust", "été", "100%", "a_b", "x\\y"];
+        for i in 0..1500_i64 {
+            let word = words[(i as usize * 7) % words.len()];
+            let other = words[(i as usize * 3) % words.len()];
+            let url = format!("https://{word}{}.test/{other}/{i}", i % 13);
+            s.record_visit(&url, &format!("{other} {word} n°{i}"), 1_000 + i).unwrap();
+            for _ in 0..(i % 5) {
+                s.record_visit(&url, "", 2_000 + i).unwrap();
+            }
+        }
+        let full = |query: &str, order: &str, limit: usize| -> Vec<i64> {
+            let mut statement = s
+                .conn
+                .prepare(&format!(
+                    "SELECT id FROM history NOT INDEXED WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\'
+                     ORDER BY {order}, id DESC LIMIT ?2"
+                ))
+                .unwrap();
+            let rows = statement.query_map(params![like_pattern(query), limit as i64], |row| row.get(0)).unwrap();
+            rows.collect::<rusqlite::Result<_>>().unwrap()
+        };
+        // Égalités départagées par l'identifiant, pour comparer des listes.
+        let ids = |mut entries: Vec<HistoryEntry>, recent: bool| -> Vec<i64> {
+            if recent {
+                entries.sort_by_key(|e| std::cmp::Reverse((e.last_visit, e.id)));
+            } else {
+                entries.sort_by_key(|e| std::cmp::Reverse((e.visit_count, e.last_visit, e.id)));
+            }
+            entries.into_iter().map(|e| e.id).collect()
+        };
+        for query in ["a", "et", "alp", "youtube", "WIKI", "été", "%", "0%", "a_b", "x\\y", "n°14", "zzz", "beta7.test/gamma", " rust "] {
+            for limit in [5, 40, 300] {
+                let frequent = ids(s.history_matches(query, limit).unwrap(), false);
+                let mut expected = full(query, "visit_count DESC, last_visit DESC", 100_000);
+                // Les égalités au-delà de la limite peuvent tomber d'un côté ou de l'autre.
+                expected.truncate(frequent.len());
+                assert_eq!(frequent.len(), full(query, "visit_count DESC, last_visit DESC", limit).len(), "{query} {limit}");
+                let counts = |list: &[i64]| -> Vec<(i64, i64)> {
+                    list.iter()
+                        .map(|id| s.conn.query_row("SELECT visit_count, last_visit FROM history WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap())
+                        .collect()
+                };
+                assert_eq!(counts(&frequent), counts(&expected), "plus visitées : {query} {limit}");
+                let recent = ids(s.history(query, limit).unwrap(), true);
+                assert_eq!(recent, full(query, "last_visit DESC", limit), "plus récentes : {query} {limit}");
+            }
+        }
+        assert!(s.history_matches("  ", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn search_index_follows_changes_and_clearing() {
+        let s = store();
+        s.record_visit("https://exemple.fr/", "", 1).unwrap();
+        assert!(s.history_matches("Accueil", 10).unwrap().is_empty());
+        s.set_history_title("https://exemple.fr/", "Accueil du site").unwrap();
+        assert_eq!(s.history_matches("accueil", 10).unwrap().len(), 1);
+        s.merge_history("https://autre.fr/page", "Autre accueil", 3, 5).unwrap();
+        assert_eq!(s.history_matches("accueil", 10).unwrap()[0].url, "https://autre.fr/page");
+        s.delete_history_entry(s.history_matches("autre", 1).unwrap()[0].id).unwrap();
+        assert_eq!(s.history_matches("accueil", 10).unwrap().len(), 1);
+        s.clear_history().unwrap();
+        assert!(s.history_matches("accueil", 10).unwrap().is_empty());
+        assert_eq!(s.sync_deleted("history").unwrap(), ["*", "https://autre.fr/page"]);
+        // L'index recréé suit les nouvelles visites.
+        s.record_visit("https://nouveau.fr/", "Nouvel accueil", 9).unwrap();
+        assert_eq!(s.history_matches("accueil", 10).unwrap().len(), 1);
+        s.conn.execute("INSERT INTO history_fts (history_fts) VALUES ('integrity-check')", []).unwrap();
+    }
+
+    #[test]
+    fn history_is_purged_after_retention() {
+        let mut s = store();
+        let day = 86_400;
+        let now = 1_000 * day;
+        assert_eq!(history_cutoff(now, 0), None);
+        assert_eq!(history_cutoff(now, 365), Some(now - 365 * day));
+        s.record_visit("https://ancien.test/", "Ancien", now - 400 * day).unwrap();
+        s.record_visit("https://ancien-synchro.test/", "Ancien synchronisé", now - 380 * day).unwrap();
+        s.record_visit("https://recent.test/", "Récent", now - 10 * day).unwrap();
+        // Seule l'adresse déjà envoyée au serveur y sera effacée.
+        s.set_sync_state("history", "id-1", "https://ancien-synchro.test/", "h").unwrap();
+        s.set_sync_state("history", "id-2", "https://recent.test/", "h").unwrap();
+        let cutoff = history_cutoff(now, DEFAULT_HISTORY_RETENTION_DAYS).unwrap();
+        assert_eq!(s.purge_history(cutoff).unwrap(), 2);
+        let left: Vec<String> = s.history("", 10).unwrap().into_iter().map(|e| e.url).collect();
+        assert_eq!(left, ["https://recent.test/"]);
+        assert_eq!(s.sync_deleted("history").unwrap(), ["https://ancien-synchro.test/"]);
+        assert!(s.history_matches("ancien", 10).unwrap().is_empty());
+        assert_eq!(s.purge_history(cutoff).unwrap(), 0);
+        s.conn.execute("INSERT INTO history_fts (history_fts) VALUES ('integrity-check')", []).unwrap();
+    }
+
+    #[test]
+    fn older_history_is_indexed_by_the_migration() {
+        // Historique d'avant l'index de recherche (schéma 1, migré jusqu'au dernier).
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE history (id INTEGER PRIMARY KEY, url TEXT NOT NULL UNIQUE, title TEXT NOT NULL DEFAULT '', visit_count INTEGER NOT NULL DEFAULT 0, last_visit INTEGER NOT NULL);
+             CREATE TABLE bookmarks (id INTEGER PRIMARY KEY, url TEXT NOT NULL UNIQUE, title TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);
+             INSERT INTO history (url, title, visit_count, last_visit) VALUES ('https://avant.test/', 'Page d''avant', 2, 1);
+             PRAGMA user_version = 1;",
+        ).unwrap();
+        let s = Store::with_connection(conn).unwrap();
+        assert_eq!(s.history_matches("avant", 10).unwrap().len(), 1);
+        assert_eq!(s.history_matches("d'avant", 10).unwrap().len(), 1);
+        assert_eq!(s.top_sites(1).unwrap()[0].url, "https://avant.test/");
+        let version: i32 = s.conn.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
     }
 
     #[test]

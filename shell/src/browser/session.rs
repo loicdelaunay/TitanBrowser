@@ -1,7 +1,7 @@
 //! Session (onglets rouverts au démarrage), mise en veille des onglets
-//! inactifs et lancement en arrière-plan.
+//! inactifs (règles dans `sleep`) et lancement en arrière-plan.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui::{Context, Window};
 use titanfox_ipc::ShellMsg;
@@ -14,8 +14,6 @@ use crate::update::Version;
 
 /// Période de la tâche de fond (enregistrement, mise en veille).
 const TICK: Duration = Duration::from_secs(5);
-/// Veille des onglets inactifs en économie de mémoire automatique (minutes).
-const MEMORY_SAVER_HIBERNATE_MINUTES: u32 = 10;
 /// Clé de la dernière version dont on a montré les nouveautés.
 const LAST_SEEN_VERSION: &str = "update.last_seen_version";
 
@@ -53,6 +51,10 @@ impl Browser {
     /// Enregistre la session de la fenêtre si elle a changé (ou toujours
     /// avec `force`). Chaque fenêtre du navigateur a la sienne ; les fenêtres
     /// privées et d'applications web n'en ont pas.
+    ///
+    /// Toutes les 5 secondes, l'écriture part en file sur le fil de la base.
+    /// Avec `force` (fermeture, sortie), elle est faite tout de suite, après
+    /// celles en file : rien ne doit la suivre ni se perdre.
     pub(super) fn save_session(&mut self, force: bool) {
         if !matches!(self.mode, Mode::Main | Mode::Window) || self.closing_for_merge {
             return;
@@ -64,6 +66,13 @@ impl Browser {
             return;
         }
         let position = self.session_position;
+        if !force {
+            let (tabs, groups) = snapshot.clone();
+            self.saved_session = snapshot;
+            self.write_later("session", move |store| store.save_window_session(&key, position, &tabs, &groups));
+            return;
+        }
+        self.flush_writes();
         if let Some(store) = self.store.as_mut() {
             match store.save_window_session(&key, position, &snapshot.0, &snapshot.1) {
                 Ok(()) => self.saved_session = snapshot,
@@ -86,6 +95,7 @@ impl Browser {
                 cx.background_executor().timer(TICK).await;
                 let alive = this.update(cx, |this, cx| {
                     this.save_session(false);
+                    this.purge_history_if_due();
                     this.refresh_extension_settings(cx);
                     this.report_tabs_to_sync(cx);
                     let on_home = this
@@ -125,41 +135,17 @@ impl Browser {
         true
     }
 
-    /// Met en veille les onglets restés en arrière-plan trop longtemps (plus
-    /// tôt en économie de mémoire automatique). Renvoie `true` si un onglet a changé.
-    fn hibernate_idle_tabs(&mut self) -> bool {
-        let mut minutes = self.settings().hibernate_after_minutes;
-        if self.memory_saver_active() {
-            minutes = if minutes == 0 { MEMORY_SAVER_HIBERNATE_MINUTES } else { minutes.min(MEMORY_SAVER_HIBERNATE_MINUTES) };
-        }
-        if minutes == 0 {
-            return false;
-        }
-        let limit = Duration::from_secs(u64::from(minutes) * 60);
-        let now = Instant::now();
-        let idle: Vec<usize> = (0..self.tabs.len())
-            .filter(|&index| {
-                let tab = &self.tabs[index];
-                // Un onglet qui joue du son ou à garder éveillé n'est pas endormi.
-                index != self.active
-                    && tab.in_engine
-                    && !tab.keep_awake
-                    && !(tab.audible && !tab.muted)
-                    && now.duration_since(tab.last_active) >= limit
-            })
-            .collect();
-        for &index in &idle {
-            self.hibernate(index, false);
-        }
-        !idle.is_empty()
-    }
-
-    /// Met immédiatement en veille tous les onglets inactifs éligibles et renvoie leur nombre.
+    /// Met immédiatement en veille tous les onglets inactifs éligibles et
+    /// renvoie leur nombre. Un onglet dont un formulaire a été modifié reste.
     pub(super) fn hibernate_all_inactive_tabs(&mut self) -> usize {
         let targets: Vec<usize> = (0..self.tabs.len())
             .filter(|&index| {
                 let tab = &self.tabs[index];
-                index != self.active && tab.in_engine && !tab.keep_awake && !(tab.audible && !tab.muted)
+                index != self.active
+                    && tab.in_engine
+                    && !tab.keep_awake
+                    && !(tab.audible && !tab.muted)
+                    && !self.has_unsaved_input(tab.id)
             })
             .collect();
         let mut count = 0;
@@ -171,11 +157,12 @@ impl Browser {
         count
     }
 
-    /// Retire la page du moteur ; elle sera rechargée à l'affichage.
-    /// L'onglet actif n'est mis en veille qu'avec `force` (fenêtre masquée).
+    /// Retire la page du moteur ; elle sera rechargée à l'affichage, à la
+    /// même position de défilement. L'onglet actif n'est mis en veille
+    /// qu'avec `force` (fenêtre masquée).
     pub(super) fn hibernate(&mut self, index: usize, force: bool) -> bool {
         let active = index == self.active;
-        let Some(tab) = self.tabs.get_mut(index) else { return false };
+        let Some(tab) = self.tabs.get(index) else { return false };
         if tab.content != TabContent::Web || !tab.in_engine || (active && !force) {
             return false;
         }
@@ -184,6 +171,8 @@ impl Browser {
         if tab.keep_awake {
             return false;
         }
+        self.remember_scroll(index);
+        let tab = &mut self.tabs[index];
         let id = tab.id;
         tab.in_engine = false;
         tab.hibernated = true;

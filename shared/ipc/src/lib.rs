@@ -495,6 +495,9 @@ pub enum ShellMsg {
     SetDarkMode(DarkModeConfig),
     /// Suspend immédiatement les onglets inactifs en arrière-plan pour libérer la RAM.
     SuspendBackgroundTabs,
+    /// Onglet « jamais mis en veille » (menu de l'onglet) : ni suspendu en
+    /// arrière-plan, ni ses médias mis en pause.
+    SetKeepAwake { id: TabId, keep_awake: bool },
     /// Aperçu de la page de l'onglet (carte au survol des onglets), s'il est
     /// affiché ; réponse : [`EngineMsg::TabPreview`].
     CaptureTabPreview { id: TabId },
@@ -775,6 +778,11 @@ pub enum EngineMsg {
         applied: bool,
         anti_flash_triggered: bool,
     },
+    /// État de la page signalé par son script, pour la mise en veille :
+    /// position de défilement (rétablie si l'onglet est déchargé puis
+    /// rechargé) et champ de formulaire modifié (l'onglet n'est alors jamais
+    /// déchargé automatiquement).
+    PageState { id: TabId, scroll_x: i32, scroll_y: i32, form_dirty: bool },
 }
 
 /// Écrit un message sur une ligne et vide le tampon.

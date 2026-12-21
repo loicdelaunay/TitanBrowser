@@ -1,5 +1,10 @@
 //! Autocomplétion de la barre d'adresse : liste de suggestions sous la barre
 //! et complétion de l'adresse pendant la frappe.
+//!
+//! L'historique et les marque-pages sont cherchés hors du fil d'interface
+//! (`db`, fil de recherche) : chaque frappe affiche aussitôt les résultats
+//! précédents qui correspondent encore, puis ceux de la base à leur arrivée.
+//! Une réponse dépassée par une frappe plus récente est ignorée.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -10,6 +15,7 @@ use gpui::{
     px,
 };
 
+use super::db::Matches;
 use super::{Browser, Mode};
 use crate::assets::Icon;
 use crate::suggest::{self, Kind, Sources, Suggestion};
@@ -28,6 +34,13 @@ pub(super) struct SuggestState {
     pub typed: String,
     /// Complétion affichée : suite sélectionnée et adresse complète.
     pub completion: Option<(String, String)>,
+    /// La dernière frappe a ajouté du texte en fin de saisie : la
+    /// complétion est permise (effacer ne doit pas la faire revenir).
+    pub appended: bool,
+    /// Historique et marque-pages correspondant à la saisie.
+    pub matches: Matches,
+    /// Recherche en cours dans la base.
+    pub local_task: Option<Task<()>>,
     pub remote: Vec<String>,
     pub remote_task: Option<Task<()>>,
     /// Place de la barre d'adresse, mesurée à chaque image.
@@ -38,35 +51,82 @@ impl Browser {
     /// L'utilisateur a modifié le texte de la barre d'adresse.
     pub(super) fn on_address_typed(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let previous = std::mem::take(&mut self.suggest.typed);
-        let appended = text.len() > previous.len() && text.starts_with(previous.as_str());
+        self.suggest.appended = text.len() > previous.len() && text.starts_with(previous.as_str());
         self.suggest.typed = text.clone();
         self.suggest.selected = None;
         self.suggest.completion = None;
-
-        let history = self
-            .store
-            .as_ref()
-            .and_then(|store| store.history_matches(text.trim(), 40).ok())
-            .unwrap_or_default();
-        // Complétion seulement quand on ajoute du texte en fin de saisie :
-        // effacer la complétion ne doit pas la faire revenir.
-        let at_end = self.address.read(cx).cursor_at_end();
-        if self.settings().inline_autocomplete
-            && appended
-            && at_end
-            && let Some((suffix, url)) = suggest::inline_completion(&text, &history)
-        {
-            self.address.update(cx, |input, cx| input.set_text_with_completion(&text, &suffix, cx));
-            self.suggest.completion = Some((suffix, url));
-        }
+        // Tout de suite : les résultats précédents qui correspondent encore.
+        self.suggest.matches = self.suggest.matches.still_matching(&text);
+        self.offer_inline_completion(cx);
         self.suggest.remote.clear();
-        self.rebuild_suggestions(&history, cx);
+        self.rebuild_suggestions(cx);
+        self.search_local(window, cx);
         self.schedule_remote_suggestions(window, cx);
     }
 
-    fn rebuild_suggestions(&mut self, history: &[crate::store::HistoryEntry], cx: &mut Context<Self>) {
+    /// Complète l'adresse pendant la frappe d'après l'historique trouvé, si
+    /// la dernière frappe a ajouté du texte en fin de saisie et que le champ
+    /// affiche encore cette saisie (avec la complétion déjà proposée).
+    fn offer_inline_completion(&mut self, cx: &mut Context<Self>) {
+        if !self.settings().inline_autocomplete || !self.suggest.appended {
+            return;
+        }
         let typed = self.suggest.typed.clone();
-        let bookmarks = self.store.as_ref().and_then(|s| s.bookmarks(typed.trim(), 10).ok()).unwrap_or_default();
+        let shown = match &self.suggest.completion {
+            Some((suffix, _)) => format!("{typed}{suffix}"),
+            None => typed.clone(),
+        };
+        let input = self.address.read(cx);
+        if !input.cursor_at_end() || input.text() != shown {
+            return;
+        }
+        let Some((suffix, url)) = suggest::inline_completion(&typed, &self.suggest.matches.history) else { return };
+        if self.suggest.completion.as_ref().is_some_and(|(current, _)| *current == suffix) {
+            return;
+        }
+        self.address.update(cx, |input, cx| input.set_text_with_completion(&typed, &suffix, cx));
+        self.suggest.completion = Some((suffix, url));
+    }
+
+    /// Cherche la saisie dans l'historique et les marque-pages, sur le fil
+    /// de recherche de la base.
+    fn search_local(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.suggest.typed.trim().to_owned();
+        if text.is_empty() {
+            self.suggest.local_task = None;
+            return;
+        }
+        let Some((generation, receiver)) = self.db.search(text.clone()) else {
+            // Fil de recherche indisponible : sur la connexion du fil d'interface.
+            if let Some(store) = &self.store {
+                self.suggest.matches = Matches::find(store, &text);
+                self.offer_inline_completion(cx);
+                self.rebuild_suggestions(cx);
+            }
+            return;
+        };
+        self.suggest.local_task = Some(cx.spawn_in(window, async move |this, cx| {
+            // Abandonnée pour une frappe plus récente : rien à afficher.
+            let Ok(matches) = receiver.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                if this.db.latest_search() != generation || this.suggest.typed.trim() != text {
+                    return;
+                }
+                this.suggest.matches = matches;
+                // Une ligne déjà choisie aux flèches : la liste ne bouge pas
+                // sous elle (Entrée ouvrirait une autre ligne que celle affichée).
+                if this.suggest.selected.is_some() {
+                    return;
+                }
+                this.offer_inline_completion(cx);
+                this.rebuild_suggestions(cx);
+            });
+        }));
+    }
+
+    fn rebuild_suggestions(&mut self, cx: &mut Context<Self>) {
+        let typed = self.suggest.typed.clone();
+        let matches = std::mem::take(&mut self.suggest.matches);
         let tabs: Vec<_> = self
             .tabs
             .iter()
@@ -79,8 +139,9 @@ impl Browser {
             &typed,
             completed.as_ref().map(|(fill, url)| (fill.as_str(), url.as_str())),
             self.settings().search_engine,
-            Sources { history, bookmarks: &bookmarks, tabs: &tabs, remote: &self.suggest.remote },
+            Sources { history: &matches.history, bookmarks: &matches.bookmarks, tabs: &tabs, remote: &self.suggest.remote },
         );
+        self.suggest.matches = matches;
         self.suggest.open = !self.suggest.rows.is_empty() && !matches!(self.mode, Mode::App(_));
         if !self.suggest.open {
             self.suggest_rect.set(None);
@@ -112,12 +173,7 @@ impl Browser {
                 match result {
                     Ok(remote) => {
                         this.suggest.remote = remote;
-                        let history = this
-                            .store
-                            .as_ref()
-                            .and_then(|store| store.history_matches(query.trim(), 40).ok())
-                            .unwrap_or_default();
-                        this.rebuild_suggestions(&history, cx);
+                        this.rebuild_suggestions(cx);
                     },
                     Err(error) => log::debug!("suggestions : {error:#}"),
                 }
@@ -129,6 +185,8 @@ impl Browser {
         self.suggest.open = false;
         self.suggest.selected = None;
         self.suggest.remote_task = None;
+        self.suggest.local_task = None;
+        self.suggest.matches = Matches::default();
         self.suggest.typed.clear();
         self.suggest.completion = None;
         self.suggest_rect.set(None);

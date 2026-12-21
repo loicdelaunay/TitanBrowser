@@ -27,7 +27,13 @@ val signing = Properties().apply {
 val hasSigning = listOf("storeFile", "storePassword", "keyAlias", "keyPassword").all { !signing.getProperty(it).isNullOrBlank() }
 
 // --- Cœur Rust (titanfox-core-ffi) : bibliothèque native et liaisons Kotlin ---
-val abis: List<String> = (findProperty("titanfox.abis") as String? ?: "arm64-v8a,x86_64").split(",").map(String::trim)
+// Version publiée (tâches « …Release ») : arm64 seulement, l'architecture des
+// téléphones ; x86_64 (émulateurs, quelques Chromebooks) doublait la taille
+// de l'APK. Versions de test : les deux, pour pouvoir lancer un émulateur.
+// `-Ptitanfox.abis=…` impose la liste dans tous les cas.
+val releaseBuild = gradle.startParameter.taskNames.any { it.substringAfterLast(':').contains("Release") }
+val defaultAbis = if (releaseBuild) "arm64-v8a" else "arm64-v8a,x86_64"
+val abis: List<String> = (findProperty("titanfox.abis") as String? ?: defaultAbis).split(",").map(String::trim)
 val rustLibs = layout.buildDirectory.dir("rust/jniLibs")
 val rustBindings = layout.buildDirectory.dir("generated/uniffi/kotlin")
 
