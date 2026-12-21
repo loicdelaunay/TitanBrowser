@@ -146,6 +146,8 @@ pub(super) enum OverlayKind {
     /// Menu « ⋮ » d'une fenêtre d'application web ; `confirm` : confirmation
     /// de la désinstallation.
     AppWindow { confirm: bool },
+    /// Fenêtres ouvertes et fermées (flèche à gauche des onglets).
+    Windows,
     /// Éditeur flottant d'un groupe d'onglets (nom, couleur, actions).
     GroupEditor(super::groups::GroupId),
 }
@@ -158,6 +160,7 @@ pub(super) enum Tag {
     DarkMode,
     Downloads,
     Extensions,
+    Windows,
     Other,
 }
 
@@ -169,6 +172,7 @@ impl OverlayKind {
             Self::DarkMode => Tag::DarkMode,
             Self::Downloads => Tag::Downloads,
             Self::Extensions => Tag::Extensions,
+            Self::Windows => Tag::Windows,
             _ => Tag::Other,
         }
     }
@@ -347,6 +351,7 @@ impl Browser {
                 self.page_menu(tab, items, link, image, x, y)
             },
             OverlayKind::Site => self.site_menu(),
+            OverlayKind::Windows => self.windows_menu(window, cx),
             OverlayKind::ExtensionItem(id) => self.extension_item_menu(id.clone()),
             OverlayKind::SidePanelItem(id) => self.side_panel_item_menu(*id),
             OverlayKind::AppWindow { confirm } => {

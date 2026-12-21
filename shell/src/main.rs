@@ -11,6 +11,7 @@ mod assets;
 mod browser;
 mod engine;
 mod extensions;
+mod force_update;
 mod import;
 mod instance;
 mod keys;
@@ -64,6 +65,11 @@ pub fn configure_downloads(settings: &crate::settings::Settings, cx: &mut gpui::
 }
 
 fn main() {
+    // Relancé avec les droits d'administrateur pour installer une mise à jour.
+    if let Some(parent) = force_update::requested(std::env::args().skip(1)) {
+        force_update::run(parent);
+        return;
+    }
     let profile = Profile::detect();
     let request = Request::from_args(std::env::args().skip(1));
 
@@ -294,8 +300,38 @@ pub fn reopen_closed_window(cx: &mut App) {
     }
 }
 
+/// Rouvre la session `key`. Avec `replaced`, elle prend la place de cette
+/// fenêtre, qui se ferme une fois la nouvelle affichée (ses onglets gardés).
+pub fn open_closed_window(key: String, replaced: Option<WindowHandle<Browser>>, cx: &mut App) {
+    cx.defer(move |cx| {
+        let profile = cx.global::<AppProfile>().0.clone();
+        let store = Store::open(&profile.database).ok();
+        let session = store.and_then(|store| store.window_sessions().ok()).and_then(|list| list.into_iter().find(|s| s.key == key));
+        let Some(mut session) = session else { return };
+        if let Some(replaced) = replaced
+            && let Ok(geometry) = replaced.read(cx).map(Browser::geometry)
+        {
+            session.geometry = geometry.or(session.geometry);
+        }
+        let opened = open_session_window(session, cx);
+        cx.spawn(async move |cx| match opened.await {
+            Ok(_) => {
+                if let Some(replaced) = replaced {
+                    let _ = replaced.update(cx, |browser, window, cx| browser.close_replaced(window, cx));
+                }
+            },
+            Err(error) => log::error!("fenêtre non rouverte : {error:#}"),
+        })
+        .detach();
+    });
+}
+
 /// Ouvre une fenêtre du navigateur avec les onglets d'une session.
 pub fn open_restored_window(session: crate::store::WindowSession, cx: &mut App) {
+    open_session_window(session, cx).detach_and_log_err(cx);
+}
+
+fn open_session_window(session: crate::store::WindowSession, cx: &mut App) -> gpui::Task<anyhow::Result<WindowHandle<Browser>>> {
     let profile = cx.global::<AppProfile>().0.clone();
     let mut options = window_options("TitanFox", true, None, cx);
     if let Some(bounds) = saved_bounds(session.geometry, cx) {
@@ -304,7 +340,6 @@ pub fn open_restored_window(session: crate::store::WindowSession, cx: &mut App) 
     cx.open_window(options, move |window, cx| {
         cx.new(|cx| Browser::new_restored(Mode::Window, session, true, profile, window, cx))
     })
-    .detach_and_log_err(cx);
 }
 
 /// Après le mode arrière-plan : les fenêtres de la dernière fois autres que la principale.
@@ -315,9 +350,7 @@ fn restore_other_windows(main: WindowHandle<Browser>, cx: &mut App) {
     }
     let profile = cx.global::<AppProfile>().0.clone();
     let Ok(store) = Store::open(&profile.database) else { return };
-    let sessions = store.window_sessions().unwrap_or_default();
-    let exit_at = store.get_value(crate::browser::SESSION_EXIT_AT).ok().flatten().and_then(|v| v.parse().ok());
-    for session in crate::store::windows_to_restore(&sessions, exit_at) {
+    for session in crate::browser::windows_to_restore(&store) {
         if Some(&session.key) != main_key.as_ref() {
             open_restored_window(session, cx);
         }
@@ -344,9 +377,7 @@ fn main_window_geometry(profile: &profile::Profile) -> Option<store::WindowGeome
         return None;
     }
     let store = Store::open(&profile.database).ok()?;
-    let sessions = store.window_sessions().ok()?;
-    let exit_at = store.get_value(crate::browser::SESSION_EXIT_AT).ok().flatten().and_then(|v| v.parse().ok());
-    crate::store::windows_to_restore(&sessions, exit_at).into_iter().next()?.geometry
+    crate::browser::windows_to_restore(&store).into_iter().next()?.geometry
 }
 
 fn window_options(title: &str, visible: bool, origin: Option<gpui::Point<gpui::Pixels>>, cx: &mut App) -> WindowOptions {

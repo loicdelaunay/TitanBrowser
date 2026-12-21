@@ -2160,6 +2160,7 @@ impl Browser {
             },
             UpdateStatus::Downloading { .. } => "Téléchargement en cours…".to_owned(),
             UpdateStatus::Ready => "Mise à jour prête : redémarrez TitanFox.".to_owned(),
+            UpdateStatus::Blocked(error) => format!("Installation impossible : {error}"),
             UpdateStatus::Failed(error) => format!("Échec : {error}"),
         };
         let _ = window;

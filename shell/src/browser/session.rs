@@ -9,13 +9,44 @@ use titanfox_ipc::ShellMsg;
 use super::{Browser, Mode, TabContent};
 use crate::omnibox::InternalPage;
 use crate::platform;
-use crate::store::{SessionGroup, SessionTab};
+use crate::store::{SessionGroup, SessionTab, Store, WindowSession};
 use crate::update::Version;
 
 /// Période de la tâche de fond (enregistrement, mise en veille).
 const TICK: Duration = Duration::from_secs(5);
 /// Clé de la dernière version dont on a montré les nouveautés.
 const LAST_SEEN_VERSION: &str = "update.last_seen_version";
+
+/// Clés (JSON) des sessions quittées par la flèche des fenêtres : une autre a
+/// pris leur place, elles ne reviennent pas d'elles-mêmes.
+const SET_ASIDE: &str = "session.set_aside";
+
+fn set_aside(store: &Store) -> Vec<String> {
+    let value = store.get_value(SET_ASIDE).ok().flatten();
+    value.and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default()
+}
+
+/// Fenêtres à rouvrir au lancement : celles ouvertes à la sortie ou fermées
+/// juste avant, sauf celles remplacées depuis la flèche des fenêtres.
+pub(crate) fn windows_to_restore(store: &Store) -> Vec<WindowSession> {
+    let sessions = store.window_sessions().unwrap_or_default();
+    let exit_at = store.get_value(super::SESSION_EXIT_AT).ok().flatten().and_then(|v| v.parse().ok());
+    let aside = set_aside(store);
+    let mut list = crate::store::windows_to_restore(&sessions, exit_at);
+    list.retain(|session| session.open || !aside.contains(&session.key));
+    list
+}
+
+/// La session `key` vient d'être remplacée par une autre.
+pub(super) fn set_session_aside(store: &Store, key: &str) {
+    let known = store.window_sessions().unwrap_or_default();
+    let mut aside = set_aside(store);
+    aside.retain(|old| old != key && known.iter().any(|session| session.key == *old));
+    aside.push(key.to_owned());
+    if let Ok(json) = serde_json::to_string(&aside) {
+        let _ = store.set_value(SET_ASIDE, &json);
+    }
+}
 
 impl Browser {
     /// État des onglets et groupes tel qu'il sera enregistré.
@@ -247,5 +278,39 @@ impl Browser {
                 self.update_settings(cx, |settings| settings.background_prompt_done = true);
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_replaced_window_does_not_come_back_by_itself() {
+        let dir = std::env::temp_dir().join(format!("titanfox-sessions-{}", std::process::id()));
+        let mut store = Store::open(&dir.join("t.db")).unwrap();
+        let tabs = [SessionTab {
+            url: "https://a.test/".into(),
+            title: "A".into(),
+            active: true,
+            hibernated: false,
+            zoom: 1.0,
+            keep_awake: false,
+            group_id: None,
+        }];
+        for (position, key) in ["un", "deux", "trois"].into_iter().enumerate() {
+            store.save_window_session(key, position as i64, &tabs, &[]).unwrap();
+        }
+        store.set_value(super::super::SESSION_EXIT_AT, "1000").unwrap();
+        store.close_window_session("un", 990).unwrap();
+        store.close_window_session("deux", 995).unwrap();
+        set_session_aside(&store, "deux");
+        let keys = |store: &Store| windows_to_restore(store).into_iter().map(|w| w.key).collect::<Vec<_>>();
+        assert_eq!(keys(&store), ["un", "trois"]);
+        // Rouverte, elle redevient une fenêtre comme les autres.
+        store.save_window_session("deux", 1, &tabs, &[]).unwrap();
+        assert_eq!(keys(&store), ["un", "deux", "trois"]);
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -28,6 +28,9 @@ mod tools;
 mod updates_page;
 mod hover_card;
 mod user_filters;
+mod windows_menu;
+
+pub(crate) use session::windows_to_restore;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -163,7 +166,7 @@ const ZOOM_LEVELS: [f32; 13] =
 const MAX_CLOSED_TABS: usize = 25;
 
 /// Clé (valeurs de la base) : dernière sortie de TitanFox, en secondes Unix.
-pub(crate) const SESSION_EXIT_AT: &str = "session.exit_at";
+const SESSION_EXIT_AT: &str = "session.exit_at";
 
 /// Secondes Unix.
 pub(crate) fn now_secs() -> i64 {
@@ -735,6 +738,11 @@ impl Browser {
         self.session_key.as_deref()
     }
 
+    /// Taille et position de la fenêtre.
+    pub fn geometry(&self) -> Option<crate::store::WindowGeometry> {
+        self.window_geometry
+    }
+
     /// Une fenêtre fermée peut-elle être rouverte ?
     pub(super) fn has_closed_window(&self) -> bool {
         self.store
@@ -1170,9 +1178,7 @@ impl Browser {
             return Vec::new();
         }
         let Some(store) = self.store.as_ref() else { return Vec::new() };
-        let sessions = store.window_sessions().unwrap_or_default();
-        let exit_at = store.get_value(SESSION_EXIT_AT).ok().flatten().and_then(|v| v.parse().ok());
-        let mut list = crate::store::windows_to_restore(&sessions, exit_at).into_iter();
+        let mut list = session::windows_to_restore(store).into_iter();
         if let Some(first) = list.next() {
             self.load_window_session(first);
         }

@@ -3,6 +3,25 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.15 — 2026-12-21
+
+Les mises à jour ne restent plus bloquées par un ancien processus, et une
+flèche à gauche des onglets permet de passer d'une fenêtre à l'autre et de
+retrouver les onglets des fenêtres fermées. Le bloqueur travaille moins au
+démarrage et à chaque requête.
+
+### Nouveautés
+- Ordinateur : flèche tout à gauche de la barre d'onglets, avec les fenêtres ouvertes et les vingt dernières fermées. Un clic affiche les onglets d'une fenêtre fermée à la place de ceux en cours (gardés dans la liste) ; l'icône de droite l'ouvre à part.
+- Windows : bouton « Forcer (administrateur) » quand une mise à jour ne peut pas s'installer. TitanFox demande les droits à Windows, arrête ses anciens processus, installe, puis se relance sans ces droits.
+
+### Corrections
+- Windows : « Accès refusé » à l'installation d'une mise à jour quand un moteur de la version précédente tournait encore.
+- Une installation qui échoue garde le téléchargement : elle est retentée au lancement suivant.
+
+### Changements
+- Windows : les listes du bloqueur ne sont plus reconverties à chaque lancement quand elles n'ont pas changé, et une vérification attend la fin du démarrage.
+- Windows : le compteur du bouclier n'écoute plus que les requêtes en échec, au lieu de chaque requête de chaque page.
+
 ## 0.5.14 — 2026-12-21
 
 Correctif du mode sombre : il ne recouvre plus d'un cadre gris les vidéos

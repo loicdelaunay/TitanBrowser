@@ -186,7 +186,7 @@ pub struct WindowGeometry {
 }
 
 /// Fenêtres fermées gardées pour être rouvertes.
-pub const MAX_CLOSED_WINDOWS: usize = 10;
+pub const MAX_CLOSED_WINDOWS: usize = 20;
 
 /// Fenêtres fermées juste avant la sortie (« tout fermer », une à une) : rouvertes au lancement suivant.
 pub const CLOSE_ALL_WINDOW_SECS: i64 = 10 * 60;
