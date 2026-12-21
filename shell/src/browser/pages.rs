@@ -202,7 +202,7 @@ impl Browser {
                     .bg(theme.error_container)
                     .text_color(theme.on_error_container)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.with_store(|store| store.clear_history());
+                        this.with_store_after_writes(|store| store.clear_history());
                         this.confirm_clear_history = false;
                         this.refresh_page_data(cx);
                         cx.notify();
@@ -266,7 +266,7 @@ impl Browser {
                         icon_button(("history-delete", entry.id as u64), Icon::Close, &theme).on_click(
                             cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.with_store(|store| store.delete_history_entry(entry_id));
+                                this.with_store_after_writes(|store| store.delete_history_entry(entry_id));
                                 this.refresh_page_data(cx);
                                 cx.notify();
                             }),

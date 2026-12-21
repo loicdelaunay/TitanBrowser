@@ -53,6 +53,10 @@ impl Browser {
     /// Enregistre la session de la fenêtre si elle a changé (ou toujours
     /// avec `force`). Chaque fenêtre du navigateur a la sienne ; les fenêtres
     /// privées et d'applications web n'en ont pas.
+    ///
+    /// Toutes les 5 secondes, l'écriture part en file sur le fil de la base.
+    /// Avec `force` (fermeture, sortie), elle est faite tout de suite, après
+    /// celles en file : rien ne doit la suivre ni se perdre.
     pub(super) fn save_session(&mut self, force: bool) {
         if !matches!(self.mode, Mode::Main | Mode::Window) || self.closing_for_merge {
             return;
@@ -63,6 +67,13 @@ impl Browser {
             return;
         }
         let position = self.session_position;
+        if !force {
+            let (tabs, groups) = snapshot.clone();
+            self.saved_session = snapshot;
+            self.write_later("session", move |store| store.save_window_session(&key, position, &tabs, &groups));
+            return;
+        }
+        self.flush_writes();
         if let Some(store) = self.store.as_mut() {
             match store.save_window_session(&key, position, &snapshot.0, &snapshot.1) {
                 Ok(()) => self.saved_session = snapshot,
@@ -77,6 +88,7 @@ impl Browser {
                 cx.background_executor().timer(TICK).await;
                 let alive = this.update(cx, |this, cx| {
                     this.save_session(false);
+                    this.purge_history_if_due();
                     this.refresh_extension_settings(cx);
                     this.report_tabs_to_sync(cx);
                     let on_home = this

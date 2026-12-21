@@ -1721,6 +1721,15 @@ impl Browser {
                 this.notice = Some("La nouvelle taille du cache s'appliquera au prochain démarrage.".into());
             }),
         );
+        let retention = segmented(
+            "history-retention",
+            &[(90u32, "3 mois"), (180, "6 mois"), (365, "1 an"), (730, "2 ans"), (0, "Toujours")],
+            settings.history_retention_days,
+            theme,
+            Self::setter(cx, |this, days, _, cx| {
+                this.update_settings(cx, |s| s.history_retention_days = days);
+            }),
+        );
         Block {
             id: "data",
             title: "Stockage",
@@ -1742,9 +1751,15 @@ impl Browser {
             advanced: vec![
                 Row::new("Taille maximale du cache", "Prise en compte au prochain démarrage.").keywords("limite").wide(cache_size),
                 Row::new("Listes du bloqueur", format!("{} dans la base.", human_size(cache.filter_lists_bytes))),
+                Row::new(
+                    "Conserver l'historique",
+                    "Les pages plus anciennes sont oubliées chaque jour, aussi sur les appareils synchronisés.",
+                )
+                .keywords("durée purge ancien historique conservation")
+                .wide(retention),
                 Row::new("Effacer l'historique", "Toutes les pages visitées.").keywords("vider").control(
                     text_button("clear-history-settings", "Effacer", theme.error).on_click(cx.listener(|this, _, _, cx| {
-                        this.with_store(|store| store.clear_history());
+                        this.with_store_after_writes(|store| store.clear_history());
                         this.notice = Some("Historique effacé.".into());
                         cx.notify();
                     })),

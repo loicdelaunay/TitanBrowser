@@ -447,7 +447,8 @@ impl Browser {
         rt.favicon = image.clone();
         if let (Some(host), Some(bytes)) = (host_of(&url), bytes) {
             if !self.is_private() {
-                self.with_store(|store| store.set_favicon(&host, &bytes, super::now()));
+                let host = host.clone();
+                self.write_later("icône", move |store| store.set_favicon(&host, &bytes, super::now()));
             }
             self.favicons.insert(host, image);
         }

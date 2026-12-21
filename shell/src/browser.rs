@@ -4,6 +4,7 @@
 mod bookmarks_bar;
 pub(crate) mod chrome;
 mod dark_mode;
+mod db;
 mod dialogs;
 mod extensions_page;
 mod downloads;
@@ -477,6 +478,9 @@ pub struct Browser {
     profile: Profile,
     settings: SettingsFile,
     store: Option<Store>,
+    /// Fils de fond de la base : écritures fréquentes en file, recherches de
+    /// la barre d'adresse (voir `db`).
+    db: db::Db,
 
     engine: Option<Engine>,
     engine_state: EngineState,
@@ -844,6 +848,7 @@ impl Browser {
             focus_handle: cx.focus_handle(),
             window_id: platform::window_id(window),
             visible,
+            db: db::Db::new(&profile.database),
             profile,
             settings,
             store,
@@ -1217,6 +1222,8 @@ impl Browser {
 
     /// Onglets partis dans une autre fenêtre (fusion) : sa session n'a plus lieu d'être.
     pub(super) fn forget_session(&mut self) {
+        // Une session en file ne doit pas la recréer ensuite.
+        self.flush_writes();
         if let (Some(store), Some(key)) = (self.store.as_mut(), self.session_key.as_deref()) {
             let _ = store.forget_window_session(key);
         }
@@ -1742,7 +1749,8 @@ impl Browser {
                     self.apply_zoom(index, zoom, false);
                 }
                 if is_web_url(&url) && !self.is_private() {
-                    self.with_store(|store| store.record_visit(&url, "", now()));
+                    let visited = url.clone();
+                    self.write_later("visite", move |store| store.record_visit(&visited, "", now()));
                 }
                 if index == self.active {
                     self.sync_address(window, cx);
@@ -1753,7 +1761,8 @@ impl Browser {
                 let title = title.unwrap_or_default();
                 let url = self.tabs[index].url.clone();
                 if !title.is_empty() && is_web_url(&url) && !self.is_private() {
-                    self.with_store(|store| store.set_history_title(&url, &title));
+                    let title = title.clone();
+                    self.write_later("titre", move |store| store.set_history_title(&url, &title));
                 }
                 self.tabs[index].title = title;
             },
@@ -2178,7 +2187,8 @@ impl Browser {
             && !document
         {
             if !self.is_private() {
-                self.with_store(|store| store.set_favicon(&host, &bytes, now()));
+                let host = host.clone();
+                self.write_later("icône", move |store| store.set_favicon(&host, &bytes, now()));
             }
             self.favicon_colors.insert(host.clone(), fav_color);
             self.favicons.insert(host, image);

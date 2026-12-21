@@ -156,6 +156,10 @@ Partagée en mode WAL entre le shell et les moteurs :
 - `permissions` : autorisations accordées ou refusées par origine (`camera`, `microphone`, `geolocation`, `notifications`, etc.).
 - `installed_apps` : PWA installées (nom, URL de démarrage, icône PNG, couleur de thème, préférence GPU).
 - `filter_lists` & `disk_cache` : listes de filtres en cache et cache HTTP de Servo.
+- Schéma 9 : index `history_frequent` (sites les plus visités) et `history_fts`, index FTS5 à trigrammes de l'adresse et du titre tenu par déclencheurs, pour les recherches « contient » de la barre d'adresse et de la page Historique (`Store::search_history` : d'abord les 1 000 premières entrées par leur index, puis l'index de recherche dès 3 caractères, sinon toute la table).
+- Purge de l'historique (*Réglages › Stockage › Conserver l'historique*, un an par défaut, réglage partagé entre appareils) : chaque jour, les pages plus anciennes sont oubliées ; celles déjà sur le serveur de synchronisation y sont effacées par `sync_deleted`.
+
+Côté shell, le fil d'interface garde sa connexion pour les lectures et les écritures rares. Chaque fenêtre a deux fils de fond avec leur propre connexion (`shell/src/browser/db.rs`) : un fil d'écriture (visites, titres, icônes, session toutes les 5 s, purge), qui exécute tout dans l'ordre d'arrivée et qu'on attend (`flush_writes`) avant une écriture directe qui doit le suivre (fermeture de fenêtre, effacement de l'historique, sortie) ; un fil de recherche pour la barre d'adresse, qui ne traite que la dernière frappe.
 
 ### Instance unique (`shell/src/instance.rs`)
 Chaque dossier de données maintient un écouteur TCP local enregistré dans `data/instance.json`. Relancer `titanfox.exe` avec des URLs, `--app=<id>` ou `--background` transmet la requête au processus principal. Sans argument alors qu'une fenêtre est déjà visible, une nouvelle fenêtre de navigateur est ouverte (comportement façon Firefox).
