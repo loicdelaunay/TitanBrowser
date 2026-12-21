@@ -63,7 +63,17 @@ jobs:
           npm install --no-audit --no-fund
           npx playwright-core install chromium --no-shell
           git clone --depth 1 --branch release/3.1 https://github.com/WebKit/Speedometer.git "$env:RUNNER_TEMP\speedometer"
+      # Étapes à part : leur journal est gardé même si la machine tombe ensuite.
+      - name: Essai surveillé de la version publiée
+        if: inputs.ci_run
+        timeout-minutes: 8
+        run: node tools/bench/essai.mjs (Get-ChildItem -Recurse titanfox -Filter titanfox.exe).FullName 60
+      - name: Essai surveillé de la version de la CI
+        if: inputs.ci_run
+        timeout-minutes: 8
+        run: node tools/bench/essai.mjs "$env:GITHUB_WORKSPACE\ci\titanfox.exe" 120
       - name: Mesures
+        timeout-minutes: 40
         working-directory: tools/bench
         run: |
           $titan = (Get-ChildItem -Recurse "$env:GITHUB_WORKSPACE\titanfox" -Filter titanfox.exe).FullName
