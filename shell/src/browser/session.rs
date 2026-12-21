@@ -68,8 +68,20 @@ impl Browser {
         let position = self.session_position;
         if !force {
             let (tabs, groups) = snapshot.clone();
+            // Taille et position dans la même écriture en file, après la
+            // session (la ligne de la fenêtre existe alors).
+            let geometry = self.window_geometry.filter(|_| geometry_changed);
             self.saved_session = snapshot;
-            self.write_later("session", move |store| store.save_window_session(&key, position, &tabs, &groups));
+            if geometry.is_some() {
+                self.saved_geometry = geometry;
+            }
+            self.write_later("session", move |store| {
+                store.save_window_session(&key, position, &tabs, &groups)?;
+                if let Some(geometry) = geometry {
+                    store.save_window_geometry(&key, &geometry)?;
+                }
+                Ok(())
+            });
             return;
         }
         self.flush_writes();
