@@ -31,7 +31,8 @@ use webview2_com::{
     GetCookiesCompletedHandler, GetFaviconCompletedHandler, HistoryChangedEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEventHandler,
     LaunchingExternalUriSchemeEventHandler, NavigationCompletedEventHandler,
-    NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProfileAddBrowserExtensionCompletedHandler,
+    NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
+    ProfileAddBrowserExtensionCompletedHandler,
     ProfileGetBrowserExtensionsCompletedHandler, SourceChangedEventHandler,
     TrySuspendCompletedHandler, WebResourceRequestedEventHandler,
     WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler, take_pwstr,
@@ -65,6 +66,9 @@ use native_blocker::{NativeBlocker, NativeEvent};
 pub enum UserEvent {
     Shell(ShellMsg),
     ShellGone,
+    /// Le processus principal de WebView2 s'est arrêté : toutes les pages
+    /// sont mortes ; le moteur s'arrête et le shell propose de le relancer.
+    BrowserProcessExited,
     Filters { filters: Box<Filters>, rules: u32, generation: u64 },
     /// Une page demande une nouvelle fenêtre : elle devient un onglet.
     OpenTab { opener: TabId, url: String, background: bool },
@@ -178,6 +182,10 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::Shell(ShellMsg::Shutdown) | UserEvent::ShellGone => event_loop.exit(),
+            UserEvent::BrowserProcessExited => {
+                eprintln!("titanfox-webview : le processus principal de WebView2 s'est arrêté, arrêt du moteur");
+                event_loop.exit();
+            },
             // Les fenêtres popup se créent avec la boucle d'événements.
             UserEvent::NewWindows => {
                 if let Some(engine) = self.engine.as_mut() {
@@ -896,6 +904,26 @@ fn watch_new_windows(shared: &Rc<Shared>, opener: TabId, core: &ICoreWebView2) -
             })),
             &mut token,
         )
+    }
+}
+
+/// Cause d'un arrêt de processus de WebView2, en clair.
+fn process_failure_reason(args: &ICoreWebView2ProcessFailedEventArgs) -> &'static str {
+    let mut reason = COREWEBVIEW2_PROCESS_FAILED_REASON_UNEXPECTED;
+    // SAFETY: lecture COM pendant le rappel (interface plus récente, facultative).
+    unsafe {
+        if let Ok(args) = args.cast::<ICoreWebView2ProcessFailedEventArgs2>() {
+            let _ = args.Reason(&mut reason);
+        }
+    }
+    match reason {
+        COREWEBVIEW2_PROCESS_FAILED_REASON_OUT_OF_MEMORY => "mémoire insuffisante",
+        COREWEBVIEW2_PROCESS_FAILED_REASON_CRASHED => "plantage",
+        COREWEBVIEW2_PROCESS_FAILED_REASON_TERMINATED => "arrêté par le système",
+        COREWEBVIEW2_PROCESS_FAILED_REASON_UNRESPONSIVE => "ne répondait plus",
+        COREWEBVIEW2_PROCESS_FAILED_REASON_LAUNCH_FAILED => "lancement impossible",
+        COREWEBVIEW2_PROCESS_FAILED_REASON_PROFILE_DELETED => "profil supprimé",
+        _ => "cause inconnue",
     }
 }
 
@@ -2420,6 +2448,35 @@ impl Engine {
         // SAFETY: inscriptions COM sur des objets vivants ; les rappels sont
         // appelés sur ce thread tant que la WebView existe.
         unsafe {
+            // Processus arrêtés : la page n'est plus qu'une zone blanche sans
+            // le dire. Page plantée : le shell affiche « Cette page a planté »
+            // et son bouton ; processus principal : tout le moteur est mort.
+            let shared = shared_ref.clone();
+            core.add_ProcessFailed(
+                &ProcessFailedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                    args.ProcessFailedKind(&mut kind)?;
+                    let reason = process_failure_reason(&args);
+                    match kind {
+                        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => {
+                            eprintln!("titanfox-webview : onglet {id} : processus de la page arrêté ({reason})");
+                            shared.send(&EngineMsg::Crashed { id, reason: format!("Le processus de la page s'est arrêté ({reason}).") });
+                        },
+                        COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => {
+                            let _ = shared.proxy.send_event(UserEvent::BrowserProcessExited);
+                        },
+                        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE => {
+                            eprintln!("titanfox-webview : onglet {id} : la page ne répond plus");
+                        },
+                        // Cadre, GPU, utilitaire… : WebView2 les relance seul.
+                        other => eprintln!("titanfox-webview : onglet {id} : processus de WebView2 arrêté (type {}, {reason})", other.0),
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+
             let shared = shared_ref.clone();
             core.add_SourceChanged(
                 &SourceChangedEventHandler::create(Box::new(move |sender, _| {
@@ -3423,7 +3480,7 @@ impl Engine {
             UserEvent::SettingsPoll => self.poll_settings(),
             UserEvent::SettingsResult(result) => self.on_settings_result(&result),
             UserEvent::Native(event) => self.on_native_event(event),
-            UserEvent::NewWindows | UserEvent::Shell(_) | UserEvent::ShellGone => {},
+            UserEvent::NewWindows | UserEvent::Shell(_) | UserEvent::ShellGone | UserEvent::BrowserProcessExited => {},
         }
     }
 
