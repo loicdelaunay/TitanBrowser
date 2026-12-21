@@ -3073,6 +3073,16 @@ impl Browser {
         }
         if index != self.active {
             self.close_extension_popup(cx);
+            // Aperçu de l'onglet quitté pour la carte au survol, pris tant
+            // qu'il est encore affiché (le moteur n'en prend plus après
+            // chaque navigation).
+            let settings = self.settings();
+            if settings.tab_hover == crate::settings::TabHover::Card
+                && settings.tab_hover_preview
+                && let Some(previous) = self.tabs.get(self.active).filter(|tab| tab.is_web() && tab.in_engine)
+            {
+                self.send(ShellMsg::CaptureTabPreview { id: previous.id });
+            }
         }
         if self.fullscreen == Some(Fullscreen::Page) && index != self.active {
             let id = self.tabs[self.active].id;

@@ -78,8 +78,6 @@ pub enum UserEvent {
     RedirectTab { id: TabId, url: String, original_http: Option<String> },
     /// Résultat d'un script (le rappel de wry doit pouvoir changer de thread).
     Eval { request: u64, result: String },
-    /// Aperçu de l'onglet affiché à capturer (page chargée depuis un moment).
-    CapturePreview { id: TabId },
     /// Aperçu réduit prêt (JPEG en base64).
     TabPreview { id: TabId, jpeg: String },
     /// Lien magnet cliqué dans la page.
@@ -1345,12 +1343,15 @@ impl Engine {
 
     /// Applique les dimensions exactes à toutes les WebViews (redimensionnement,
     /// changement d'écran / DPI ou réaffichage après une page interne).
+    /// Taille de la zone des pages : seul l'onglet affiché la reçoit tout de
+    /// suite (trois appels entre processus par onglet) ; les autres la
+    /// prennent à leur activation (`activate`).
     fn sync_all_bounds(&self) {
         let (width, height) = self.shared.content_size.get().unwrap_or_else(|| {
             let size = self.window.inner_size();
             (size.width, size.height)
         });
-        for tab in self.tabs.values() {
+        if let Some(tab) = self.active.and_then(|id| self.tabs.get(&id)) {
             Self::apply_controller_bounds(&tab.webview, width, height);
         }
     }
@@ -2744,14 +2745,10 @@ impl Engine {
                 &NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
                     let Some(args) = args else { return Ok(()) };
                     // Première page web chargée : la fenêtre redevient un onglet ordinaire.
+                    // (Aperçus de la carte au survol : demandés par le shell au survol
+                    // et en quittant l'onglet, plus après chaque navigation.)
                     if sender.as_ref().is_some_and(|core| source(core).starts_with("http")) {
                         shared.fresh_windows.borrow_mut().remove(&id);
-                        // Aperçu pour la carte au survol des onglets, une fois la page dessinée.
-                        let proxy = shared.proxy.clone();
-                        std::thread::spawn(move || {
-                            std::thread::sleep(std::time::Duration::from_millis(1500));
-                            let _ = proxy.send_event(UserEvent::CapturePreview { id });
-                        });
                     }
                     let mut ok = BOOL::default();
                     let _ = args.IsSuccess(&mut ok);
@@ -3288,11 +3285,15 @@ impl Engine {
                     self.panel_active = None;
                 }
             },
+            // Réglages identiques à ceux en place : rien à refaire (le script
+            // de 46 Ko serait retiré puis réinstallé dans chaque onglet).
             ShellMsg::SetPrivacy(privacy) => {
-                *self.shared.privacy.borrow_mut() = privacy;
-                self.broadcast_runtime_state();
-                self.native.privacy_changed();
-                self.native_advance();
+                if *self.shared.privacy.borrow() != privacy {
+                    *self.shared.privacy.borrow_mut() = privacy;
+                    self.broadcast_runtime_state();
+                    self.native.privacy_changed();
+                    self.native_advance();
+                }
             },
             ShellMsg::SetUserAgent(config) => {
                 if self.user_agent != config {
@@ -3309,6 +3310,7 @@ impl Engine {
                     }
                 }
             },
+            ShellMsg::SetPerformance(perf) if *self.shared.performance.borrow() == perf => {},
             ShellMsg::SetPerformance(perf) => {
                 let suspend = perf.suspend_background_tabs;
                 *self.shared.performance.borrow_mut() = perf;
@@ -3321,8 +3323,10 @@ impl Engine {
                 }
             },
             ShellMsg::SetDarkMode(dark) => {
-                *self.shared.dark_mode.borrow_mut() = dark;
-                self.broadcast_runtime_state();
+                if *self.shared.dark_mode.borrow() != dark {
+                    *self.shared.dark_mode.borrow_mut() = dark;
+                    self.broadcast_runtime_state();
+                }
             },
             ShellMsg::SuspendBackgroundTabs => self.suspend_background_tabs(),
             ShellMsg::CaptureTabPreview { id } => self.capture_tab_preview(id),
@@ -3461,7 +3465,6 @@ impl Engine {
             UserEvent::Eval { request, result } => {
                 self.shared.send(&EngineMsg::EvalResult { request, result: Ok(result) });
             },
-            UserEvent::CapturePreview { id } => self.capture_tab_preview(id),
             UserEvent::TabPreview { id, jpeg } => self.shared.send(&EngineMsg::TabPreview { id, jpeg }),
             UserEvent::CloseExtensionPopup => self.extension_popup = None,
             UserEvent::SettingsPageLoaded => self.run_settings_script(),
