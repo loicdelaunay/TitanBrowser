@@ -466,6 +466,9 @@ pub struct Settings {
     pub dark_mode: DarkModeSettings,
     /// Synchronisation : ce que cet appareil synchronise (jamais synchronisé lui-même).
     pub sync: SyncSettings,
+    /// Conservation de l'historique, en jours (0 : sans limite) ; au-delà,
+    /// les pages sont oubliées, sur les autres appareils aussi.
+    pub history_retention_days: u32,
 }
 
 impl Default for Settings {
@@ -535,6 +538,7 @@ impl Default for Settings {
             performance: PerformanceConfig::default(),
             dark_mode: DarkModeSettings::default(),
             sync: SyncSettings::default(),
+            history_retention_days: crate::store::DEFAULT_HISTORY_RETENTION_DAYS,
         }
     }
 }

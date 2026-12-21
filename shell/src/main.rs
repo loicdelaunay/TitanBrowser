@@ -29,6 +29,7 @@ mod ui;
 mod update;
 #[cfg(target_os = "macos")]
 mod webkit;
+mod webview_folders;
 
 use futures::StreamExt;
 use gpui::{
@@ -72,6 +73,12 @@ fn main() {
     }
 
     logging::init(&profile.logs_dir());
+    // Dossiers de WebView2 : un seul pour le navigateur (l'ancien, propre au
+    // GPU et au défilement, est repris), dossiers privés restés effacés.
+    {
+        let settings = settings::SettingsFile::load(&profile.data_dir).settings;
+        webview_folders::prepare(&profile.data_dir, browser::gpu_name(settings.gpu), settings.smooth_scrolling);
+    }
     if let Some(dir) = profile::exe_dir() {
         update::cleanup(&dir);
         // Mise à jour téléchargée en arrière-plan et pas encore installée :
@@ -288,7 +295,10 @@ pub fn reopen_closed_window(cx: &mut App) {
 /// Ouvre une fenêtre du navigateur avec les onglets d'une session.
 pub fn open_restored_window(session: crate::store::WindowSession, cx: &mut App) {
     let profile = cx.global::<AppProfile>().0.clone();
-    let options = window_options("TitanFox", true, None, cx);
+    let mut options = window_options("TitanFox", true, None, cx);
+    if let Some(bounds) = saved_bounds(session.geometry, cx) {
+        options.window_bounds = Some(bounds);
+    }
     cx.open_window(options, move |window, cx| {
         cx.new(|cx| Browser::new_restored(Mode::Window, session, true, profile, window, cx))
     })
@@ -310,6 +320,31 @@ fn restore_other_windows(main: WindowHandle<Browser>, cx: &mut App) {
             open_restored_window(session, cx);
         }
     }
+}
+
+/// Place enregistrée d'une fenêtre, si elle tient encore sur un écran
+/// branché (sinon, centrée comme une nouvelle) ; agrandie si elle l'était.
+fn saved_bounds(geometry: Option<store::WindowGeometry>, cx: &App) -> Option<WindowBounds> {
+    let geometry = geometry?;
+    if geometry.width < 520. || geometry.height < 360. {
+        return None;
+    }
+    let bounds = Bounds::new(gpui::point(px(geometry.x), px(geometry.y)), size(px(geometry.width), px(geometry.height)));
+    // La barre d'onglets doit rester attrapable sur un écran présent.
+    let grab = gpui::point(px(geometry.x + 60.), px(geometry.y + 16.));
+    let bounds = if geometry.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) };
+    cx.displays().iter().any(|display| display.bounds().contains(&grab)).then_some(bounds)
+}
+
+/// Place de la fenêtre que la fenêtre principale va reprendre au lancement.
+fn main_window_geometry(profile: &profile::Profile) -> Option<store::WindowGeometry> {
+    if !settings::SettingsFile::load(&profile.data_dir).settings.restore_session {
+        return None;
+    }
+    let store = Store::open(&profile.database).ok()?;
+    let sessions = store.window_sessions().ok()?;
+    let exit_at = store.get_value(crate::browser::SESSION_EXIT_AT).ok().flatten().and_then(|v| v.parse().ok());
+    crate::store::windows_to_restore(&sessions, exit_at).into_iter().next()?.geometry
 }
 
 fn window_options(title: &str, visible: bool, origin: Option<gpui::Point<gpui::Pixels>>, cx: &mut App) -> WindowOptions {
@@ -341,7 +376,11 @@ fn window_options(title: &str, visible: bool, origin: Option<gpui::Point<gpui::P
 
 fn open_main_window(urls: Vec<String>, visible: bool, cx: &mut App) {
     let profile = cx.global::<AppProfile>().0.clone();
-    let options = window_options("TitanFox", visible, None, cx);
+    let mut options = window_options("TitanFox", visible, None, cx);
+    // Place de la fenêtre dont elle reprend la session (la première à rouvrir).
+    if let Some(bounds) = saved_bounds(main_window_geometry(&profile), cx) {
+        options.window_bounds = Some(bounds);
+    }
     cx.open_window(options, move |window, cx| {
         cx.new(|cx| Browser::new(Mode::Main, urls, visible, profile, window, cx))
     })

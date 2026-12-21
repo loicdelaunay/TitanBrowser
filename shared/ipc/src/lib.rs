@@ -31,6 +31,33 @@ pub const ENV_GPU: &str = "TITANFOX_GPU";
 /// Variable d'environnement : « 1 » pour une fenêtre de navigation privée :
 /// rien n'est écrit sur le disque (cookies, cache, stockage des sites).
 pub const ENV_PRIVATE: &str = "TITANFOX_PRIVATE";
+/// Variable d'environnement : nom du dossier des données de WebView2 dans le
+/// profil (cookies, connexions, stockage des sites et des extensions),
+/// choisi par le shell (voir [`webview_folder`]).
+pub const ENV_WEBVIEW_FOLDER: &str = "TITANFOX_WEBVIEW_FOLDER";
+/// Dossier des données de WebView2 du navigateur, quels que soient le GPU et
+/// le défilement fluide.
+pub const WEBVIEW_FOLDER: &str = "webview2";
+/// Début du nom des dossiers jetables des fenêtres privées.
+pub const PRIVATE_WEBVIEW_FOLDER_PREFIX: &str = "webview2-prive-";
+
+/// Ancien nom du dossier de WebView2, qui dépendait du GPU et du défilement
+/// fluide (deux environnements aux options différentes ne peuvent pas
+/// partager un dossier). Gardé pour les applications web qui ont leur
+/// propre GPU, et pour reprendre l'ancien dossier du navigateur.
+pub fn webview_folder(gpu: &str, smooth_scrolling: bool) -> String {
+    let mut name = WEBVIEW_FOLDER.to_owned();
+    match gpu {
+        "high_performance" => name.push_str("-hp"),
+        "power_saving" => name.push_str("-lp"),
+        _ => {},
+    }
+    if !smooth_scrolling {
+        name.push_str("-noss");
+    }
+    name
+}
+
 /// Variable d'environnement : « 1 » pour charger les extensions du dossier
 /// `extensions` du profil (WebView du système).
 pub const ENV_EXTENSIONS: &str = "TITANFOX_EXTENSIONS";
@@ -468,6 +495,9 @@ pub enum ShellMsg {
     SetDarkMode(DarkModeConfig),
     /// Suspend immédiatement les onglets inactifs en arrière-plan pour libérer la RAM.
     SuspendBackgroundTabs,
+    /// Onglet « jamais mis en veille » (menu de l'onglet) : ni suspendu en
+    /// arrière-plan, ni ses médias mis en pause.
+    SetKeepAwake { id: TabId, keep_awake: bool },
     /// Aperçu de la page de l'onglet (carte au survol des onglets), s'il est
     /// affiché ; réponse : [`EngineMsg::TabPreview`].
     CaptureTabPreview { id: TabId },
@@ -748,6 +778,11 @@ pub enum EngineMsg {
         applied: bool,
         anti_flash_triggered: bool,
     },
+    /// État de la page signalé par son script, pour la mise en veille :
+    /// position de défilement (rétablie si l'onglet est déchargé puis
+    /// rechargé) et champ de formulaire modifié (l'onglet n'est alors jamais
+    /// déchargé automatiquement).
+    PageState { id: TabId, scroll_x: i32, scroll_y: i32, form_dirty: bool },
 }
 
 /// Écrit un message sur une ligne et vide le tampon.

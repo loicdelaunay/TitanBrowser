@@ -37,6 +37,7 @@ pub const SHARED_SETTINGS: &[&str] = &[
     "privacy",
     "dark_mode",
     "clear_cache_on_exit",
+    "history_retention_days",
 ];
 
 /// Les réglages du profil de bureau.

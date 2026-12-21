@@ -31,7 +31,8 @@ use webview2_com::{
     GetCookiesCompletedHandler, GetFaviconCompletedHandler, HistoryChangedEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEventHandler,
     LaunchingExternalUriSchemeEventHandler, NavigationCompletedEventHandler,
-    NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProfileAddBrowserExtensionCompletedHandler,
+    NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
+    ProfileAddBrowserExtensionCompletedHandler,
     ProfileGetBrowserExtensionsCompletedHandler, SourceChangedEventHandler,
     TrySuspendCompletedHandler, WebResourceRequestedEventHandler,
     WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler, take_pwstr,
@@ -65,6 +66,9 @@ use native_blocker::{NativeBlocker, NativeEvent};
 pub enum UserEvent {
     Shell(ShellMsg),
     ShellGone,
+    /// Le processus principal de WebView2 s'est arrêté : toutes les pages
+    /// sont mortes ; le moteur s'arrête et le shell propose de le relancer.
+    BrowserProcessExited,
     Filters { filters: Box<Filters>, rules: u32, generation: u64 },
     /// Une page demande une nouvelle fenêtre : elle devient un onglet.
     OpenTab { opener: TabId, url: String, background: bool },
@@ -74,8 +78,6 @@ pub enum UserEvent {
     RedirectTab { id: TabId, url: String, original_http: Option<String> },
     /// Résultat d'un script (le rappel de wry doit pouvoir changer de thread).
     Eval { request: u64, result: String },
-    /// Aperçu de l'onglet affiché à capturer (page chargée depuis un moment).
-    CapturePreview { id: TabId },
     /// Aperçu réduit prêt (JPEG en base64).
     TabPreview { id: TabId, jpeg: String },
     /// Lien magnet cliqué dans la page.
@@ -86,6 +88,8 @@ pub enum UserEvent {
     ClosePopupWindow { id: TabId },
     /// Le popup d'extension a demandé sa fermeture (`window.close`).
     CloseExtensionPopup,
+    /// Taille voulue par le contenu du popup d'extension (pixels CSS).
+    ExtensionPopupSize { width: u32, height: u32 },
     /// Page invisible des réglages d'extension chargée.
     SettingsPageLoaded,
     /// Relire le résultat de la page des réglages d'extension.
@@ -178,6 +182,10 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::Shell(ShellMsg::Shutdown) | UserEvent::ShellGone => event_loop.exit(),
+            UserEvent::BrowserProcessExited => {
+                eprintln!("titanfox-webview : le processus principal de WebView2 s'est arrêté, arrêt du moteur");
+                event_loop.exit();
+            },
             // Les fenêtres popup se créent avec la boucle d'événements.
             UserEvent::NewWindows => {
                 if let Some(engine) = self.engine.as_mut() {
@@ -242,7 +250,9 @@ struct Shared {
     content_size: Cell<Option<(u32, u32)>>,
     proxy: EventLoopProxy<UserEvent>,
     dark: Cell<bool>,
-    private: bool,
+    /// Navigation privée en mémoire (InPrivate) : sans dossier jetable donné
+    /// par le shell. Les extensions, dont le bloqueur intégré, n'y tournent pas.
+    incognito: bool,
     privacy: RefCell<PrivacyConfig>,
     performance: RefCell<PerformanceConfig>,
     dark_mode: RefCell<DarkModeConfig>,
@@ -599,6 +609,31 @@ fn source(core: &ICoreWebView2) -> String {
 
 /// Ouvre les liens en nouvel onglet au clic molette ou Ctrl+clic (y compris
 /// dans le Shadow DOM : YouTube, Chrome Web Store…).
+/// Popup d'extension : comme Chrome, il prend la taille de son contenu
+/// (Bitwarden : 380 × 600). La page la signale dès qu'elle change.
+const POPUP_SIZE_SCRIPT: &str = r#"(() => {
+  if (window.top !== window || window.__tfPopupSize) return;
+  window.__tfPopupSize = true;
+  let last = '';
+  const report = () => {
+    const root = document.documentElement, body = document.body;
+    if (!root || !body) return;
+    const width = Math.ceil(Math.max(root.scrollWidth, body.scrollWidth, body.getBoundingClientRect().width));
+    const height = Math.ceil(Math.max(root.scrollHeight, body.scrollHeight, body.getBoundingClientRect().height));
+    const size = width + ',' + height;
+    if (size === last || !width || !height) return;
+    last = size;
+    try { window.chrome.webview.postMessage('__tf_popup_size:' + size); } catch (_) {}
+  };
+  const start = () => {
+    report();
+    try { new ResizeObserver(report).observe(document.documentElement); } catch (_) {}
+    if (document.body) { try { new ResizeObserver(report).observe(document.body); } catch (_) {} }
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
+  addEventListener('load', report);
+})();"#;
+
 const LINK_NEW_TAB_SCRIPT: &str = r#"(() => {
   if (window.__titanfoxLinks) return;
   window.__titanfoxLinks = true;
@@ -695,7 +730,7 @@ fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) 
     };
     builder
         .with_devtools(true)
-        .with_incognito(shared.private)
+        .with_incognito(shared.incognito)
         // Ctrl+molette zoome la page ; le shell suit (ZoomFactorChanged).
         // Ctrl+plus et Ctrl+moins passent par les raccourcis du shell.
         .with_hotkeys_zoom(true)
@@ -716,6 +751,10 @@ fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) 
                 ipc_shared.send(&EngineMsg::ElementPicked { id, selector: selector.to_owned() });
             } else if let Some(hosts) = body.strip_prefix(titanfox_pages::dnr::BLOCKED_MESSAGE_PREFIX) {
                 ipc_shared.count_native_blocked(id, hosts);
+            } else if let Some(rest) = body.strip_prefix(titanfox_pages::scripts::PAGE_STATE_PREFIX) {
+                if let Some((scroll_x, scroll_y, form_dirty)) = titanfox_pages::scripts::parse_page_state(rest) {
+                    ipc_shared.send(&EngineMsg::PageState { id, scroll_x, scroll_y, form_dirty });
+                }
             } else if let Some(rest) = body.strip_prefix("__tf_dark_report:") {
                 let mut parts = rest.split('|');
                 if let (Some(host), Some(dark_s), Some(applied_s), Some(af_s)) =
@@ -899,6 +938,26 @@ fn watch_new_windows(shared: &Rc<Shared>, opener: TabId, core: &ICoreWebView2) -
     }
 }
 
+/// Cause d'un arrêt de processus de WebView2, en clair.
+fn process_failure_reason(args: &ICoreWebView2ProcessFailedEventArgs) -> &'static str {
+    let mut reason = COREWEBVIEW2_PROCESS_FAILED_REASON_UNEXPECTED;
+    // SAFETY: lecture COM pendant le rappel (interface plus récente, facultative).
+    unsafe {
+        if let Ok(args) = args.cast::<ICoreWebView2ProcessFailedEventArgs2>() {
+            let _ = args.Reason(&mut reason);
+        }
+    }
+    match reason {
+        COREWEBVIEW2_PROCESS_FAILED_REASON_OUT_OF_MEMORY => "mémoire insuffisante",
+        COREWEBVIEW2_PROCESS_FAILED_REASON_CRASHED => "plantage",
+        COREWEBVIEW2_PROCESS_FAILED_REASON_TERMINATED => "arrêté par le système",
+        COREWEBVIEW2_PROCESS_FAILED_REASON_UNRESPONSIVE => "ne répondait plus",
+        COREWEBVIEW2_PROCESS_FAILED_REASON_LAUNCH_FAILED => "lancement impossible",
+        COREWEBVIEW2_PROCESS_FAILED_REASON_PROFILE_DELETED => "profil supprimé",
+        _ => "cause inconnue",
+    }
+}
+
 /// Taille et position demandées par `window.open(…, …, "width=…,left=…")`.
 fn window_features(args: &ICoreWebView2NewWindowRequestedEventArgs) -> (Option<popup::Size>, Option<popup::Position>) {
     // SAFETY: lectures COM pendant le rappel.
@@ -1077,21 +1136,6 @@ fn browser_args(gpu: &str, smooth_scrolling: bool, engine_flags: &str) -> String
     args.join(" ")
 }
 
-/// Dossier de données de WebView2. Deux environnements aux options
-/// différentes ne peuvent pas partager un dossier : une application web sur
-/// un autre GPU a le sien.
-fn data_folder(gpu: &str, smooth_scrolling: bool) -> String {
-    let mut name = "webview2".to_owned();
-    match gpu {
-        "high_performance" => name.push_str("-hp"),
-        "power_saving" => name.push_str("-lp"),
-        _ => {},
-    }
-    if !smooth_scrolling {
-        name.push_str("-noss");
-    }
-    name
-}
 
 /// Script additionnel dans les panneaux latéraux : détecte `new Notification(...)`
 /// et `navigator.setAppBadge(...)` pour mettre en avant les notifications.
@@ -1149,6 +1193,8 @@ struct Tab {
     core: ICoreWebView2,
     runtime_script_id: Rc<RefCell<Option<String>>>,
     suspended: bool,
+    /// « Jamais mis en veille » (menu de l'onglet) : jamais suspendu.
+    keep_awake: bool,
 }
 
 struct SidePanelTab {
@@ -1246,13 +1292,13 @@ impl Engine {
             content_size: Cell::new(None),
             proxy: proxy.clone(),
             dark: Cell::new(false),
-            private: config.private,
+            incognito: config.private && config.webview_folder.is_none(),
             privacy: RefCell::default(),
             performance: RefCell::default(),
             dark_mode: RefCell::default(),
             https_upgraded: RefCell::default(),
             https_fallback_hosts: RefCell::default(),
-            native_wanted: config.adblock_native && !config.private,
+            native_wanted: config.adblock_native && !(config.private && config.webview_folder.is_none()),
             native_fast: Cell::new(false),
         });
         shared.send(&EngineMsg::Ready { gpu: String::new(), engine: format!("WebView2 {version}"), native_ui: true });
@@ -1330,12 +1376,15 @@ impl Engine {
 
     /// Applique les dimensions exactes à toutes les WebViews (redimensionnement,
     /// changement d'écran / DPI ou réaffichage après une page interne).
+    /// Taille de la zone des pages : seul l'onglet affiché la reçoit tout de
+    /// suite (trois appels entre processus par onglet) ; les autres la
+    /// prennent à leur activation (`activate`).
     fn sync_all_bounds(&self) {
         let (width, height) = self.shared.content_size.get().unwrap_or_else(|| {
             let size = self.window.inner_size();
             (size.width, size.height)
         });
-        for tab in self.tabs.values() {
+        if let Some(tab) = self.active.and_then(|id| self.tabs.get(&id)) {
             Self::apply_controller_bounds(&tab.webview, width, height);
         }
     }
@@ -1363,13 +1412,22 @@ impl Engine {
         platform::set_holes_for(&self.panel_window, shell_holes);
     }
 
-    fn ensure_context(&mut self) -> Result<(), String> {
-        if self.context.is_none() {
-            let mut name = data_folder(&self.config.gpu, self.smooth_scrolling);
+    /// Dossier des données de WebView2 dans le profil : celui choisi par le
+    /// shell (le même pour toutes les fenêtres du navigateur, un dossier
+    /// jetable par fenêtre privée), sinon l'ancien nom.
+    fn webview_folder(&self) -> String {
+        self.config.webview_folder.clone().unwrap_or_else(|| {
+            let mut name = titanfox_ipc::webview_folder(&self.config.gpu, self.smooth_scrolling);
             if self.config.private {
                 name.push_str("-private");
             }
-            let folder = self.config.profile_dir.join(name);
+            name
+        })
+    }
+
+    fn ensure_context(&mut self) -> Result<(), String> {
+        if self.context.is_none() {
+            let folder = self.config.profile_dir.join(self.webview_folder());
             self.context = Some(WebContext::new(Some(folder)));
         }
         Ok(())
@@ -1403,7 +1461,7 @@ impl Engine {
         // Extensions prises en charge par tous les moteurs du profil (WebView2
         // refuse deux options différentes sur un même dossier de données) :
         // celles de l'utilisateur et celle du bloqueur intégré.
-        if !self.config.private {
+        if !self.shared.incognito {
             builder = builder.with_browser_extensions_enabled(true);
         }
         let webview = builder.build_as_child(&*self.window).map_err(|e| format!("création de la WebView : {e}"))?;
@@ -1428,7 +1486,7 @@ impl Engine {
         self.apply_user_agent(&core, false);
         let runtime_script_id = Rc::new(RefCell::new(None));
         Self::apply_controller_bounds(&webview, width, height);
-        self.tabs.insert(id, Tab { webview, core: core.clone(), runtime_script_id: runtime_script_id.clone(), suspended: false });
+        self.tabs.insert(id, Tab { webview, core: core.clone(), runtime_script_id: runtime_script_id.clone(), suspended: false, keep_awake: false });
         if !background {
             self.activate(id);
         }
@@ -1644,7 +1702,7 @@ impl Engine {
             return;
         }
         let Some(tab) = self.tabs.get_mut(&id) else { return };
-        if tab.suspended {
+        if tab.suspended || tab.keep_awake {
             return;
         }
         // Ne pas suspendre un onglet qui diffuse du son (musique, appel…).
@@ -1689,6 +1747,20 @@ impl Engine {
         let active = self.active;
         let ids: Vec<TabId> = self.tabs.keys().copied().filter(|&id| Some(id) != active).collect();
         for id in ids {
+            // Demandée par le shell chaque minute : une suspension refusée
+            // (page qui chargeait…) ou levée depuis est retentée.
+            if let Some(tab) = self.tabs.get_mut(&id)
+                && tab.suspended
+            {
+                // SAFETY: appel COM sur une WebView vivante.
+                tab.suspended = unsafe {
+                    tab.core.cast::<ICoreWebView2_3>().ok().and_then(|core3| {
+                        let mut suspended = BOOL::default();
+                        core3.IsSuspended(&mut suspended).ok().map(|()| suspended.as_bool())
+                    })
+                }
+                .unwrap_or(true);
+            }
             self.suspend_tab(id);
         }
     }
@@ -1812,7 +1884,7 @@ impl Engine {
         let Some(context) = self.context.as_mut() else { return Err("contexte WebView2 absent".into()) };
         let mut builder = WebViewBuilder::new_with_web_context(context)
             .with_devtools(true)
-            .with_incognito(self.config.private)
+            .with_incognito(self.shared.incognito)
             .with_hotkeys_zoom(true)
             .with_initialization_script(LINK_NEW_TAB_SCRIPT)
             .with_initialization_script(SIDE_PANEL_NOTIFY_SCRIPT)
@@ -1877,7 +1949,7 @@ impl Engine {
         // Extensions prises en charge par tous les moteurs du profil (WebView2
         // refuse deux options différentes sur un même dossier de données) :
         // celles de l'utilisateur et celle du bloqueur intégré.
-        if !self.config.private {
+        if !self.shared.incognito {
             builder = builder.with_browser_extensions_enabled(true);
         }
         let webview = builder
@@ -2107,6 +2179,7 @@ impl Engine {
                                 if ext.Id(&mut id_pwstr).is_ok() {
                                     let id = take_pwstr(id_pwstr);
                                     if !id.is_empty() && !kept.contains(&id) {
+                                        eprintln!("titanfox-webview : extension {id} retirée du profil (plus dans le dossier)");
                                         let _ = ext.Remove(&BrowserExtensionRemoveCompletedHandler::create(Box::new(
                                             |_| Ok(()),
                                         )));
@@ -2137,6 +2210,10 @@ impl Engine {
                 profile.AddBrowserExtension(
                     &path_hs,
                     &ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |result, ext| {
+                        // Journal : sans identifiant reçu, le shell ne peut pas ouvrir le popup.
+                        if let Err(error) = &result {
+                            eprintln!("titanfox-webview : extension {folder} non chargée : {error}");
+                        }
                         if result.is_ok()
                             && let Some(ext) = ext
                         {
@@ -2146,6 +2223,7 @@ impl Engine {
                             if ext.Id(&mut id_pwstr).is_ok() {
                                 let runtime_id = take_pwstr(id_pwstr);
                                 if !runtime_id.is_empty() {
+                                    eprintln!("titanfox-webview : extension {folder} chargée ({runtime_id})");
                                     kept_cb.borrow_mut().insert(runtime_id.clone());
                                     shared.send(&EngineMsg::ExtensionLoaded {
                                         folder: folder.clone(),
@@ -2189,11 +2267,7 @@ impl Engine {
             return self.next_settings_job();
         }
         if self.context.is_none() {
-            let mut name = data_folder(&self.config.gpu, self.smooth_scrolling);
-            if self.config.private {
-                name.push_str("-private");
-            }
-            self.context = Some(WebContext::new(Some(self.config.profile_dir.join(name))));
+            self.context = Some(WebContext::new(Some(self.config.profile_dir.join(self.webview_folder()))));
         }
         let args = browser_args(&self.config.gpu, self.smooth_scrolling, &self.config.engine_flags);
         let url = format!("chrome-extension://{}/{SETTINGS_PAGE}", job.runtime_id);
@@ -2293,11 +2367,7 @@ impl Engine {
         self.extension_popup = None;
         let args = browser_args(&self.config.gpu, self.smooth_scrolling, &self.config.engine_flags);
         if self.context.is_none() {
-            let mut name = data_folder(&self.config.gpu, self.smooth_scrolling);
-            if self.config.private {
-                name.push_str("-private");
-            }
-            self.context = Some(WebContext::new(Some(self.config.profile_dir.join(name))));
+            self.context = Some(WebContext::new(Some(self.config.profile_dir.join(self.webview_folder()))));
         }
         let (content_w, content_h) = self.shared.content_size.get().unwrap_or_else(|| {
             let size = self.window.inner_size();
@@ -2308,6 +2378,9 @@ impl Engine {
         let height = ((580.0 * scale).round() as u32).min(content_h.saturating_sub(16).max(200));
         let max_x = (content_w as i32 - width as i32 - 8).max(0);
         let x = (right_x - width as i32).clamp(8.min(max_x), max_x);
+        eprintln!(
+            "titanfox-webview : popup d'extension {url} : x={x} largeur={width} hauteur={height} (contenu {content_w}x{content_h}, échelle {scale})"
+        );
         let bounds = wry::Rect {
             position: PhysicalPosition::new(x, 0).into(),
             size: PhysicalSize::new(width.max(1), height.max(1)).into(),
@@ -2325,9 +2398,15 @@ impl Engine {
             .with_devtools(true)
             .with_theme(theme)
             .with_initialization_script(LINK_NEW_TAB_SCRIPT)
+            .with_initialization_script(POPUP_SIZE_SCRIPT)
             .with_ipc_handler(move |request| {
                 let body = request.body();
-                if let Some(target) = body.strip_prefix("__tf_open_tab:") {
+                if let Some(size) = body.strip_prefix("__tf_popup_size:") {
+                    let mut parts = size.split(',').map(|n| n.trim().parse::<u32>().ok());
+                    if let (Some(Some(width)), Some(Some(height))) = (parts.next(), parts.next()) {
+                        let _ = ipc_proxy.send_event(UserEvent::ExtensionPopupSize { width, height });
+                    }
+                } else if let Some(target) = body.strip_prefix("__tf_open_tab:") {
                     let _ = ipc_proxy.send_event(UserEvent::OpenTab { opener, url: target.to_owned(), background: true });
                 } else if let Some(target) = body.strip_prefix("__tf_open_tab_fg:") {
                     let _ = ipc_proxy.send_event(UserEvent::OpenTab { opener, url: target.to_owned(), background: false });
@@ -2336,7 +2415,7 @@ impl Engine {
             .with_browser_accelerator_keys(true)
             .with_default_context_menus(true)
             .with_additional_browser_args(args);
-        if !self.config.private {
+        if !self.shared.incognito {
             builder = builder.with_browser_extensions_enabled(true);
         }
         match builder.build_as_child(&*self.window) {
@@ -2400,6 +2479,33 @@ impl Engine {
         }
     }
 
+    /// Popup d'extension à la taille de son contenu (bornes de Chrome :
+    /// 800 × 600 au plus), bord droit gardé sous le bouton de la barre.
+    fn fit_extension_popup(&mut self, css_width: u32, css_height: u32) {
+        let Some(popup) = self.extension_popup.as_ref() else { return };
+        let Ok(current) = popup.bounds() else { return };
+        let scale = self.window.scale_factor();
+        let (content_w, content_h) = self.shared.content_size.get().unwrap_or_else(|| {
+            let size = self.window.inner_size();
+            (size.width, size.height)
+        });
+        let width = ((css_width.clamp(200, 800) as f64 * scale).round() as u32).min(content_w.saturating_sub(16).max(200));
+        let height = ((css_height.clamp(100, 600) as f64 * scale).round() as u32).min(content_h.saturating_sub(16).max(100));
+        let position: PhysicalPosition<i32> = current.position.to_physical(scale);
+        let old_size: PhysicalSize<u32> = current.size.to_physical(scale);
+        if (old_size.width, old_size.height) == (width, height) {
+            return;
+        }
+        let right = position.x + old_size.width as i32;
+        let max_x = (content_w as i32 - width as i32 - 8).max(0);
+        let x = (right - width as i32).clamp(8.min(max_x), max_x);
+        eprintln!("titanfox-webview : popup d'extension ajusté à {width}x{height} (contenu {css_width}x{css_height} CSS)");
+        let _ = popup.set_bounds(wry::Rect {
+            position: PhysicalPosition::new(x, position.y).into(),
+            size: PhysicalSize::new(width, height).into(),
+        });
+    }
+
     /// Événements de WebView2 que wry ne transmet pas.
     fn attach_events(
         shared_ref: &Rc<Shared>,
@@ -2411,6 +2517,35 @@ impl Engine {
         // SAFETY: inscriptions COM sur des objets vivants ; les rappels sont
         // appelés sur ce thread tant que la WebView existe.
         unsafe {
+            // Processus arrêtés : la page n'est plus qu'une zone blanche sans
+            // le dire. Page plantée : le shell affiche « Cette page a planté »
+            // et son bouton ; processus principal : tout le moteur est mort.
+            let shared = shared_ref.clone();
+            core.add_ProcessFailed(
+                &ProcessFailedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                    args.ProcessFailedKind(&mut kind)?;
+                    let reason = process_failure_reason(&args);
+                    match kind {
+                        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => {
+                            eprintln!("titanfox-webview : onglet {id} : processus de la page arrêté ({reason})");
+                            shared.send(&EngineMsg::Crashed { id, reason: format!("Le processus de la page s'est arrêté ({reason}).") });
+                        },
+                        COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => {
+                            let _ = shared.proxy.send_event(UserEvent::BrowserProcessExited);
+                        },
+                        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE => {
+                            eprintln!("titanfox-webview : onglet {id} : la page ne répond plus");
+                        },
+                        // Cadre, GPU, utilitaire… : WebView2 les relance seul.
+                        other => eprintln!("titanfox-webview : onglet {id} : processus de WebView2 arrêté (type {}, {reason})", other.0),
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+
             let shared = shared_ref.clone();
             core.add_SourceChanged(
                 &SourceChangedEventHandler::create(Box::new(move |sender, _| {
@@ -2690,14 +2825,10 @@ impl Engine {
                 &NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
                     let Some(args) = args else { return Ok(()) };
                     // Première page web chargée : la fenêtre redevient un onglet ordinaire.
+                    // (Aperçus de la carte au survol : demandés par le shell au survol
+                    // et en quittant l'onglet, plus après chaque navigation.)
                     if sender.as_ref().is_some_and(|core| source(core).starts_with("http")) {
                         shared.fresh_windows.borrow_mut().remove(&id);
-                        // Aperçu pour la carte au survol des onglets, une fois la page dessinée.
-                        let proxy = shared.proxy.clone();
-                        std::thread::spawn(move || {
-                            std::thread::sleep(std::time::Duration::from_millis(1500));
-                            let _ = proxy.send_event(UserEvent::CapturePreview { id });
-                        });
                     }
                     let mut ok = BOOL::default();
                     let _ = args.IsSuccess(&mut ok);
@@ -2815,7 +2946,7 @@ impl Engine {
         self.apply_reduced_motion(&core);
         let runtime_script_id = Rc::new(RefCell::new(None));
         self.install_runtime_script(&core, &runtime_script_id);
-        self.tabs.insert(id, Tab { webview, core, runtime_script_id, suspended: false });
+        self.tabs.insert(id, Tab { webview, core, runtime_script_id, suspended: false, keep_awake: false });
         self.openers.insert(id, request.opener);
         let opener_page = self.shared.documents.borrow().get(&request.opener).cloned().unwrap_or_default();
         self.shared.fresh_windows.borrow_mut().insert(id, (request.opener, opener_page));
@@ -2858,7 +2989,7 @@ impl Engine {
         let theme = if self.dark { wry::Theme::Dark } else { wry::Theme::Light };
         let webview = WebViewBuilder::new()
             .with_environment(request.environment.clone())
-            .with_incognito(self.shared.private)
+            .with_incognito(self.shared.incognito)
             .with_devtools(true)
             .with_hotkeys_zoom(true)
             .with_theme(theme)
@@ -3234,11 +3365,15 @@ impl Engine {
                     self.panel_active = None;
                 }
             },
+            // Réglages identiques à ceux en place : rien à refaire (le script
+            // de 46 Ko serait retiré puis réinstallé dans chaque onglet).
             ShellMsg::SetPrivacy(privacy) => {
-                *self.shared.privacy.borrow_mut() = privacy;
-                self.broadcast_runtime_state();
-                self.native.privacy_changed();
-                self.native_advance();
+                if *self.shared.privacy.borrow() != privacy {
+                    *self.shared.privacy.borrow_mut() = privacy;
+                    self.broadcast_runtime_state();
+                    self.native.privacy_changed();
+                    self.native_advance();
+                }
             },
             ShellMsg::SetUserAgent(config) => {
                 if self.user_agent != config {
@@ -3255,6 +3390,7 @@ impl Engine {
                     }
                 }
             },
+            ShellMsg::SetPerformance(perf) if *self.shared.performance.borrow() == perf => {},
             ShellMsg::SetPerformance(perf) => {
                 let suspend = perf.suspend_background_tabs;
                 *self.shared.performance.borrow_mut() = perf;
@@ -3267,10 +3403,20 @@ impl Engine {
                 }
             },
             ShellMsg::SetDarkMode(dark) => {
-                *self.shared.dark_mode.borrow_mut() = dark;
-                self.broadcast_runtime_state();
+                if *self.shared.dark_mode.borrow() != dark {
+                    *self.shared.dark_mode.borrow_mut() = dark;
+                    self.broadcast_runtime_state();
+                }
             },
             ShellMsg::SuspendBackgroundTabs => self.suspend_background_tabs(),
+            ShellMsg::SetKeepAwake { id, keep_awake } => {
+                if let Some(tab) = self.tabs.get_mut(&id) {
+                    tab.keep_awake = keep_awake;
+                }
+                if keep_awake {
+                    self.resume_tab(id);
+                }
+            },
             ShellMsg::CaptureTabPreview { id } => self.capture_tab_preview(id),
             ShellMsg::RequestTabStats => self.request_tab_stats(),
             ShellMsg::Shutdown => {},
@@ -3407,14 +3553,14 @@ impl Engine {
             UserEvent::Eval { request, result } => {
                 self.shared.send(&EngineMsg::EvalResult { request, result: Ok(result) });
             },
-            UserEvent::CapturePreview { id } => self.capture_tab_preview(id),
             UserEvent::TabPreview { id, jpeg } => self.shared.send(&EngineMsg::TabPreview { id, jpeg }),
             UserEvent::CloseExtensionPopup => self.extension_popup = None,
+            UserEvent::ExtensionPopupSize { width, height } => self.fit_extension_popup(width, height),
             UserEvent::SettingsPageLoaded => self.run_settings_script(),
             UserEvent::SettingsPoll => self.poll_settings(),
             UserEvent::SettingsResult(result) => self.on_settings_result(&result),
             UserEvent::Native(event) => self.on_native_event(event),
-            UserEvent::NewWindows | UserEvent::Shell(_) | UserEvent::ShellGone => {},
+            UserEvent::NewWindows | UserEvent::Shell(_) | UserEvent::ShellGone | UserEvent::BrowserProcessExited => {},
         }
     }
 
@@ -3479,8 +3625,8 @@ mod tests {
         assert!(browser_args("auto", true, "gpu_raster,webrtc_block").contains("--enable-gpu-rasterization"));
         assert!(browser_args("auto", true, "no_hw_accel").contains("--disable-gpu"));
         assert!(browser_args("auto", true, "web_payments").contains("--enable-features=HardwareMediaKeyHandling,WebPayments"));
-        assert_eq!(data_folder("auto", true), "webview2");
-        assert_eq!(data_folder("high_performance", false), "webview2-hp-noss");
+        assert_eq!(titanfox_ipc::webview_folder("auto", true), "webview2");
+        assert_eq!(titanfox_ipc::webview_folder("high_performance", false), "webview2-hp-noss");
     }
 
     #[test]

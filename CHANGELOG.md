@@ -3,6 +3,41 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.13 — 2026-12-21
+
+Une version consacrée à la solidité et à la vitesse. Les connexions ne
+disparaissent plus quand on change le GPU ou le défilement fluide, une
+page plantée le dit, les onglets d'arrière-plan restent suspendus au lieu
+d'être rechargés, la barre d'adresse cherche en arrière-plan avec un
+index, les fenêtres reviennent à leur place et les fenêtres privées ont
+aussi le bloqueur intégré. Sur téléphone, l'APK est deux fois plus léger.
+
+### Nouveautés
+- Ordinateur : taille, position et état agrandi des fenêtres retrouvés à la réouverture (si la fenêtre tient encore sur un écran branché).
+- Ordinateur : fenêtres privées avec le bloqueur intégré au moteur (dossier jetable propre à la fenêtre, supprimé à sa fermeture ou au lancement suivant) : une page lourde n'y fige plus les autres onglets.
+- Ordinateur : réglage « Conserver l'historique » (*Réglages › Stockage*, un an par défaut) : les pages plus anciennes sont oubliées chaque jour, aussi sur les appareils synchronisés.
+- Ordinateur : popup des extensions à la taille de son contenu, comme Chrome (Bitwarden : 380 × 600).
+
+### Changements
+- Ordinateur : les onglets d'arrière-plan ne sont plus rechargés au bout de 30 minutes : ils restent suspendus et ne sont déchargés que si la mémoire manque, les plus anciens d'abord. Un onglet avec un formulaire en cours n'est jamais déchargé, et un onglet déchargé se rouvre à la même position. « Ne jamais mettre en veille » empêche aussi sa suspension.
+- macOS : les vidéos muettes des onglets d'arrière-plan se mettent en pause et reprennent au retour ; les onglets ne sont déchargés qu'après 2 heures, ou plus tôt si la mémoire manque.
+- Ordinateur : un seul dossier de données pour WebView2 (cookies, connexions, extensions), quels que soient le GPU et le défilement fluide ; l'ancien dossier est repris au premier lancement.
+- Ordinateur : un réglage changé dans une fenêtre est repris par les autres (il était écrasé au prochain enregistrement de l'autre fenêtre).
+- Android : APK environ deux fois plus léger (64 bits seulement, bibliothèque compilée pour la taille).
+- Publication plus rapide : les tests déjà passés par la CI ne sont pas rejoués, et Servo n'est retesté et recompilé que s'il change.
+
+### Performances
+- Ordinateur : barre d'adresse plus fluide : historique et marque-pages cherchés en arrière-plan avec un index (environ 10 fois plus rapide sur un gros historique).
+- Ordinateur : plus de gel de l'interface quand la base est occupée : visites, titres, icônes et session s'enregistrent en arrière-plan.
+- Ordinateur : l'icône de chargement d'un onglet ne redessine plus toute la fenêtre à chaque image.
+- Ordinateur (Windows) : plus de capture de la page après chaque navigation, seul l'onglet affiché est redimensionné, et des réglages inchangés ne réinstallent plus le script des pages dans chaque onglet.
+
+### Corrections
+- Ordinateur (Windows) : une page dont le processus s'arrête affiche « Cette page a planté », avec la cause et le bouton pour la recharger (elle restait blanche) ; si tout le moteur s'arrête, TitanFox propose de le relancer.
+- Ordinateur : la carte au survol des onglets se ferme quand le pointeur passe directement de l'onglet à la page.
+- Ordinateur : bouton d'une extension épinglée (Bitwarden…) qui ouvrait la page des extensions : sans identifiant annoncé par WebView2, TitanFox calcule celui que Chromium donne au dossier de l'extension.
+- Ordinateur : journal du moteur (`data/logs/webview.log`) plus précis sur les extensions et leurs popups.
+
 ## 0.5.12 — 2026-12-21
 
 La barre d'onglets défile enfin à la molette même au-dessus des onglets,

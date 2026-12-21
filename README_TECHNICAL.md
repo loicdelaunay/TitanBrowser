@@ -119,7 +119,8 @@ Cinq modes mémorisés par nom d'hôte (`SiteDarkRule` dans `settings.json`) :
 
 ### Performances (`PerformanceConfig`)
 - Mode basse mémoire WebView2 (`COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW`).
-- Suspension native des onglets en arrière-plan (`TrySuspend` / `Resume`, jamais pour une page dont une fenêtre ouverte est encore affichée) et hibernation complète par le shell (`hibernate_tab`, libérant le processus de rendu tout en conservant l'onglet dans la barre et la session SQLite).
+- Suspension native des onglets en arrière-plan (`TrySuspend` / `Resume`, jamais pour une page dont une fenêtre ouverte est encore affichée, qui joue du son ou à garder éveillé : `ShellMsg::SetKeepAwake`), redemandée chaque minute par le shell (`SuspendBackgroundTabs`) pour les onglets ouverts en arrière-plan ou dont le son s'est arrêté. macOS (WebKit, sans suspension) : vidéos et sons inaudibles des onglets d'arrière-plan mis en pause, repris au retour.
+- Déchargement par le shell (`hibernate`, libère le processus de rendu en gardant l'onglet dans la barre et la session), règles dans `shell/src/browser/sleep.rs` : seulement quand la mémoire manque (`platform::memory_pressure` : moins de 1 000 Mo disponibles sous Windows, seuils de Chrome ; niveau de pression du noyau sur macOS), pour un onglet en arrière-plan depuis le délai réglé, le plus ancien d'abord, un toutes les 5 s ; en économie de mémoire automatique après 10 min ; sur macOS aussi après au moins 2 h. Jamais un onglet dont un champ de formulaire a été modifié : le script des pages le signale avec sa position de défilement (`__tf_page_state:x|y|0/1` → `EngineMsg::PageState`), rétablie au rechargement (`restore_scroll_script`).
 - Drapeaux Chromium au lancement (`TITANFOX_ENGINE_FLAGS`) : accélération matérielle GPU, rasterisation GPU Zero-Copy, limitation des timers en arrière-plan, préchargement DNS, blocage de l'autoplay, `loading="lazy"` automatique et `prefers-reduced-motion`.
 
 ---
@@ -156,6 +157,10 @@ Partagée en mode WAL entre le shell et les moteurs :
 - `permissions` : autorisations accordées ou refusées par origine (`camera`, `microphone`, `geolocation`, `notifications`, etc.).
 - `installed_apps` : PWA installées (nom, URL de démarrage, icône PNG, couleur de thème, préférence GPU).
 - `filter_lists` & `disk_cache` : listes de filtres en cache et cache HTTP de Servo.
+- Schéma 9 : index `history_frequent` (sites les plus visités) et `history_fts`, index FTS5 à trigrammes de l'adresse et du titre tenu par déclencheurs, pour les recherches « contient » de la barre d'adresse et de la page Historique (`Store::search_history` : d'abord les 1 000 premières entrées par leur index, puis l'index de recherche dès 3 caractères, sinon toute la table).
+- Purge de l'historique (*Réglages › Stockage › Conserver l'historique*, un an par défaut, réglage partagé entre appareils) : chaque jour, les pages plus anciennes sont oubliées ; celles déjà sur le serveur de synchronisation y sont effacées par `sync_deleted`.
+
+Côté shell, le fil d'interface garde sa connexion pour les lectures et les écritures rares. Chaque fenêtre a deux fils de fond avec leur propre connexion (`shell/src/browser/db.rs`) : un fil d'écriture (visites, titres, icônes, session toutes les 5 s, purge), qui exécute tout dans l'ordre d'arrivée et qu'on attend (`flush_writes`) avant une écriture directe qui doit le suivre (fermeture de fenêtre, effacement de l'historique, sortie) ; un fil de recherche pour la barre d'adresse, qui ne traite que la dernière frappe.
 
 ### Instance unique (`shell/src/instance.rs`)
 Chaque dossier de données maintient un écouteur TCP local enregistré dans `data/instance.json`. Relancer `titanfox.exe` avec des URLs, `--app=<id>` ou `--background` transmet la requête au processus principal. Sans argument alors qu'une fenêtre est déjà visible, une nouvelle fenêtre de navigateur est ouverte (comportement façon Firefox).
@@ -212,9 +217,11 @@ cargo test --manifest-path engine/Cargo.toml
 Chaque poussée sur `main` publie une version :
 1. **Version** (`.github/scripts/release_info.py`) : celle de `shell/Cargo.toml` si elle dépasse la dernière étiquette `vX.Y.Z`, sinon la dernière version publiée + 1 (`0.4.1` → `0.4.2`, `0.5.0-beta.2` → `0.5.0-beta.3`). Pour une nouvelle version mineure ou majeure, il suffit de changer `version` dans `shell/Cargo.toml`.
 2. **Notes** : la section `## X.Y.Z — AAAA-MM-JJ` de `CHANGELOG.md` si elle existe (un paragraphe de résumé, affiché dans la notification, puis les sections `###`), sinon la liste des commits depuis la version précédente. Le binaire publié embarque ces notes ; le dépôt n'est pas modifié.
-3. **Tests, compilation et Release** : tests complets en `--release`, compilation des trois exécutables, archive `TitanFox-windows-x64.zip`, étiquette `vX.Y.Z` et Release GitHub (préversion si le numéro contient `-`).
+3. **Tests, compilation et Release** : tests complets en `--release`, compilation des trois exécutables, archive `TitanFox-windows-x64.zip`, étiquette `vX.Y.Z` et Release GitHub (préversion si le numéro contient `-`). Les tests (Rust et serveur) ne sont pas rejoués si le workflow `CI` a déjà réussi sur un commit au même arbre Git, ce qui est le cas de la fusion de `develop` dans `main` (`.github/scripts/ci_status.py` ; en cas de doute, ils sont lancés). Les exécutables, eux, sont toujours compilés par la publication.
 
 Le travail courant se fait sur `develop` (testée et compilée par le workflow `CI` à chaque poussée, sans publication) ; fusionner `develop` dans `main` publie la version. Pour pousser sur `main` sans publier, ajouter `[skip ci]` au message du commit.
+
+Servo dans la CI : `titanfox-engine.exe` est gardé en cache sous l'empreinte de `engine/`, `shared/ipc`, `shared/host`, `shared/pages`, `rust-toolchain.toml` et `.cargo/config.toml`, après des tests et une compilation réussis. Tant que cette empreinte ne change pas, la CI ne reteste ni ne recompile Servo et reprend l'exécutable du cache. Lancement manuel de `CI` avec l'option `servo` : tests et compilation forcés.
 
 ### Mises à jour côté navigateur (`shell/src/update.rs`, `shell/src/browser/updates_page.rs`)
 - **Recherche** au démarrage puis toutes les heures (*Réglages › Mises à jour › Fréquence* : 15 min à 24 h) via l'API Releases de GitHub.

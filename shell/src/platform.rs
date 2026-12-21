@@ -16,6 +16,16 @@ mod imp {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     /// Sur batterie (secteur débranché) ou économiseur d'énergie de Windows actif.
+    pub fn memory_pressure() -> bool {
+        use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut status = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+        // SAFETY: simple lecture dans une structure locale dont la taille est renseignée.
+        if unsafe { GlobalMemoryStatusEx(&mut status) }.is_err() {
+            return false;
+        }
+        super::low_memory(status.ullTotalPhys, status.ullAvailPhys)
+    }
+
     pub fn power_saving() -> Option<super::PowerSaving> {
         use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
         let mut status = SYSTEM_POWER_STATUS::default();
@@ -531,6 +541,30 @@ mod imp {
         None
     }
 
+    /// macOS : niveau de pression mémoire du noyau (1 normal, 2 avertissement,
+    /// 4 critique), celui qui déclenche les avertissements des applications.
+    #[cfg(target_os = "macos")]
+    pub fn memory_pressure() -> bool {
+        let mut level: libc::c_int = 0;
+        let mut size = std::mem::size_of::<libc::c_int>();
+        // SAFETY: lecture d'un entier dans une variable locale de la bonne taille.
+        let read = unsafe {
+            libc::sysctlbyname(
+                c"kern.memorystatus_vm_pressure_level".as_ptr(),
+                (&raw mut level).cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        read == 0 && level >= 2
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn memory_pressure() -> bool {
+        false
+    }
+
     pub fn window_id(_window: &Window) -> Option<isize> {
         None
     }
@@ -732,6 +766,21 @@ pub fn power_saving() -> Option<PowerSaving> {
     imp::power_saving()
 }
 
+/// La mémoire vive manque (décharger des onglets en libère). Windows : voir
+/// [`low_memory`] ; macOS : niveau de pression du noyau ; ailleurs : jamais.
+pub fn memory_pressure() -> bool {
+    imp::memory_pressure()
+}
+
+/// Seuils de « pression modérée » de Chrome sous Windows : moins de 1 000 Mo
+/// disponibles sur une machine d'au moins 3 Go, moins de 500 Mo en dessous.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub fn low_memory(total_bytes: u64, available_bytes: u64) -> bool {
+    const MB: u64 = 1024 * 1024;
+    let threshold = if total_bytes >= 3 * 1024 * MB { 1000 * MB } else { 500 * MB };
+    total_bytes > 0 && available_bytes < threshold
+}
+
 /// Position actuelle du curseur à l'écran (pixels physiques), si disponible.
 pub fn cursor_position() -> Option<(i32, i32)> {
     imp::cursor_position()
@@ -809,6 +858,18 @@ pub fn open_folder(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn low_memory_follows_chrome_thresholds() {
+        const GB: u64 = 1024 * 1024 * 1024;
+        assert!(low_memory(16 * GB, GB / 2));
+        assert!(!low_memory(16 * GB, 2 * GB));
+        // Petite machine : seuil plus bas.
+        assert!(!low_memory(2 * GB, 700 * 1024 * 1024));
+        assert!(low_memory(2 * GB, 400 * 1024 * 1024));
+        // Mesure impossible : pas de pression.
+        assert!(!low_memory(0, 0));
+    }
 
     #[test]
     fn registry_values_are_parsed() {

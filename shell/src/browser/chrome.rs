@@ -6,9 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    Anchor, Animation, AnimationExt, AnyElement, App, Bounds, ClickEvent, Context, Div, DragMoveEvent,
+    Anchor, AnyElement, App, Bounds, ClickEvent, Context, Div, DragMoveEvent,
     Hsla, Image, MouseButton, MouseDownEvent, PathBuilder, Pixels, ScrollEvent, SharedString, Stateful,
-    Transformation, Window, WindowControlArea, canvas, div, img, percentage, point, prelude::*, px, rgb,
+    Transformation, Window, WindowControlArea, canvas, div, img, point, prelude::*, px, rgb,
 };
 use titanfox_ipc::Rect;
 
@@ -387,12 +387,14 @@ impl Browser {
         let color = tint_color.unwrap_or(if active { theme.on_secondary_container } else { theme.on_surface_variant });
         let size = ic(16.);
         if tab.loading {
+            // Rotation menée par la fenêtre elle-même : l'icône est dessinée
+            // une fois puis tourne sans reconstruire toute l'interface à
+            // chaque image (ce que faisait une animation de la vue).
             return icon(Icon::Progress, size, tint_color.unwrap_or(theme.primary))
-                .with_animation(
-                    ("tab-spinner", tab.id),
-                    Animation::new(Duration::from_millis(900)).repeat(),
-                    |svg, delta| svg.with_transformation(Transformation::rotate(percentage(delta))),
-                )
+                .with_timed_transformation(gpui::TimedTransformation::rotation(
+                    Duration::from_millis(900),
+                    Transformation::default(),
+                ))
                 .into_any_element();
         }
         if let (TabContent::Web, Some(favicon), None) = (&tab.content, &tab.favicon, &tab.crashed) {
@@ -816,7 +818,7 @@ impl Browser {
             .when(self.settings().tab_hover == crate::settings::TabHover::Tooltip, |tab_el| {
                 tab_el.tooltip(crate::ui::tooltip(tab.display_title()))
             })
-            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.on_tab_hover(id, *hovered, cx)))
+            .on_hover(cx.listener(move |this, hovered: &bool, window, cx| this.on_tab_hover(id, *hovered, window, cx)))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.hide_hover_card(cx);
                 this.on_tab_click(id, event.modifiers(), window, cx);

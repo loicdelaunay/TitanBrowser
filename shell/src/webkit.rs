@@ -98,6 +98,21 @@ const PAGE_BRIDGE_JS: &str = r#"(() => {
 const EXIT_FULLSCREEN_JS: &str = "(() => { const d = document; \
     if (d.fullscreenElement || d.webkitFullscreenElement) (d.exitFullscreen || d.webkitExitFullscreen).call(d); })()";
 
+/// Onglet passé en arrière-plan : WebKit n'offre pas de suspension, mais
+/// ses vidéos et sons inaudibles (coupés, volume nul, onglet muet) n'ont plus
+/// à tourner. Marqués pour reprendre au retour ; ce qui s'entend continue
+/// (musique, appel).
+fn pause_media_script(tab_muted: bool) -> String {
+    format!(
+        "document.querySelectorAll('video, audio').forEach((m) => {{ \
+            if (!m.paused && ({tab_muted} || m.muted || m.volume === 0)) {{ m.pause(); m.dataset.tfPaused = '1'; }} }})"
+    )
+}
+
+/// Retour sur l'onglet : les médias mis en pause par [`pause_media_script`] reprennent.
+const RESUME_MEDIA_JS: &str = "document.querySelectorAll('[data-tf-paused]').forEach((m) => { \
+    delete m.dataset.tfPaused; const p = m.play(); if (p && p.catch) p.catch(() => {}); })";
+
 /// Son coupé sans l'API de WebKit (versions qui ne l'ont pas) : médias de la page.
 fn mute_script(muted: bool) -> String {
     format!("document.querySelectorAll('video, audio').forEach((m) => {{ m.muted = {muted}; }})")
@@ -344,6 +359,8 @@ struct Page {
     /// La page joue du son (dernier relevé).
     audible: bool,
     muted: bool,
+    /// « Jamais mis en veille » : ses médias ne sont jamais mis en pause.
+    keep_awake: bool,
     /// Identifiant de l'extension dont c'est une page (options, popup détaché).
     extension: Option<String>,
 }
@@ -373,6 +390,8 @@ struct State {
     cpu_samples: HashMap<i32, (u64, Instant)>,
     /// Extensions chargées dans les pages de ce moteur (macOS 15.4).
     extensions: bool,
+    /// Onglet affiché ; les autres sont en arrière-plan.
+    active: Option<TabId>,
 }
 
 /// Moteur WebKit d'une fenêtre ; le détruire ferme ses pages.
@@ -434,6 +453,7 @@ impl WebKitEngine {
             rules: rules::Rules::default(),
             cpu_samples: HashMap::new(),
             extensions: false,
+            active: None,
         }));
         ENGINES.with(|engines| engines.borrow_mut().insert(key, Rc::downgrade(&state)));
         // Extensions : WKWebExtension (macOS 15.4), jamais en navigation privée.
@@ -533,10 +553,21 @@ impl State {
             },
             ShellMsg::CloseTab { id } => self.remove_page(id),
             // Le shell n'affiche que la page de l'onglet actif : GPUI cache
-            // les autres. Les extensions apprennent l'onglet actif.
+            // les autres. Les extensions apprennent l'onglet actif. Les
+            // médias inaudibles de l'onglet quitté se mettent en pause (s'il
+            // n'est pas à garder éveillé) et reprennent à son retour.
             ShellMsg::ActivateTab { id } => {
                 if self.extensions {
                     self.shared.ext_activate_tab(id);
+                }
+                let previous = self.active.replace(id).filter(|previous| *previous != id);
+                if let Some(previous) = previous
+                    && self.performance.suspend_background_tabs
+                {
+                    self.pause_background_media(previous);
+                }
+                if let Some(page) = self.pages.get(&id) {
+                    let _ = page.view.evaluate_script(RESUME_MEDIA_JS);
                 }
             },
             ShellMsg::Navigate { id, url } => self.navigate(id, &url),
@@ -690,8 +721,22 @@ impl State {
             },
             // WebKit ralentit déjà de lui-même les pages cachées (minuteurs,
             // rendu) et n'offre pas de mise en veille d'une page à la demande :
-            // la mise en veille des onglets reste celle du shell.
-            ShellMsg::SuspendBackgroundTabs => {},
+            // les médias inaudibles des onglets d'arrière-plan sont mis en
+            // pause ; décharger les onglets reste l'affaire du shell.
+            ShellMsg::SuspendBackgroundTabs => {
+                let background: Vec<TabId> = self.pages.keys().copied().filter(|id| Some(*id) != self.active).collect();
+                for id in background {
+                    self.pause_background_media(id);
+                }
+            },
+            ShellMsg::SetKeepAwake { id, keep_awake } => {
+                if let Some(page) = self.pages.get_mut(&id) {
+                    page.keep_awake = keep_awake;
+                    if keep_awake {
+                        let _ = page.view.evaluate_script(RESUME_MEDIA_JS);
+                    }
+                }
+            },
             // Le shell ne le demande que pour l'onglet affiché ; une page
             // cachée n'a rien à montrer (WebKit refuse la capture).
             ShellMsg::CaptureTabPreview { id } => {
@@ -706,6 +751,14 @@ impl State {
                 self.emit(EngineMsg::TabStats { stats });
             },
             ShellMsg::Shutdown => self.shutdown(),
+        }
+    }
+
+    /// Met en pause les médias inaudibles d'un onglet d'arrière-plan
+    /// (voir [`pause_media_script`]), sauf s'il est à garder éveillé.
+    fn pause_background_media(&self, id: TabId) {
+        if let Some(page) = self.pages.get(&id).filter(|page| !page.keep_awake && page.extension.is_none()) {
+            let _ = page.view.evaluate_script(&pause_media_script(page.muted));
         }
     }
 
@@ -1028,6 +1081,7 @@ impl State {
                 _url_observer: url_observer,
                 audible: false,
                 muted: false,
+                keep_awake: false,
                 extension,
             },
         );
@@ -1150,6 +1204,10 @@ fn on_page_message(emit: &Emit, id: TabId, body: &str) {
     } else if let Some(hex) = body.strip_prefix("__tf_pwa_color:") {
         let color = (!hex.is_empty()).then(|| u32::from_str_radix(hex.trim_start_matches('#'), 16).ok()).flatten();
         emit(EngineMsg::PwaThemeColor { id, color });
+    } else if let Some(rest) = body.strip_prefix(titanfox_pages::scripts::PAGE_STATE_PREFIX) {
+        if let Some((scroll_x, scroll_y, form_dirty)) = titanfox_pages::scripts::parse_page_state(rest) {
+            emit(EngineMsg::PageState { id, scroll_x, scroll_y, form_dirty });
+        }
     } else if let Some(rest) = body.strip_prefix("__tf_dark_report:") {
         let mut parts = rest.split('|');
         if let (Some(host), Some(dark), Some(applied), Some(anti_flash)) = (parts.next(), parts.next(), parts.next(), parts.next()) {

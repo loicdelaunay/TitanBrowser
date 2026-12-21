@@ -4,6 +4,7 @@
 mod bookmarks_bar;
 pub(crate) mod chrome;
 mod dark_mode;
+mod db;
 mod dialogs;
 mod extensions_page;
 mod downloads;
@@ -21,6 +22,7 @@ mod permissions;
 mod session;
 mod settings_page;
 mod side_panel;
+mod sleep;
 mod sync_ui;
 mod tools;
 mod updates_page;
@@ -190,7 +192,22 @@ fn moved_index(index: usize, from: usize, to: usize) -> usize {
 }
 
 /// Nom du GPU dans les variables d'environnement des moteurs.
-fn gpu_name(gpu: GpuPreference) -> &'static str {
+/// Place de la fenêtre à l'écran (taille de restauration si elle est agrandie).
+fn window_geometry(window: &Window) -> crate::store::WindowGeometry {
+    let (bounds, maximized) = match window.window_bounds() {
+        gpui::WindowBounds::Windowed(bounds) => (bounds, false),
+        gpui::WindowBounds::Maximized(bounds) | gpui::WindowBounds::Fullscreen(bounds) => (bounds, true),
+    };
+    crate::store::WindowGeometry {
+        x: f32::from(bounds.origin.x),
+        y: f32::from(bounds.origin.y),
+        width: f32::from(bounds.size.width),
+        height: f32::from(bounds.size.height),
+        maximized,
+    }
+}
+
+pub(crate) fn gpu_name(gpu: GpuPreference) -> &'static str {
     match gpu {
         GpuPreference::Auto => "auto",
         GpuPreference::PowerSaving => "power_saving",
@@ -477,6 +494,11 @@ pub struct Browser {
     profile: Profile,
     settings: SettingsFile,
     store: Option<Store>,
+    /// Fils de fond de la base : écritures fréquentes en file, recherches de
+    /// la barre d'adresse (voir `db`).
+    db: db::Db,
+    /// Veille des onglets : état des pages, défilement à rétablir (voir `sleep`).
+    sleep: sleep::SleepState,
 
     engine: Option<Engine>,
     engine_state: EngineState,
@@ -634,6 +656,14 @@ pub struct Browser {
     hover_card_rect: Rc<Cell<Option<Rect>>>,
     /// Fermeture provoquée par le transfert du dernier onglet vers une autre fenêtre.
     closing_for_merge: bool,
+    /// Fenêtre privée : son dossier WebView2 jetable (le même pour toute sa
+    /// durée, moteur relancé compris), supprimé à sa fermeture.
+    private_folder: Option<String>,
+    /// Taille, position et état agrandi de la fenêtre (suivis à chaque
+    /// changement), et ceux déjà enregistrés avec sa session.
+    window_geometry: Option<crate::store::WindowGeometry>,
+    saved_geometry: Option<crate::store::WindowGeometry>,
+    _bounds_observer: Option<gpui::Subscription>,
     /// Glisser-déposer d'un favori dans la barre.
     bar_drop: Option<bookmarks_bar::BarDrop>,
     /// Navigation privée : autorisations accordées « toujours », le temps de la fenêtre.
@@ -804,6 +834,9 @@ impl Browser {
             }),
             cx.observe_window_appearance(window, |this, window, cx| this.apply_theme(window, cx)),
             cx.on_app_quit(|this, _| {
+                // Écritures en file (visites, icônes…) avant la sortie, même
+                // pour une fenêtre sans session (application web).
+                this.flush_writes();
                 this.save_session(true);
                 async {}
             }),
@@ -844,6 +877,8 @@ impl Browser {
             focus_handle: cx.focus_handle(),
             window_id: platform::window_id(window),
             visible,
+            db: db::Db::new(&profile.database),
+            sleep: sleep::SleepState::default(),
             profile,
             settings,
             store,
@@ -938,6 +973,10 @@ impl Browser {
             hover_cards: hover_card::HoverCards::default(),
             hover_card_rect: Rc::default(),
             closing_for_merge: false,
+            private_folder: None,
+            window_geometry: None,
+            saved_geometry: None,
+            _bounds_observer: None,
             bar_drop: None,
             private_permissions: HashMap::new(),
             downloads_seen: false,
@@ -1005,6 +1044,13 @@ impl Browser {
             this.session_position = now_secs();
         }
         this.saved_session = this.session_snapshot();
+        // Taille et position, gardées avec la session (fenêtres du navigateur).
+        if matches!(this.mode, Mode::Main | Mode::Window) {
+            this.window_geometry = Some(window_geometry(window));
+            this._bounds_observer = Some(cx.observe_window_bounds(window, |this, window, _| {
+                this.window_geometry = Some(window_geometry(window));
+            }));
+        }
         // Une fenêtre rouverte redevient « ouverte » dans la base.
         if matches!(this.mode, Mode::Main | Mode::Window) {
             this.save_session(true);
@@ -1210,13 +1256,72 @@ impl Browser {
         change(&mut self.settings.settings);
         self.settings.save();
         self.push_sync_settings(cx);
+        self.share_settings(cx);
         cx.notify();
+    }
+
+    /// Les autres fenêtres reprennent les réglages de celle-ci : chacune
+    /// garde sa copie, et sans cela la première qui enregistrait effaçait
+    /// les changements faits dans l'autre.
+    fn share_settings(&self, cx: &mut Context<Self>) {
+        let settings = self.settings.settings.clone();
+        for other in cx.windows().into_iter().filter_map(|w| w.downcast::<Browser>()) {
+            let settings = settings.clone();
+            // Cette fenêtre-ci, en cours de mise à jour, n'est pas disponible : ignorée.
+            let _ = other.update(cx, |browser, window, cx| browser.adopt_settings(settings, window, cx));
+        }
+    }
+
+    /// Réglages changés dans une autre fenêtre : repris (le fichier est déjà
+    /// écrit), puis transmis au moteur. Le moteur est relancé si ses options
+    /// de démarrage ont changé et qu'il partage le dossier WebView2 du
+    /// navigateur (WebView2 refuse deux options différentes sur un dossier).
+    fn adopt_settings(&mut self, mut settings: Settings, window: &mut Window, cx: &mut Context<Self>) {
+        // Compteur tenu par chaque fenêtre : le plus grand l'emporte.
+        settings.total_ads_blocked = settings.total_ads_blocked.max(self.settings().total_ads_blocked);
+        if settings == self.settings.settings {
+            return;
+        }
+        let old = std::mem::replace(&mut self.settings.settings, settings);
+        let new = self.settings();
+        let options_changed = old.gpu != new.gpu
+            || old.smooth_scrolling != new.smooth_scrolling
+            || old.engine_flags_env() != new.engine_flags_env()
+            || old.webview_extensions != new.webview_extensions
+            || old.adblock_engine != new.adblock_engine;
+        let restart = old.engine != new.engine
+            || (options_changed && new.engine == EngineKind::System && self.shares_main_webview_folder());
+        let adblock_changed = old.adblock_enabled != new.adblock_enabled
+            || old.filter_lists != new.filter_lists
+            || old.adblock_exceptions != new.adblock_exceptions
+            || old.user_filters != new.user_filters;
+        if restart {
+            self.restart_engine(window, cx);
+        } else {
+            if adblock_changed {
+                self.send_adblock_settings();
+            }
+            self.send_engine_options();
+        }
+        cx.notify();
+    }
+
+    /// Le moteur de cette fenêtre utilise le dossier WebView2 commun (voir
+    /// [`Self::webview_folder`]).
+    fn shares_main_webview_folder(&self) -> bool {
+        match &self.mode {
+            Mode::Private => false,
+            Mode::App(app) => app.gpu == GpuPreference::Auto || app.gpu == self.settings().gpu,
+            _ => true,
+        }
     }
 
     // --- Fenêtre ---------------------------------------------------------
 
     /// Onglets partis dans une autre fenêtre (fusion) : sa session n'a plus lieu d'être.
     pub(super) fn forget_session(&mut self) {
+        // Une session en file ne doit pas la recréer ensuite.
+        self.flush_writes();
         if let (Some(store), Some(key)) = (self.store.as_mut(), self.session_key.as_deref()) {
             let _ = store.forget_window_session(key);
         }
@@ -1229,6 +1334,10 @@ impl Browser {
     /// sortie est notée et le résultat est faux.
     pub(super) fn record_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.save_session(true);
+        // Fenêtre privée : son dossier WebView2 disparaît avec elle.
+        if let Some(folder) = self.private_folder.take() {
+            crate::webview_folders::remove_private_folder_later(&self.profile.data_dir, &folder);
+        }
         let me = window.window_handle().window_id();
         let others: Vec<gpui::WindowHandle<Browser>> = cx
             .windows()
@@ -1428,6 +1537,7 @@ impl Browser {
                 if !flags.is_empty() {
                     env.push((titanfox_ipc::ENV_ENGINE_FLAGS, flags));
                 }
+                env.push((titanfox_ipc::ENV_WEBVIEW_FOLDER, self.webview_folder(window_id)));
                 let log_name = format!("webview{suffix}.log");
                 Engine::spawn(window_id, &executable, &self.profile, cache_size, &log_name, None, env)
             }),
@@ -1437,6 +1547,26 @@ impl Browser {
             Err(error) => self.engine_state = EngineState::Failed(format!("{error:#}")),
         }
         cx.notify();
+    }
+
+    /// Dossier des données de WebView2 de cette fenêtre : le même pour tout
+    /// le navigateur, sauf une application web sur un autre GPU (son ancien
+    /// dossier) et une fenêtre privée (dossier jetable).
+    fn webview_folder(&mut self, window_id: isize) -> String {
+        if self.is_private() {
+            return self
+                .private_folder
+                .get_or_insert_with(|| crate::webview_folders::new_private_folder(window_id))
+                .clone();
+        }
+        let settings = self.settings();
+        if let Mode::App(app) = &self.mode
+            && app.gpu != GpuPreference::Auto
+            && app.gpu != settings.gpu
+        {
+            return titanfox_ipc::webview_folder(gpu_name(app.gpu), settings.smooth_scrolling);
+        }
+        titanfox_ipc::WEBVIEW_FOLDER.to_owned()
     }
 
     /// Branche le moteur démarré : ses messages arrivent à cette fenêtre.
@@ -1512,6 +1642,9 @@ impl Browser {
         if muted {
             self.send(ShellMsg::SetMuted { id, muted });
         }
+        if self.tabs[index].keep_awake {
+            self.send_keep_awake(index);
+        }
     }
 
     /// Servo s'est arrêté avant d'être prêt alors qu'un GPU particulier
@@ -1572,18 +1705,7 @@ impl Browser {
         if self.settings().engine == EngineKind::System {
             self.restart_engine(window, cx);
         }
-        let me = self.window_id;
-        for other in cx.windows().into_iter().filter_map(|w| w.downcast::<Browser>()) {
-            if other.read(cx).ok().and_then(|b| b.window_id) == me {
-                continue;
-            }
-            let _ = other.update(cx, |browser, window, cx| {
-                browser.settings.settings.adblock_engine = kind;
-                if browser.settings().engine == EngineKind::System && !browser.is_private() {
-                    browser.restart_engine(window, cx);
-                }
-            });
-        }
+        // Les autres fenêtres suivent par `share_settings` (moteurs relancés).
     }
 
     /// Réglages du moteur qui ne dépendent pas d'un onglet.
@@ -1742,7 +1864,8 @@ impl Browser {
                     self.apply_zoom(index, zoom, false);
                 }
                 if is_web_url(&url) && !self.is_private() {
-                    self.with_store(|store| store.record_visit(&url, "", now()));
+                    let visited = url.clone();
+                    self.write_later("visite", move |store| store.record_visit(&visited, "", now()));
                 }
                 if index == self.active {
                     self.sync_address(window, cx);
@@ -1753,7 +1876,8 @@ impl Browser {
                 let title = title.unwrap_or_default();
                 let url = self.tabs[index].url.clone();
                 if !title.is_empty() && is_web_url(&url) && !self.is_private() {
-                    self.with_store(|store| store.set_history_title(&url, &title));
+                    let title = title.clone();
+                    self.write_later("titre", move |store| store.set_history_title(&url, &title));
                 }
                 self.tabs[index].title = title;
             },
@@ -1769,6 +1893,7 @@ impl Browser {
                 self.send(ShellMsg::Print { id });
             },
             EngineMsg::LoadStateChanged { id, state } => {
+                self.sleep_on_load_state(id, state);
                 if let Some(index) = self.index_of(id) {
                     self.tabs[index].loading = state != LoadState::Complete;
                     if state == LoadState::Started {
@@ -1788,6 +1913,11 @@ impl Browser {
             },
             // Pas encore d'endroit où l'afficher sans recouvrir la page.
             EngineMsg::StatusText { .. } => return,
+            // Rien de visible : retenu pour la mise en veille.
+            EngineMsg::PageState { id, scroll_x, scroll_y, form_dirty } => {
+                self.on_page_state(id, scroll_x, scroll_y, form_dirty);
+                return;
+            },
             EngineMsg::TabOpened { id, opener, background } => {
                 let opener_index = self.index_of(opener);
                 let position = opener_index.map_or(self.tabs.len(), |index| index + 1);
@@ -2178,7 +2308,8 @@ impl Browser {
             && !document
         {
             if !self.is_private() {
-                self.with_store(|store| store.set_favicon(&host, &bytes, now()));
+                let host = host.clone();
+                self.write_later("icône", move |store| store.set_favicon(&host, &bytes, now()));
             }
             self.favicon_colors.insert(host.clone(), fav_color);
             self.favicons.insert(host, image);
@@ -2998,6 +3129,16 @@ impl Browser {
         }
         if index != self.active {
             self.close_extension_popup(cx);
+            // Aperçu de l'onglet quitté pour la carte au survol, pris tant
+            // qu'il est encore affiché (le moteur n'en prend plus après
+            // chaque navigation).
+            let settings = self.settings();
+            if settings.tab_hover == crate::settings::TabHover::Card
+                && settings.tab_hover_preview
+                && let Some(previous) = self.tabs.get(self.active).filter(|tab| tab.is_web() && tab.in_engine)
+            {
+                self.send(ShellMsg::CaptureTabPreview { id: previous.id });
+            }
         }
         if self.fullscreen == Some(Fullscreen::Page) && index != self.active {
             let id = self.tabs[self.active].id;

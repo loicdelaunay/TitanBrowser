@@ -242,6 +242,24 @@ fn id_from_public_key(key: &[u8]) -> String {
     id_from_hash(&Sha256::digest(key))
 }
 
+/// Identifiant qu'un moteur Chromium (WebView2) donne à une extension
+/// décompressée du dossier `dir` : celui de la clé de son manifest, sinon
+/// celui de son chemin absolu (`GenerateIdForPath` de Chromium : SHA-256 du
+/// chemin en UTF-16, lettre de lecteur en majuscule). Sert de repli quand
+/// le moteur n'a pas annoncé l'identifiant ; il peut être faux si WebView2
+/// a reçu le chemin sous une autre forme.
+pub fn chromium_unpacked_id(dir: &Path) -> String {
+    if let Some(id) = manifest_key_id(dir) {
+        return id;
+    }
+    let mut units: Vec<u16> = dir.as_os_str().to_string_lossy().encode_utf16().collect();
+    if units.len() >= 2 && units[1] == u16::from(b':') && (u16::from(b'a')..=u16::from(b'z')).contains(&units[0]) {
+        units[0] -= u16::from(b'a' - b'A');
+    }
+    let bytes: Vec<u8> = units.iter().flat_map(|unit| unit.to_le_bytes()).collect();
+    id_from_hash(&Sha256::digest(&bytes))
+}
+
 fn read_varint(data: &[u8], pos: &mut usize) -> Option<u64> {
     let mut value = 0u64;
     for shift in (0..64).step_by(7) {
@@ -895,6 +913,16 @@ mod tests {
     use std::io::Write;
 
     const UBLOCK: &str = "cjpalhdlnbpafiamejdnhcphjbkeiagm";
+
+    #[test]
+    fn identifiant_chromium_d_un_dossier() {
+        // Même dossier, lettre de lecteur en minuscule ou en majuscule : même identifiant.
+        let a = chromium_unpacked_id(Path::new(r"c:\TitanFox\data\extensions\bitwarden"));
+        let b = chromium_unpacked_id(Path::new(r"C:\TitanFox\data\extensions\bitwarden"));
+        assert_eq!(a, b);
+        assert!(is_store_id(&a));
+        assert_ne!(a, chromium_unpacked_id(Path::new(r"C:\TitanFox\data\extensions\autre")));
+    }
 
     #[test]
     fn extensions_identifiant_et_adresses_webkit() {

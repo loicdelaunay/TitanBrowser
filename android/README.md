@@ -4,8 +4,9 @@ Application Android native de TitanFox : interface Jetpack Compose
 (Material 3) aux couleurs du navigateur pour ordinateur, moteur WebView
 d'Android, et le même cœur Rust pour la synchronisation et la base locale.
 
-- Android 12 (API 31) et plus ; ARM 64 bits (téléphones) et x86_64
-  (émulateurs, Chromebook).
+- Android 12 (API 31) et plus ; ARM 64 bits (téléphones). Les versions de
+  test contiennent aussi x86_64 (émulateurs, Chromebook) ; la version
+  publiée, non, pour un APK deux fois plus léger.
 - Paquet : `io.github.loicdelaunay.titanfox` (`.debug` pour les versions de test).
 - Version : celle de `shell/Cargo.toml` (la même que sur ordinateur).
 
@@ -21,8 +22,9 @@ d'Android, et le même cœur Rust pour la synchronisation et la base locale.
 | `../shared/core-ffi/` | Pont Rust ↔ Kotlin (UniFFI) vers `shared/core` |
 
 La construction compile le cœur Rust avec `cargo-ndk` (profil `android`
-du `Cargo.toml` racine) puis génère ses liaisons Kotlin avec UniFFI : rien
-n'est copié à la main.
+du `Cargo.toml` racine, orienté taille : `opt-level = "s"`, LTO complète,
+une seule unité de génération) puis génère ses liaisons Kotlin avec
+UniFFI : rien n'est copié à la main.
 
 ## Compiler
 
@@ -43,7 +45,9 @@ APK de test (clé de débogage) :
 cd android && ./gradlew :app:assembleDebug
 ```
 
-Un seul ABI, pour aller plus vite : `-Ptitanfox.abis=arm64-v8a`.
+ABI compilés : `arm64-v8a` et `x86_64` pour les tâches de test, `arm64-v8a`
+seul pour les tâches `…Release`. Pour imposer la liste (par exemple un seul
+ABI, pour aller plus vite) : `-Ptitanfox.abis=arm64-v8a`.
 
 Captures d'écran (téléphone, pliable déplié, modes table et livre, livre à deux pages) dans
 `app/src/test/snapshots/` :

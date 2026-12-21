@@ -123,7 +123,18 @@ impl Browser {
 
     /// Adresse `chrome-extension://<id>/<page>` du popup ou des options, et si c'est un popup.
     pub(super) fn extension_page_url(&self, info: &ExtensionInfo) -> Option<(String, bool)> {
-        let runtime_id = self.extensions.runtime_ids.get(&info.id)?;
+        let runtime_id = match self.extensions.runtime_ids.get(&info.id) {
+            Some(id) => id.clone(),
+            // WebView2 n'a pas annoncé l'identifiant : celui que Chromium
+            // donne à ce dossier (l'extension y est installée d'une session
+            // précédente).
+            None if cfg!(windows) && self.settings().engine == EngineKind::System => {
+                let id = crate::extensions::chromium_unpacked_id(&info.path);
+                log::warn!("extension {} : identifiant non annoncé par le moteur, essai avec {id}", info.id);
+                id
+            },
+            None => return None,
+        };
         if let Some(popup) = &info.popup_path {
             Some((format!("chrome-extension://{runtime_id}/{popup}"), true))
         } else {
@@ -147,10 +158,12 @@ impl Browser {
         }
         self.close_overlay(cx);
         if self.settings().engine != EngineKind::System || !self.settings().webview_extensions {
+            log::info!("extension {id} : page des extensions (moteur sans extensions)");
             self.show_page(InternalPage::Extensions, window, cx);
             return;
         }
         let Some(info) = self.extensions.list.iter().find(|e| e.id == id && e.enabled).cloned() else {
+            log::warn!("extension {id} : absente ou désactivée");
             self.show_page(InternalPage::Extensions, window, cx);
             return;
         };
@@ -171,6 +184,11 @@ impl Browser {
             }
         } else if info.popup_path.is_some() || info.options_path.is_some() {
             // Le moteur WebView2 n'a pas encore chargé d'onglet web (donc pas encore synchronisé les extensions).
+            log::warn!(
+                "extension {id} : identifiant inconnu du moteur ({} extension(s) chargée(s) : {:?})",
+                self.extensions.runtime_ids.len(),
+                self.extensions.runtime_ids.keys().collect::<Vec<_>>()
+            );
             self.notice = Some("Ouvrez une page web ou redémarrez le moteur pour charger les extensions.".into());
             self.show_page(InternalPage::Extensions, window, cx);
         } else {

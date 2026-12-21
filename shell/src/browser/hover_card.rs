@@ -24,6 +24,9 @@ use crate::ui::icon;
 const CARD_WIDTH: f32 = 300.;
 /// Intervalle de mise à jour de la mémoire et du processeur pendant le survol.
 const STATS_REFRESH: Duration = Duration::from_secs(2);
+/// Vérification de la position réelle du pointeur pendant le survol.
+#[cfg(windows)]
+const POINTER_CHECK: Duration = Duration::from_millis(150);
 
 /// État de la carte : aperçus reçus du moteur, dernières mesures.
 #[derive(Default)]
@@ -34,6 +37,9 @@ pub(super) struct HoverCards {
     pub stats: HashMap<TabId, TabStat>,
     /// Mises à jour des mesures pendant le survol.
     pub refresh: Option<gpui::Task<()>>,
+    /// Surveillance du pointeur (Windows) : passé directement de l'onglet à
+    /// la page, il quitte la fenêtre de TitanFox sans qu'elle le sache.
+    pub watch: Option<gpui::Task<()>>,
 }
 
 /// « 245 Mo », « 1,2 Go ».
@@ -44,7 +50,7 @@ pub(super) fn format_memory(kb: u64) -> String {
 
 impl Browser {
     /// La souris entre sur l'onglet `id` ou en sort.
-    pub(super) fn on_tab_hover(&mut self, id: TabId, hovered: bool, cx: &mut Context<Self>) {
+    pub(super) fn on_tab_hover(&mut self, id: TabId, hovered: bool, window: &mut Window, cx: &mut Context<Self>) {
         if hovered {
             if cx.has_active_drag() || self.hover_cards.hovered == Some(id) {
                 return;
@@ -53,6 +59,7 @@ impl Browser {
             if self.settings().tab_hover == TabHover::Card {
                 self.refresh_hover_card(id, cx);
             }
+            self.watch_pointer(id, window, cx);
         } else if self.hover_cards.hovered == Some(id) {
             self.hide_hover_card(cx);
             return;
@@ -64,10 +71,61 @@ impl Browser {
     pub(super) fn hide_hover_card(&mut self, cx: &mut Context<Self>) {
         self.hover_cards.hovered = None;
         self.hover_cards.refresh = None;
+        self.hover_cards.watch = None;
         if self.hover_card_rect.replace(None).is_some() {
             self.sync_occlusion();
         }
         cx.notify();
+    }
+
+    /// Windows : la page est dans une autre fenêtre (WebView2). Le pointeur
+    /// qui y passe directement depuis l'onglet ne prévient pas TitanFox, et
+    /// la carte restait affichée. Sa position réelle est donc relue tant que
+    /// la carte est ouverte : hors de l'onglet, elle se ferme.
+    #[cfg(windows)]
+    fn watch_pointer(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        self.hover_cards.watch = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(POINTER_CHECK).await;
+                let open = this
+                    .update_in(cx, |this, window, cx| {
+                        if this.hover_cards.hovered != Some(id) {
+                            return false;
+                        }
+                        if this.pointer_over_tab(id, window) == Some(false) {
+                            this.hide_hover_card(cx);
+                            return false;
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !open {
+                    break;
+                }
+            }
+        }));
+    }
+
+    #[cfg(not(windows))]
+    fn watch_pointer(&mut self, _id: TabId, _window: &mut Window, _cx: &mut Context<Self>) {}
+
+    /// Le pointeur (position réelle, à l'écran) est-il sur l'onglet `id` ?
+    /// `None` si on ne sait pas le dire.
+    #[cfg(windows)]
+    fn pointer_over_tab(&self, id: TabId, window: &Window) -> Option<bool> {
+        let (screen_x, screen_y) = crate::platform::cursor_position()?;
+        let index = self.index_of(id)?;
+        let tab = self.tab_slot_bounds.borrow().iter().find(|slot| slot.index == index && slot.group_header.is_none())?.bounds;
+        let scale = window.scale_factor();
+        let origin = window.bounds().origin;
+        let pointer = point(px(screen_x as f32 / scale) - origin.x, px(screen_y as f32 / scale) - origin.y);
+        // Marge : bords de la fenêtre et arrondis des mesures.
+        let margin = px(6.);
+        let inside = pointer.x >= tab.left() - margin
+            && pointer.x <= tab.right() + margin
+            && pointer.y >= tab.top() - margin
+            && pointer.y <= tab.bottom() + margin;
+        Some(inside)
     }
 
     /// Données fraîches pour la carte : aperçu de l'onglet affiché, mesures
