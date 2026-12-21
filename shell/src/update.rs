@@ -524,6 +524,9 @@ pub fn extract_app_bundle(zip_bytes: &[u8], dest: &Path) -> Result<Vec<PathBuf>>
 /// d'utilisation ne peut pas être remplacé sous Windows, mais il peut être
 /// renommé : l'ancien devient `*.old`, supprimé au démarrage suivant. Sous
 /// macOS, c'est le paquet TitanFox.app entier qui est remplacé.
+///
+/// En cas d'échec, tout revient à sa place, fichiers préparés compris : un
+/// nouvel essai n'a rien à télécharger.
 pub fn apply(staged: &[PathBuf], install_dir: &Path) -> Result<()> {
     if let [bundle] = staged
         && bundle.is_dir()
@@ -531,28 +534,30 @@ pub fn apply(staged: &[PathBuf], install_dir: &Path) -> Result<()> {
         let target = crate::profile::app_bundle(install_dir).context("paquet TitanFox.app introuvable")?;
         return replace_bundle(bundle, &target);
     }
-    let mut done: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    // Fichier préparé, sa destination, et l'ancien mis de côté.
+    let mut done: Vec<(&PathBuf, PathBuf, Option<PathBuf>)> = Vec::new();
     let result = (|| -> Result<()> {
         for file in staged {
             let name = file.file_name().context("fichier sans nom")?;
             let target = install_dir.join(name);
             let backup = if target.exists() {
-                let old = old_path(&target);
-                let _ = fs::remove_file(&old);
-                fs::rename(&target, &old).with_context(|| format!("{} n'a pas pu être remplacé", target.display()))?;
+                let old = free_old_path(&target);
+                rename_with_retries(&target, &old).with_context(|| format!("{} n'a pas pu être remplacé", target.display()))?;
                 Some(old)
             } else {
                 None
             };
-            done.push((target.clone(), backup));
+            done.push((file, target.clone(), backup));
             fs::rename(file, &target).or_else(|_| fs::copy(file, &target).map(|_| ()))?;
         }
         Ok(())
     })();
     if result.is_err() {
         // Retour à l'état précédent.
-        for (target, backup) in done.into_iter().rev() {
-            let _ = fs::remove_file(&target);
+        for (file, target, backup) in done.into_iter().rev() {
+            if file.exists() || fs::rename(&target, file).is_err() {
+                let _ = fs::remove_file(&target);
+            }
             if let Some(backup) = backup {
                 let _ = fs::rename(&backup, &target);
             }
@@ -603,10 +608,36 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn old_path(path: &Path) -> PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(".old");
-    PathBuf::from(name)
+/// Où mettre de côté l'ancien `path` : `*.old`, sinon `*.1.old`, `*.2.old`…
+/// Un processus resté en route depuis la mise à jour précédente tient encore
+/// son `*.old` : Windows refuse alors de l'effacer, et de l'écraser.
+fn free_old_path(path: &Path) -> PathBuf {
+    let candidate = |index: u32| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(if index == 0 { ".old".to_owned() } else { format!(".{index}.old") });
+        PathBuf::from(name)
+    };
+    (0..50)
+        .map(candidate)
+        .find(|old| {
+            let _ = fs::remove_file(old);
+            !old.exists()
+        })
+        .unwrap_or_else(|| candidate(0))
+}
+
+/// Renomme, avec quelques essais : un antivirus peut tenir un exécutable
+/// quelques instants.
+fn rename_with_retries(from: &Path, to: &Path) -> std::io::Result<()> {
+    for _ in 0..4 {
+        match fs::rename(from, to) {
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                std::thread::sleep(Duration::from_millis(150));
+            },
+            result => return result,
+        }
+    }
+    fs::rename(from, to)
 }
 
 /// Supprime les anciens exécutables (ou l'ancien paquet macOS) laissés par
@@ -657,16 +688,17 @@ pub fn staged(staging: &Path) -> Option<(Version, Vec<PathBuf>)> {
 }
 
 /// Met en place la version préparée si elle est plus récente que `current`
-/// et renvoie cette version. Le dossier de préparation est vidé dans tous
-/// les cas : une version dépassée ou qui n'a pas pu s'installer sera
-/// simplement téléchargée de nouveau.
+/// et renvoie cette version. Le dossier de préparation est ensuite vidé,
+/// sauf si l'installation a échoué : elle peut être retentée.
 pub fn apply_staged(staging: &Path, install_dir: &Path, current: &Version) -> Result<Option<Version>> {
     let ready = staged(staging).filter(|(version, files)| version > current && !files.is_empty());
     let result = match ready {
         Some((version, files)) => apply(&files, install_dir).map(|()| Some(version)),
         None => Ok(None),
     };
-    let _ = fs::remove_dir_all(staging);
+    if result.is_ok() {
+        let _ = fs::remove_dir_all(staging);
+    }
     result
 }
 
@@ -845,6 +877,66 @@ mod tests {
         cleanup(&install);
         assert!(!install.join("titanfox.exe.old").exists());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_install_changes_nothing_and_can_be_retried() {
+        let dir = temp("retry");
+        let install = dir.join("app");
+        let staging = dir.join("data").join(STAGING_DIR);
+        fs::create_dir_all(&install).unwrap();
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(install.join("a.exe"), b"old").unwrap();
+        fs::write(staging.join("a.exe"), b"new").unwrap();
+        fs::write(staging.join("b.exe"), b"new").unwrap();
+        mark_staged(&staging, &v("0.4.1")).unwrap();
+        // Un dossier à la place de « b.exe » et de toutes ses sauvegardes.
+        for name in std::iter::once("b.exe".to_owned())
+            .chain(std::iter::once("b.exe.old".to_owned()))
+            .chain((1..50).map(|index| format!("b.exe.{index}.old")))
+        {
+            fs::create_dir_all(install.join(name).join("plein")).unwrap();
+        }
+        assert!(apply_staged(&staging, &install, &v("0.4.0")).is_err());
+        assert_eq!(fs::read(install.join("a.exe")).unwrap(), b"old");
+        assert_eq!(staged(&staging).unwrap().1.len(), 2, "rien à télécharger de nouveau");
+
+        fs::remove_dir_all(install.join("b.exe.old")).unwrap();
+        assert_eq!(apply_staged(&staging, &install, &v("0.4.0")).unwrap(), Some(v("0.4.1")));
+        assert_eq!(fs::read(install.join("b.exe")).unwrap(), b"new");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Panne de la 0.5.14 : un moteur de la mise à jour précédente tournait
+    /// encore depuis son `.old`.
+    #[cfg(windows)]
+    #[test]
+    fn an_old_engine_still_running_does_not_block_the_update() {
+        let dir = temp("running");
+        let install = dir.join("app");
+        let staging = dir.join("staging");
+        fs::create_dir_all(&install).unwrap();
+        fs::create_dir_all(&staging).unwrap();
+        let system = std::env::var("SystemRoot").unwrap();
+        let ping = Path::new(&system).join("System32").join("PING.EXE");
+        let (target, old) = (install.join("titanfox-webview.exe"), install.join("titanfox-webview.exe.old"));
+        fs::copy(&ping, &old).unwrap();
+        fs::copy(&ping, &target).unwrap();
+        let run = |path: &Path| {
+            std::process::Command::new(path).args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap()
+        };
+        let (mut stale, mut current) = (run(&old), run(&target));
+        fs::write(staging.join("titanfox-webview.exe"), b"new").unwrap();
+
+        // Ce que faisait la version précédente : « Accès refusé ».
+        assert!(fs::remove_file(&old).is_err());
+        assert_eq!(fs::rename(&target, &old).unwrap_err().raw_os_error(), Some(5));
+
+        let result = apply(&[staging.join("titanfox-webview.exe")], &install);
+        let _ = (stale.kill(), current.kill(), stale.wait(), current.wait());
+        result.unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

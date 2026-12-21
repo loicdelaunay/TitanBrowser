@@ -41,6 +41,9 @@ pub enum UpdateStatus {
     /// Nouvelle version téléchargée et préparée : elle s'installe au
     /// redémarrage.
     Ready,
+    /// Préparée, mais les fichiers n'ont pas pu être remplacés : à retenter,
+    /// ou à forcer avec les droits d'administrateur.
+    Blocked(String),
     Failed(String),
 }
 
@@ -84,7 +87,7 @@ impl Browser {
     /// Cherche une nouvelle version ; `forced` (bouton « Rechercher ») ignore
     /// la fréquence et ne télécharge rien tout seul.
     pub(super) fn check_for_updates(&mut self, forced: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.update, UpdateStatus::Checking | UpdateStatus::Downloading { .. } | UpdateStatus::Ready) {
+        if matches!(self.update, UpdateStatus::Checking | UpdateStatus::Downloading { .. } | UpdateStatus::Ready | UpdateStatus::Blocked(_)) {
             return;
         }
         if !forced {
@@ -255,7 +258,7 @@ impl Browser {
             let staging = self.profile.data_dir.join(update::STAGING_DIR);
             if let Err(error) = update::apply_staged(&staging, dir, &Version::current()) {
                 log::error!("installation de la mise à jour : {error:#}");
-                self.update = UpdateStatus::Failed(format!("installation impossible : {error:#}"));
+                self.update = UpdateStatus::Blocked(format!("{error:#}"));
                 cx.notify();
                 return;
             }
@@ -267,6 +270,24 @@ impl Browser {
         match exe.map_or_else(std::env::current_exe, Ok).and_then(|exe| std::process::Command::new(exe).spawn()) {
             Ok(_) => cx.quit(),
             Err(error) => self.update = UpdateStatus::Failed(format!("redémarrage impossible : {error}")),
+        }
+    }
+
+    /// Installation refusée par Windows : TitanFox se relance avec les droits
+    /// d'administrateur, arrête ce qui bloque et installe (voir
+    /// [`crate::force_update`]).
+    fn force_install(&mut self, cx: &mut Context<Self>) {
+        self.save_session(true);
+        match crate::force_update::start() {
+            Ok(()) => {
+                crate::instance::release(&self.profile.data_dir);
+                cx.quit();
+            },
+            Err(error) => {
+                log::error!("installation forcée : {error:#}");
+                self.update = UpdateStatus::Blocked(format!("{error:#}"));
+                cx.notify();
+            },
         }
     }
 
@@ -286,6 +307,24 @@ impl Browser {
             (range, style)
         });
         StyledText::new(SharedString::from(plain)).with_highlights(highlights.collect::<Vec<_>>())
+    }
+
+    fn blocked_advice() -> &'static str {
+        if crate::force_update::AVAILABLE {
+            "« Forcer » demande les droits d'administrateur à Windows et arrête les anciens processus de TitanFox."
+        } else {
+            "Fermez les autres fenêtres de TitanFox et réessayez."
+        }
+    }
+
+    /// Bouton principal d'une installation bloquée.
+    fn blocked_action(&self, place: &'static str, theme: &Theme, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        if crate::force_update::AVAILABLE {
+            filled_button((place, 1usize), "Forcer (administrateur)", theme)
+                .on_click(cx.listener(|this, _, _, cx| this.force_install(cx)))
+        } else {
+            filled_button((place, 2usize), "Réessayer", theme).on_click(cx.listener(|this, _, _, cx| this.restart(cx)))
+        }
     }
 
     /// Détail d'une version : titres, listes et paragraphes.
@@ -343,7 +382,10 @@ impl Browser {
                 format!("TitanFox {} est prête", self.update_releases.first().map(|r| r.version.to_string()).unwrap_or_default()),
                 "Redémarrez TitanFox pour l'installer.".to_owned(),
             ),
-            UpdateStatus::Failed(error) => (format!("TitanFox {current}"), format!("La recherche a échoué : {error}")),
+            UpdateStatus::Blocked(error) => {
+                ("La mise à jour n'a pas pu s'installer".to_owned(), format!("{error}. {}", Self::blocked_advice()))
+            },
+            UpdateStatus::Failed(error) => (format!("TitanFox {current}"), format!("La mise à jour a échoué : {error}")),
         };
 
         // Action principale.
@@ -365,6 +407,7 @@ impl Browser {
                 filled_button("restart", "Redémarrer maintenant", &theme).on_click(cx.listener(|this, _, _, cx| this.restart(cx))),
             ),
             UpdateStatus::Checking | UpdateStatus::Downloading { .. } => None,
+            UpdateStatus::Blocked(_) => Some(self.blocked_action("page", &theme, cx)),
             _ => Some(
                 text_button("check-now", "Rechercher une mise à jour", theme.primary)
                     .on_click(cx.listener(|this, _, window, cx| this.check_for_updates(true, window, cx))),
@@ -507,12 +550,15 @@ impl Browser {
         };
         let failed = match &self.update {
             UpdateStatus::Failed(error) => Some(error.clone()),
+            UpdateStatus::Blocked(error) => Some(format!("{error}. {}", Self::blocked_advice())),
             _ => None,
         };
         let (title, badge) = if ready {
             ("Mise à jour prête", Icon::Update)
         } else if downloading.is_some() {
             ("Téléchargement de la mise à jour…", Icon::Download)
+        } else if matches!(self.update, UpdateStatus::Blocked(_)) {
+            ("Mise à jour bloquée", Icon::Error)
         } else {
             ("Mise à jour disponible", Icon::NewReleases)
         };
@@ -679,7 +725,9 @@ impl Browser {
                 .child(label)
                 .child(icon(glyph, ic(18.), theme.primary))
         });
-        let primary = if ready {
+        let primary = if matches!(self.update, UpdateStatus::Blocked(_)) {
+            Some(self.blocked_action("update-toast-blocked", &theme, cx))
+        } else if ready {
             Some(
                 filled_button("update-toast-restart", "Redémarrer", &theme)
                     .on_click(cx.listener(|this, _, _, cx| this.restart(cx))),

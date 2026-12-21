@@ -1091,6 +1091,9 @@ impl Browser {
         let back_arrow = overflowing.then(|| arrow("tabs-scroll-back", Icon::ChevronLeft, offset < px(-0.5), false, cx));
         let forward_arrow =
             overflowing.then(|| arrow("tabs-scroll-forward", Icon::ChevronRight, offset > -max + px(0.5), true, cx));
+        let windows_button = self
+            .render_windows_button(cx)
+            .map(|button| div().h(sp(36.)).flex_none().flex().items_center().mb(sp(1.)).child(button));
         div()
             .h(sp(42.))
             .w_full()
@@ -1109,11 +1112,12 @@ impl Browser {
                     .flex()
                     .items_end()
                     .gap(sp(6.))
-                    .pl(Self::title_bar_start(window, sp(10.)))
+                    .pl(Self::title_bar_start(window, sp(6.)))
                     .on_drag_move(cx.listener(Self::tab_area_drag_move))
                     .on_drop(cx.listener(|this, dragged: &DraggedTab, _, cx| {
                         this.drop_payload(dragged.payload.clone(), cx);
                     }))
+                    .children(windows_button)
                     .children(back_arrow)
                     .child(scroller)
                     .children(forward_arrow)
@@ -1285,7 +1289,8 @@ impl Browser {
             .pl(if is_title_bar { Self::title_bar_start(window, sp(8.)) } else { sp(8.) })
             .bg(self.frame_color(cx));
         if is_title_bar {
-            bar = bar.window_control_area(WindowControlArea::Drag).map(|bar| self.title_bar_gestures(bar)).child(
+            bar = bar.window_control_area(WindowControlArea::Drag).map(|bar| self.title_bar_gestures(bar));
+            bar = bar.children(self.render_windows_button(cx)).child(
                 icon_button(
                     "rail-toggle",
                     if self.settings().rail_collapsed { Icon::PanelOpen } else { Icon::PanelClose },
@@ -1638,6 +1643,7 @@ impl Browser {
                 (Icon::Download, format!("{percent} %"), format!("Téléchargement de TitanFox {version}"))
             },
             UpdateStatus::Ready => (Icon::Update, "Redémarrer".to_owned(), format!("TitanFox {version} est prête : redémarrez pour l'installer")),
+            UpdateStatus::Blocked(_) => (Icon::Error, "Mise à jour bloquée".to_owned(), format!("TitanFox {version} n'a pas pu s'installer")),
             UpdateStatus::Idle | UpdateStatus::UpToDate => return None,
         };
         let theme = Theme::get(cx);

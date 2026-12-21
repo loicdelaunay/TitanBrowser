@@ -23,8 +23,8 @@
 //! l'extension du profil, jusqu'au redémarrage du moteur.
 //!
 //! Compteur du bouclier : Chromium ne dit pas à l'application hôte ce qu'il
-//! bloque. Le script de l'extension écoute `onRuleMatchedDebug` (permis aux
-//! extensions décompressées) et le signale, par lots, au script de contenu de
+//! bloque. Le script de l'extension écoute les requêtes en échec
+//! (`webRequest.onErrorOccurred`, à défaut `onRuleMatchedDebug`) et le signale, par lots, au script de contenu de
 //! l'onglet, qui le transmet à la page puis à TitanFox (`__tf_blocked:`).
 //! Si WebView2 ne fournit pas ces événements ou l'onglet d'une requête, le
 //! compteur ne voit plus que les pages et fenêtres refusées par TitanFox.
@@ -41,6 +41,9 @@ use super::*;
 
 /// Délai maximal de la page qui applique les règles dynamiques.
 const SYNC_TIMEOUT: Duration = Duration::from_secs(15);
+/// Règles dynamiques déjà à jour : réappliquées par précaution, mais après
+/// le démarrage (cela ouvre une WebView de plus).
+const VERIFY_DELAY: Duration = Duration::from_secs(20);
 /// Une ancienne version de l'extension est supprimée passé ce délai : une
 /// autre fenêtre du même profil peut encore être en train de l'installer.
 const OLD_VERSION_AGE: Duration = Duration::from_secs(3600);
@@ -53,6 +56,8 @@ pub(crate) enum NativeEvent {
     Profile { present: bool },
     /// Fin de l'installation de la version `hash`.
     Installed { hash: String, result: Result<(), String> },
+    /// Démarrage passé : les règles dynamiques peuvent être réappliquées.
+    Verify,
     /// Fin de la synchronisation des règles dynamiques numéro `serial`.
     Synced { serial: u64, result: Result<(), String> },
 }
@@ -94,6 +99,9 @@ pub(super) struct NativeBlocker {
     serial: u64,
     /// Règles dynamiques appliquées depuis le démarrage du moteur.
     synced_this_run: bool,
+    /// Vérification programmée, puis due (voir [`VERIFY_DELAY`]).
+    verify_scheduled: bool,
+    verify_due: bool,
     /// Réglages reçus du shell : bloqueur actif, sites autorisés, protections.
     adblock: Option<bool>,
     exceptions: Option<Vec<String>>,
@@ -122,6 +130,8 @@ impl NativeBlocker {
             sync: None,
             serial: 0,
             synced_this_run: false,
+            verify_scheduled: false,
+            verify_due: false,
             adblock: None,
             exceptions: None,
             privacy_known: false,
@@ -166,9 +176,20 @@ impl NativeBlocker {
 /// sont gardés si les règles dépassent la limite de Chromium.
 pub(super) fn prepare(base: &std::path::Path, generation: u64, texts: &[&str]) -> NativeEvent {
     let (user, lists) = texts.split_last().map_or((None, texts), |(user, lists)| (Some(*user), lists));
-    let conversion = dnr::convert(user.into_iter().chain(lists.iter().copied()));
-    let result = dnr::write_extension(base, &conversion).map_err(|error| error.to_string());
-    NativeEvent::Written { generation, result, stats: conversion.stats }
+    let ordered: Vec<&str> = user.into_iter().chain(lists.iter().copied()).collect();
+    match dnr::convert_and_write(base, &build_id(), &ordered) {
+        Ok((folder, hash, stats)) => NativeEvent::Written { generation, result: Ok((folder, hash)), stats },
+        Err(error) => NativeEvent::Written { generation, result: Err(error.to_string()), stats: dnr::Stats::default() },
+    }
+}
+
+/// Identifie ce programme (taille et date) : une nouvelle version de TitanFox
+/// peut convertir autrement les mêmes listes.
+fn build_id() -> String {
+    let metadata = std::env::current_exe().and_then(fs::metadata);
+    let modified = metadata.as_ref().ok().and_then(|meta| meta.modified().ok());
+    let seconds = modified.and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |age| age.as_secs());
+    format!("{}-{seconds}", metadata.map_or(0, |meta| meta.len()))
 }
 
 /// Filtre des requêtes que WebView2 soumet à `Shared::on_request` :
@@ -380,6 +401,7 @@ impl Engine {
                     Err(error) => return self.native_fail(&format!("extension non écrite : {error}")),
                 }
             },
+            NativeEvent::Verify => self.native.verify_due = true,
             NativeEvent::Profile { present } => self.native.present = Some(present),
             NativeEvent::Installed { hash, result } => {
                 self.native.installing = false;
@@ -473,8 +495,16 @@ impl Engine {
             // dynamiques d'une session à l'autre ; elles sont tout de même
             // réappliquées une fois par démarrage, par prudence.
             self.set_native_fast(true);
+            if !self.native.synced_this_run && !self.native.verify_scheduled {
+                self.native.verify_scheduled = true;
+                let proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(VERIFY_DELAY);
+                    let _ = proxy.send_event(UserEvent::Native(NativeEvent::Verify));
+                });
+            }
         }
-        if !up_to_date || !self.native.synced_this_run {
+        if !up_to_date || (self.native.verify_due && !self.native.synced_this_run) {
             self.native_sync(&payload, hash);
             return self.native.sync.is_some();
         }
@@ -589,6 +619,7 @@ impl Engine {
             return;
         }
         self.shared.native_fast.set(fast);
+        chrono(if fast { "bloqueur intégré actif" } else { "bloqueur intégré en attente" });
         let capture = self.native.capture;
         for (id, tab) in &self.tabs {
             switch_filters(&tab.core, fast, capture == Some(*id));

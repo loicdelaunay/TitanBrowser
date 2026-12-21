@@ -35,6 +35,13 @@ impl Log for Logger {
     fn flush(&self) {}
 }
 
+/// Étape du démarrage, notée si `TITANFOX_CHRONO` existe.
+pub fn chrono(step: &str) {
+    if let Some(line) = titanfox_ipc::chrono_line(step) {
+        log::info!("{line}");
+    }
+}
+
 pub fn init(logs_dir: &Path) {
     let file = fs::create_dir_all(logs_dir).and_then(|()| File::create(logs_dir.join("shell.log"))).ok();
     let logger = Logger { file: Mutex::new(file) };
