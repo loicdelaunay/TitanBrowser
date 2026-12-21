@@ -1,0 +1,61 @@
+name: Bench
+
+# TitanFox publié (dernière Release) comparé à Chromium et Edge sur une
+# machine Windows de GitHub. Lancé à la main, ou quand le banc d'essai change.
+on:
+  push:
+    branches: [develop]
+    paths: ["tools/bench/**", ".github/workflows/bench.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: bench
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: TitanFox publié
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download -p TitanFox-windows-x64.zip
+          Expand-Archive TitanFox-windows-x64.zip titanfox
+          Get-ChildItem -Recurse titanfox | Select-Object FullName, Length
+      - name: WebView2, s'il manque
+        run: |
+          $keys = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'HKCU:\Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          $found = $keys | Where-Object { Test-Path $_ } | ForEach-Object { (Get-ItemProperty $_).pv }
+          "WebView2 : $found"
+          if (-not $found) {
+            Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile wv2.exe
+            Start-Process -Wait .\wv2.exe '/silent','/install'
+          }
+      - name: Chromium et Speedometer
+        working-directory: tools/bench
+        run: |
+          npm install --no-audit --no-fund
+          npx playwright-core install chromium --no-shell
+          git clone --depth 1 --branch release/3.1 https://github.com/WebKit/Speedometer.git "$env:RUNNER_TEMP\speedometer"
+      - name: Mesures
+        working-directory: tools/bench
+        run: |
+          $titan = (Get-ChildItem -Recurse "$env:GITHUB_WORKSPACE\titanfox" -Filter titanfox.exe).FullName
+          $chromium = (Get-ChildItem -Recurse "$env:LOCALAPPDATA\ms-playwright" -Filter chrome.exe | Select-Object -First 1).FullName
+          $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+          node bench.mjs --titanfox $titan --chromium $chromium --edge $edge --speedometer "$env:RUNNER_TEMP\speedometer" --out "$env:GITHUB_WORKSPACE\resultats"
+          Get-Content "$env:GITHUB_WORKSPACE\resultats\resultats.md" | Add-Content $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench
+          path: resultats
