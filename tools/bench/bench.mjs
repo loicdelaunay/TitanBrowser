@@ -2,7 +2,7 @@
 //
 //   node bench.mjs --titanfox <titanfox.exe> --chromium <chrome.exe>
 //                  [--edge <msedge.exe>] [--speedometer <dossier du dépôt>]
-//                  [--out <dossier>] [--rounds 5]
+//                  [--out <dossier>] [--rounds 5] [--parts demarrage,memoire]
 //
 // Chaque navigateur a un profil neuf, réchauffé par un premier lancement non
 // compté. Les tours alternent entre les navigateurs : une machine qui ralentit
@@ -19,6 +19,8 @@ const opt = Object.fromEntries(process.argv.slice(2).join(' ').split('--').filte
 const OUT = path.resolve(opt.out || 'resultats');
 const ROUNDS = Number(opt.rounds || 5);
 const TABS = 10;
+// Parties à mesurer : demarrage, memoire, chargement, speedometer (toutes par défaut).
+const part = (name) => !opt.parts || opt.parts.split(',').includes(name);
 const SITES = ['https://www.lemonde.fr/', 'https://www.theguardian.com/international', 'https://edition.cnn.com/',
   'https://www.theverge.com/', 'https://en.wikipedia.org/wiki/Web_browser', 'https://github.com/servo/servo'];
 fs.rmSync(OUT, { recursive: true, force: true });
@@ -148,7 +150,7 @@ for (const browser of browsers) {
   }));
   log(browser.name, results[browser.name].version);
 }
-for (const browser of browsers) {
+if (part('chargement')) for (const browser of browsers) {
   await attempt(`pub ${browser.name}`, async () => {
     results[browser.name].pubBloquee = await withBrowser(browser, async (page) => {
       await page.goto('https://example.com/');
@@ -159,7 +161,7 @@ for (const browser of browsers) {
 }
 
 // --- 1. Démarrage : du lancement du processus à la première image de la page ----
-for (let round = 0; round < ROUNDS + 3; round++) for (const browser of browsers) {
+if (part('demarrage')) for (let round = 0; round < ROUNDS + 3; round++) for (const browser of browsers) {
   await attempt(`démarrage ${browser.name}`, async () => {
     const id = `d${counter++}`, start = performance.now();
     const child = browser.start([`${BASE}/page?id=${id}`]);
@@ -170,7 +172,7 @@ for (let round = 0; round < ROUNDS + 3; round++) for (const browser of browsers)
 log('démarrage', Object.fromEntries(browsers.map((b) => [b.name, results[b.name].demarrage.map(Math.round)])));
 
 // --- 2. Mémoire (jeu de travail privé de tous les processus) et processeur au repos ---
-for (let round = 0; round < 3; round++) for (const browser of browsers) for (const count of [1, TABS]) {
+if (part('memoire')) for (let round = 0; round < 3; round++) for (const browser of browsers) for (const count of [1, TABS]) {
   await attempt(`mémoire ${count} ${browser.name}`, async () => {
     const ids = Array.from({ length: count }, () => `m${counter++}`);
     const child = browser.start(ids.map((id) => `${BASE}/page?poids=100&id=${id}`));
@@ -190,7 +192,7 @@ for (let round = 0; round < 3; round++) for (const browser of browsers) for (con
 log('mémoire', Object.fromEntries(browsers.map((b) => [b.name, [results[b.name].memoire1, results[b.name].memoire10, results[b.name].charges10].flat().map(Math.round)])));
 
 // --- 3. Chargement : 600 ressources locales, puis sites réels sans cache ---------------
-for (let round = 0; round < 3; round++) for (const browser of browsers) {
+if (part('chargement')) for (let round = 0; round < 3; round++) for (const browser of browsers) {
   await attempt(`chargement ${browser.name}`, () => withBrowser(browser, async (page) => {
     const session = await page.context().newCDPSession(page);
     await session.send('Network.enable');
@@ -215,7 +217,7 @@ for (let round = 0; round < 3; round++) for (const browser of browsers) {
 }
 
 // --- 4. Speedometer 3.1 (servi en local) ----------------------------------------------
-if (opt.speedometer) for (let round = 0; round < 3; round++) for (const browser of browsers) {
+if (opt.speedometer && part('speedometer')) for (let round = 0; round < 3; round++) for (const browser of browsers) {
   await attempt(`Speedometer ${browser.name}`, () => withBrowser(browser, async (page) => {
     await page.goto(`${BASE}/index.html?startAutomatically=true`, { timeout: 60000 });
     await page.waitForFunction(() => location.hash === '#summary' && parseFloat(document.querySelector('#result-number')?.textContent) > 0, null, { timeout: 900000, polling: 2000 });

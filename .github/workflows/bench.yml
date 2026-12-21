@@ -17,8 +17,14 @@ permissions:
 
 jobs:
   bench:
+    name: ${{ matrix.parts }}
     runs-on: windows-latest
-    timeout-minutes: 120
+    timeout-minutes: 90
+    # Une machine par partie ; tous les navigateurs d'une partie sur la même.
+    strategy:
+      fail-fast: false
+      matrix:
+        parts: ["demarrage,memoire", chargement, speedometer]
     defaults:
       run:
         shell: pwsh
@@ -52,10 +58,10 @@ jobs:
           $titan = (Get-ChildItem -Recurse "$env:GITHUB_WORKSPACE\titanfox" -Filter titanfox.exe).FullName
           $chromium = (Get-ChildItem -Recurse "$env:LOCALAPPDATA\ms-playwright" -Filter chrome.exe | Select-Object -First 1).FullName
           $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
-          node bench.mjs --titanfox $titan --chromium $chromium --edge $edge --speedometer "$env:RUNNER_TEMP\speedometer" --out "$env:GITHUB_WORKSPACE\resultats"
+          node bench.mjs --titanfox $titan --chromium $chromium --edge $edge --speedometer "$env:RUNNER_TEMP\speedometer" --parts "${{ matrix.parts }}" --out "$env:GITHUB_WORKSPACE\resultats"
           Get-Content "$env:GITHUB_WORKSPACE\resultats\resultats.md" | Add-Content $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: bench
+          name: bench-${{ strategy.job-index }}
           path: resultats
