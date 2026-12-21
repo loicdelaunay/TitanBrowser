@@ -73,6 +73,7 @@ fn main() {
     }
 
     logging::init(&profile.logs_dir());
+    logging::chrono("shell lancé");
     // Dossiers de WebView2 : un seul pour le navigateur (l'ancien, propre au
     // GPU et au défilement, est repris), dossiers privés restés effacés.
     {
@@ -105,6 +106,7 @@ fn main() {
         .ok();
 
     application().with_assets(assets::Assets).run(move |cx: &mut App| {
+        logging::chrono("interface prête");
         // Téléchargements : l'état est dans le profil, ceux qui tournaient reprennent.
         let downloads = titanfox_downloads::Manager::new(profile.data_dir.join("downloads"), platform::downloads_dir());
         cx.set_global(Downloads(downloads));

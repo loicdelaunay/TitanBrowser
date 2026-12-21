@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use titanfox_ipc::PrivacyConfig;
 
 use crate::blocker::BUILTIN_FILTERS;
@@ -95,8 +95,9 @@ const _: () = assert!(
 /// Identifiants des règles dynamiques. Les règles de blocage ont un
 /// identifiant entre [`DYNAMIC_BLOCK_IDS`] (compteur du bouclier, voir le
 /// script de l'extension).
-const ID_GPC: u32 = 1;
-const ID_DNT: u32 = 2;
+/// En-têtes de confidentialité (`Sec-GPC`, `DNT`), en une seule règle : elle
+/// s'applique à chaque requête.
+const ID_HEADERS: u32 = 1;
 const ID_THIRD_PARTY_COOKIES: u32 = 3;
 const ID_REFERRER: u32 = 4;
 const ID_BEACONS: u32 = 100;
@@ -193,7 +194,7 @@ pub struct Condition {
 }
 
 /// Bilan d'une conversion.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 pub struct Stats {
     /// Règles réseau lues (hors commentaires et règles cosmétiques).
     pub filters: u32,
@@ -681,21 +682,18 @@ fn request_method(name: &str) -> Option<&'static str> {
 /// `referrerpolicy`).
 pub fn dynamic_rules(exceptions: &[String], privacy: &PrivacyConfig) -> Vec<Rule> {
     let mut rules = Vec::new();
-    let all_types = || ALL_RESOURCE_TYPES.to_vec();
-    let set_header = |id, header, value| Rule {
-        id,
-        priority: PRIORITY_HEADERS,
-        action: Action {
-            request_headers: vec![HeaderOp { header, operation: "set", value: Some(value) }],
-            ..Action::of(ActionKind::ModifyHeaders)
-        },
-        condition: Condition { resource_types: all_types(), ..Condition::default() },
-    };
-    if privacy.send_gpc {
-        rules.push(set_header(ID_GPC, "Sec-GPC", "1"));
-    }
-    if privacy.send_dnt {
-        rules.push(set_header(ID_DNT, "DNT", "1"));
+    let headers: Vec<HeaderOp> = [(privacy.send_gpc, "Sec-GPC"), (privacy.send_dnt, "DNT")]
+        .into_iter()
+        .filter(|(wanted, _)| *wanted)
+        .map(|(_, header)| HeaderOp { header, operation: "set", value: Some("1") })
+        .collect();
+    if !headers.is_empty() {
+        rules.push(Rule {
+            id: ID_HEADERS,
+            priority: PRIORITY_HEADERS,
+            action: Action { request_headers: headers, ..Action::of(ActionKind::ModifyHeaders) },
+            condition: Condition { resource_types: ALL_RESOURCE_TYPES.to_vec(), ..Condition::default() },
+        });
     }
     if privacy.block_third_party_cookies {
         rules.push(Rule {
@@ -840,16 +838,28 @@ function envoyer() {
   attente.clear();
 }
 
+function noter(onglet, url) {
+  if (onglet < 0) return;
+  let hote = '';
+  try { hote = new URL(url).hostname; } catch (_) {}
+  const hotes = attente.get(onglet) || [];
+  if (hotes.length < 500) hotes.push(hote);
+  attente.set(onglet, hotes);
+  if (!minuteur) minuteur = setTimeout(envoyer, 300);
+}
+
+// `onErrorOccurred` n'est émis que pour les requêtes en échec. À défaut,
+// `onRuleMatchedDebug`, émis pour chaque règle appliquée : l'en-tête Sec-GPC
+// en fait un message par requête de chaque page, bien plus coûteux.
+const echecs = chrome.webRequest && chrome.webRequest.onErrorOccurred;
 const debogage = chrome.declarativeNetRequest && chrome.declarativeNetRequest.onRuleMatchedDebug;
-if (debogage) {
+if (echecs) {
+  echecs.addListener(({ tabId, url, error }) => {
+    if (error === 'net::ERR_BLOCKED_BY_CLIENT') noter(tabId, url);
+  }, { urls: ['<all_urls>'] });
+} else if (debogage) {
   debogage.addListener(({ request, rule }) => {
-    if (request.tabId < 0 || !estBlocage(rule)) return;
-    let hote = '';
-    try { hote = new URL(request.url).hostname; } catch (_) {}
-    const hotes = attente.get(request.tabId) || [];
-    if (hotes.length < 500) hotes.push(hote);
-    attente.set(request.tabId, hotes);
-    if (!minuteur) minuteur = setTimeout(envoyer, 300);
+    if (estBlocage(rule)) noter(request.tabId, request.url);
   });
 }
 "#;
@@ -895,7 +905,7 @@ fn manifest() -> String {
         "version": "1.0",
         "description": "Bloqueur de publicités de TitanFox, appliqué par le moteur (declarativeNetRequest).",
         "key": EXTENSION_KEY,
-        "permissions": ["declarativeNetRequest", "declarativeNetRequestFeedback"],
+        "permissions": ["declarativeNetRequest", "declarativeNetRequestFeedback", "webRequest"],
         "host_permissions": ["<all_urls>"],
         "background": { "service_worker": "background.js" },
         "content_scripts": [{
@@ -988,6 +998,39 @@ pub fn write_extension(base: &Path, conversion: &Conversion) -> io::Result<(Path
             Err(error)
         },
     }
+}
+
+/// Dernière conversion des listes : elle n'est pas refaite (plus d'une
+/// seconde de calcul) tant que les listes et le programme sont les mêmes.
+#[derive(Deserialize, Serialize)]
+struct LastConversion {
+    cle: String,
+    empreinte: String,
+    bilan: Stats,
+}
+
+const LAST_CONVERSION: &str = "derniere-conversion.json";
+
+/// Comme [`convert`] puis [`write_extension`], sauf si `lists` a déjà été
+/// converti par ce programme (`build` : ce qui l'identifie) et que
+/// l'extension est toujours là.
+pub fn convert_and_write(base: &Path, build: &str, lists: &[&str]) -> io::Result<(PathBuf, String, Stats)> {
+    let key = fingerprint([build.as_bytes()].into_iter().chain(lists.iter().map(|list| list.as_bytes())));
+    let memo = base.join(LAST_CONVERSION);
+    if let Some(last) = fs::read_to_string(&memo).ok().and_then(|text| serde_json::from_str::<LastConversion>(&text).ok())
+        && last.cle == key
+    {
+        let folder = base.join(&last.empreinte);
+        if folder.join("manifest.json").is_file() {
+            return Ok((folder, last.empreinte, last.bilan));
+        }
+    }
+    let conversion = convert(lists.iter().copied());
+    let (folder, hash) = write_extension(base, &conversion)?;
+    let last = LastConversion { cle: key, empreinte: hash.clone(), bilan: conversion.stats };
+    // Sans ce fichier, la conversion est seulement refaite au prochain lancement.
+    let _ = fs::write(&memo, serde_json::to_string(&last).unwrap_or_default());
+    Ok((folder, hash, conversion.stats))
 }
 
 /// Supprime les anciennes versions de l'extension (dossiers de `base` autres
@@ -1138,13 +1181,16 @@ mod tests {
         let privacy = PrivacyConfig { block_third_party_cookies: true, block_third_party_scripts: true, ..PrivacyConfig::default() };
         let rules = dynamic_rules(&["www.Exemple.fr".into(), "autre.fr".into()], &privacy);
         let ids: Vec<u32> = rules.iter().map(|r| r.id).collect();
-        assert_eq!(ids, [ID_GPC, ID_DNT, ID_THIRD_PARTY_COOKIES, ID_REFERRER, ID_BEACONS, ID_THIRD_PARTY_SCRIPTS, ID_SITE_EXCEPTIONS]);
+        assert_eq!(ids, [ID_HEADERS, ID_THIRD_PARTY_COOKIES, ID_REFERRER, ID_BEACONS, ID_THIRD_PARTY_SCRIPTS, ID_SITE_EXCEPTIONS]);
         let exception = rules.last().unwrap();
         assert_eq!(exception.condition.request_domains, ["autre.fr", "exemple.fr"]);
         assert_eq!(json(exception)["action"], serde_json::json!({ "type": "allowAllRequests" }));
         assert_eq!(
             json(&rules[0])["action"],
-            serde_json::json!({ "type": "modifyHeaders", "requestHeaders": [{ "header": "Sec-GPC", "operation": "set", "value": "1" }] })
+            serde_json::json!({ "type": "modifyHeaders", "requestHeaders": [
+                { "header": "Sec-GPC", "operation": "set", "value": "1" },
+                { "header": "DNT", "operation": "set", "value": "1" }
+            ] })
         );
         assert!(DYNAMIC_BLOCK_IDS.contains(&ID_BEACONS) && !DYNAMIC_BLOCK_IDS.contains(&ID_SITE_EXCEPTIONS));
         // Cookies tiers : jamais retirés d'une page principale (arrivée sur
@@ -1174,6 +1220,26 @@ mod tests {
             .map(|nibble| char::from(b'a' + nibble))
             .collect();
         assert_eq!(id, EXTENSION_ID);
+    }
+
+    #[test]
+    fn unchanged_lists_are_not_converted_again() {
+        let base = std::env::temp_dir().join(format!("titanfox-conversion-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let first = convert_and_write(&base, "v1", &["", "||pub.example^"]).unwrap();
+        // Le bilan vient du fichier : la conversion n'a pas été refaite.
+        let memo = base.join(LAST_CONVERSION);
+        let marked = fs::read_to_string(&memo).unwrap().replace("\"unsupported\":0", "\"unsupported\":77");
+        fs::write(&memo, marked).unwrap();
+        let again = convert_and_write(&base, "v1", &["", "||pub.example^"]).unwrap();
+        assert_eq!((&again.0, &again.1, again.2.unsupported), (&first.0, &first.1, 77));
+        // Autre programme, autres listes ou dossier disparu : refaite.
+        assert_eq!(convert_and_write(&base, "v2", &["", "||pub.example^"]).unwrap().2.unsupported, 0);
+        assert_ne!(convert_and_write(&base, "v2", &["", "||autre.example^"]).unwrap().1, first.1);
+        let last = convert_and_write(&base, "v2", &["", "||pub.example^"]).unwrap();
+        fs::remove_dir_all(&last.0).unwrap();
+        assert!(convert_and_write(&base, "v2", &["", "||pub.example^"]).unwrap().0.join("manifest.json").is_file());
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

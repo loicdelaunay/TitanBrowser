@@ -113,7 +113,15 @@ const SETTINGS_PAGE: &str = "titanfox-settings.html";
 /// Délai maximal d'une lecture ou écriture de réglages d'extension.
 const SETTINGS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Étape du démarrage, notée si `TITANFOX_CHRONO` existe.
+fn chrono(step: &str) {
+    if let Some(line) = titanfox_ipc::chrono_line(step) {
+        eprintln!("{line}");
+    }
+}
+
 pub fn run() -> Result<(), String> {
+    chrono("processus moteur");
     let config = Config::from_env()
         .map_err(|e| format!("{e}. Ce programme est lancé par titanfox, pas directement."))?;
     let (stream, outbox) =
@@ -1453,6 +1461,7 @@ impl Engine {
         // seulement après `attach_events` (bloqueur actif dès la 1ère requête) et
         // après l'application des dimensions réelles, évitant les mises en page
         // cassées au redémarrage à froid (ex. YouTube).
+        chrono("création de l'onglet");
         let mut builder = tab_builder(WebViewBuilder::new_with_web_context(context), &shared, id)
             .with_bounds(bounds)
             .with_visible(visible)
@@ -1465,6 +1474,7 @@ impl Engine {
             builder = builder.with_browser_extensions_enabled(true);
         }
         let webview = builder.build_as_child(&*self.window).map_err(|e| format!("création de la WebView : {e}"))?;
+        chrono("onglet créé");
         let core = webview.webview();
         let controller = webview.controller();
         self.shared.environment.borrow_mut().get_or_insert_with(|| webview.environment());
@@ -1628,6 +1638,7 @@ impl Engine {
                         *slot_cb.borrow_mut() = Some(id);
                     }
                     if let Some(url) = navigate_after.as_deref() {
+                        chrono("navigation");
                         let _ = core_cb.Navigate(&HSTRING::from(url));
                     }
                     Ok(())
@@ -3510,6 +3521,7 @@ impl Engine {
     fn handle_event(&mut self, event: UserEvent) {
         match event {
             UserEvent::Filters { filters, rules, generation } => {
+                chrono("listes compilées");
                 if self.shared.blocker.borrow_mut().install(*filters, generation) {
                     self.shared.send(&EngineMsg::AdblockStatus { enabled: true, rules });
                 }

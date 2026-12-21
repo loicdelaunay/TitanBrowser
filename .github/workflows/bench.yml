@@ -7,6 +7,10 @@ on:
     branches: [develop]
     paths: ["tools/bench/**", ".github/workflows/bench.yml"]
   workflow_dispatch:
+    inputs:
+      ci_run:
+        description: "Exécution de la CI à comparer à la version publiée (démarrage et requêtes seulement)"
+        default: ""
 
 concurrency:
   group: bench
@@ -14,6 +18,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   bench:
@@ -24,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        parts: ["demarrage,memoire", chargement, speedometer]
+        parts: ${{ fromJSON(inputs.ci_run && '["demarrage", "requetes"]' || '["demarrage,requetes", "memoire", "chargement", "speedometer"]') }}
     defaults:
       run:
         shell: pwsh
@@ -37,6 +42,12 @@ jobs:
           gh release download -p TitanFox-windows-x64.zip
           Expand-Archive TitanFox-windows-x64.zip titanfox
           Get-ChildItem -Recurse titanfox | Select-Object FullName, Length
+      - name: TitanFox de la CI
+        if: inputs.ci_run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN: ${{ inputs.ci_run }}
+        run: gh run download $env:CI_RUN -n TitanFox-windows-x64 -D ci
       - name: WebView2, s'il manque
         run: |
           $keys = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'HKCU:\Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
@@ -58,7 +69,9 @@ jobs:
           $titan = (Get-ChildItem -Recurse "$env:GITHUB_WORKSPACE\titanfox" -Filter titanfox.exe).FullName
           $chromium = (Get-ChildItem -Recurse "$env:LOCALAPPDATA\ms-playwright" -Filter chrome.exe | Select-Object -First 1).FullName
           $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
-          node bench.mjs --titanfox $titan --chromium $chromium --edge $edge --speedometer "$env:RUNNER_TEMP\speedometer" --parts "${{ matrix.parts }}" --out "$env:GITHUB_WORKSPACE\resultats"
+          $avant = @()
+          if (Test-Path "$env:GITHUB_WORKSPACE\ci\titanfox.exe") { $avant = '--avant', $titan; $titan = "$env:GITHUB_WORKSPACE\ci\titanfox.exe" }
+          node bench.mjs @avant --titanfox $titan --chromium $chromium --edge $edge --speedometer "$env:RUNNER_TEMP\speedometer" --parts "${{ matrix.parts }}" --out "$env:GITHUB_WORKSPACE\resultats"
           Get-Content "$env:GITHUB_WORKSPACE\resultats\resultats.md" | Add-Content $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@v4
         if: always()

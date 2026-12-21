@@ -1577,6 +1577,7 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        crate::logging::chrono("moteur lancé");
         self.engine = Some(engine);
         self.engine_state = EngineState::Starting;
         #[cfg(target_os = "macos")]
@@ -1821,6 +1822,7 @@ impl Browser {
                 self.engine_state = EngineState::Failed(reason);
             },
             EngineMsg::Ready { gpu, engine, native_ui } => {
+                crate::logging::chrono("moteur prêt");
                 self.engine_state = EngineState::Ready;
                 self.engine_gpu = (!gpu.is_empty()).then_some(gpu);
                 self.engine_name = (!engine.is_empty()).then_some(engine);

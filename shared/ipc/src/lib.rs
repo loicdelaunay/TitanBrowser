@@ -73,6 +73,17 @@ pub const ENV_DEVTOOLS_PORT: &str = "TITANFOX_DEVTOOLS_PORT";
 /// rasterisation, limitation arrière-plan, WebRTC).
 pub const ENV_ENGINE_FLAGS: &str = "TITANFOX_ENGINE_FLAGS";
 
+/// Étapes du démarrage notées dans les journaux du shell et du moteur si
+/// cette variable existe (voir `tools/bench`).
+pub const ENV_CHRONO: &str = "TITANFOX_CHRONO";
+
+/// Ligne `chrono <millisecondes depuis 1970> <étape>`, si c'est demandé.
+pub fn chrono_line(step: &str) -> Option<String> {
+    std::env::var_os(ENV_CHRONO)?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(format!("chrono {} {step}", now.as_millis()))
+}
+
 /// Niveau de prévention du pistage intégrée (WebView2 / Brave-like).
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
