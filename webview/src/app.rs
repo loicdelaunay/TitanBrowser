@@ -88,6 +88,8 @@ pub enum UserEvent {
     ClosePopupWindow { id: TabId },
     /// Le popup d'extension a demandé sa fermeture (`window.close`).
     CloseExtensionPopup,
+    /// Taille voulue par le contenu du popup d'extension (pixels CSS).
+    ExtensionPopupSize { width: u32, height: u32 },
     /// Page invisible des réglages d'extension chargée.
     SettingsPageLoaded,
     /// Relire le résultat de la page des réglages d'extension.
@@ -607,6 +609,31 @@ fn source(core: &ICoreWebView2) -> String {
 
 /// Ouvre les liens en nouvel onglet au clic molette ou Ctrl+clic (y compris
 /// dans le Shadow DOM : YouTube, Chrome Web Store…).
+/// Popup d'extension : comme Chrome, il prend la taille de son contenu
+/// (Bitwarden : 380 × 600). La page la signale dès qu'elle change.
+const POPUP_SIZE_SCRIPT: &str = r#"(() => {
+  if (window.top !== window || window.__tfPopupSize) return;
+  window.__tfPopupSize = true;
+  let last = '';
+  const report = () => {
+    const root = document.documentElement, body = document.body;
+    if (!root || !body) return;
+    const width = Math.ceil(Math.max(root.scrollWidth, body.scrollWidth, body.getBoundingClientRect().width));
+    const height = Math.ceil(Math.max(root.scrollHeight, body.scrollHeight, body.getBoundingClientRect().height));
+    const size = width + ',' + height;
+    if (size === last || !width || !height) return;
+    last = size;
+    try { window.chrome.webview.postMessage('__tf_popup_size:' + size); } catch (_) {}
+  };
+  const start = () => {
+    report();
+    try { new ResizeObserver(report).observe(document.documentElement); } catch (_) {}
+    if (document.body) { try { new ResizeObserver(report).observe(document.body); } catch (_) {} }
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
+  addEventListener('load', report);
+})();"#;
+
 const LINK_NEW_TAB_SCRIPT: &str = r#"(() => {
   if (window.__titanfoxLinks) return;
   window.__titanfoxLinks = true;
@@ -2351,9 +2378,15 @@ impl Engine {
             .with_devtools(true)
             .with_theme(theme)
             .with_initialization_script(LINK_NEW_TAB_SCRIPT)
+            .with_initialization_script(POPUP_SIZE_SCRIPT)
             .with_ipc_handler(move |request| {
                 let body = request.body();
-                if let Some(target) = body.strip_prefix("__tf_open_tab:") {
+                if let Some(size) = body.strip_prefix("__tf_popup_size:") {
+                    let mut parts = size.split(',').map(|n| n.trim().parse::<u32>().ok());
+                    if let (Some(Some(width)), Some(Some(height))) = (parts.next(), parts.next()) {
+                        let _ = ipc_proxy.send_event(UserEvent::ExtensionPopupSize { width, height });
+                    }
+                } else if let Some(target) = body.strip_prefix("__tf_open_tab:") {
                     let _ = ipc_proxy.send_event(UserEvent::OpenTab { opener, url: target.to_owned(), background: true });
                 } else if let Some(target) = body.strip_prefix("__tf_open_tab_fg:") {
                     let _ = ipc_proxy.send_event(UserEvent::OpenTab { opener, url: target.to_owned(), background: false });
@@ -2424,6 +2457,33 @@ impl Engine {
             },
             Err(error) => eprintln!("titanfox-webview : popup d'extension : {error}"),
         }
+    }
+
+    /// Popup d'extension à la taille de son contenu (bornes de Chrome :
+    /// 800 × 600 au plus), bord droit gardé sous le bouton de la barre.
+    fn fit_extension_popup(&mut self, css_width: u32, css_height: u32) {
+        let Some(popup) = self.extension_popup.as_ref() else { return };
+        let Ok(current) = popup.bounds() else { return };
+        let scale = self.window.scale_factor();
+        let (content_w, content_h) = self.shared.content_size.get().unwrap_or_else(|| {
+            let size = self.window.inner_size();
+            (size.width, size.height)
+        });
+        let width = ((css_width.clamp(200, 800) as f64 * scale).round() as u32).min(content_w.saturating_sub(16).max(200));
+        let height = ((css_height.clamp(100, 600) as f64 * scale).round() as u32).min(content_h.saturating_sub(16).max(100));
+        let position: PhysicalPosition<i32> = current.position.to_physical(scale);
+        let old_size: PhysicalSize<u32> = current.size.to_physical(scale);
+        if (old_size.width, old_size.height) == (width, height) {
+            return;
+        }
+        let right = position.x + old_size.width as i32;
+        let max_x = (content_w as i32 - width as i32 - 8).max(0);
+        let x = (right - width as i32).clamp(8.min(max_x), max_x);
+        eprintln!("titanfox-webview : popup d'extension ajusté à {width}x{height} (contenu {css_width}x{css_height} CSS)");
+        let _ = popup.set_bounds(wry::Rect {
+            position: PhysicalPosition::new(x, position.y).into(),
+            size: PhysicalSize::new(width, height).into(),
+        });
     }
 
     /// Événements de WebView2 que wry ne transmet pas.
@@ -3467,6 +3527,7 @@ impl Engine {
             },
             UserEvent::TabPreview { id, jpeg } => self.shared.send(&EngineMsg::TabPreview { id, jpeg }),
             UserEvent::CloseExtensionPopup => self.extension_popup = None,
+            UserEvent::ExtensionPopupSize { width, height } => self.fit_extension_popup(width, height),
             UserEvent::SettingsPageLoaded => self.run_settings_script(),
             UserEvent::SettingsPoll => self.poll_settings(),
             UserEvent::SettingsResult(result) => self.on_settings_result(&result),
