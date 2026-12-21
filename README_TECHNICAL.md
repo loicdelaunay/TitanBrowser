@@ -119,7 +119,8 @@ Cinq modes mémorisés par nom d'hôte (`SiteDarkRule` dans `settings.json`) :
 
 ### Performances (`PerformanceConfig`)
 - Mode basse mémoire WebView2 (`COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW`).
-- Suspension native des onglets en arrière-plan (`TrySuspend` / `Resume`, jamais pour une page dont une fenêtre ouverte est encore affichée) et hibernation complète par le shell (`hibernate_tab`, libérant le processus de rendu tout en conservant l'onglet dans la barre et la session SQLite).
+- Suspension native des onglets en arrière-plan (`TrySuspend` / `Resume`, jamais pour une page dont une fenêtre ouverte est encore affichée, qui joue du son ou à garder éveillé : `ShellMsg::SetKeepAwake`), redemandée chaque minute par le shell (`SuspendBackgroundTabs`) pour les onglets ouverts en arrière-plan ou dont le son s'est arrêté. macOS (WebKit, sans suspension) : vidéos et sons inaudibles des onglets d'arrière-plan mis en pause, repris au retour.
+- Déchargement par le shell (`hibernate`, libère le processus de rendu en gardant l'onglet dans la barre et la session), règles dans `shell/src/browser/sleep.rs` : seulement quand la mémoire manque (`platform::memory_pressure` : moins de 1 000 Mo disponibles sous Windows, seuils de Chrome ; niveau de pression du noyau sur macOS), pour un onglet en arrière-plan depuis le délai réglé, le plus ancien d'abord, un toutes les 5 s ; en économie de mémoire automatique après 10 min ; sur macOS aussi après au moins 2 h. Jamais un onglet dont un champ de formulaire a été modifié : le script des pages le signale avec sa position de défilement (`__tf_page_state:x|y|0/1` → `EngineMsg::PageState`), rétablie au rechargement (`restore_scroll_script`).
 - Drapeaux Chromium au lancement (`TITANFOX_ENGINE_FLAGS`) : accélération matérielle GPU, rasterisation GPU Zero-Copy, limitation des timers en arrière-plan, préchargement DNS, blocage de l'autoplay, `loading="lazy"` automatique et `prefers-reduced-motion`.
 
 ---

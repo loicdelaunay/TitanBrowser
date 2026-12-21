@@ -33,6 +33,24 @@ pub(super) struct Row {
     wide: bool,
 }
 
+/// Réglage « Décharger les onglets inactifs » (voir `sleep`).
+#[cfg(target_os = "macos")]
+const UNLOAD_DESCRIPTION: &str = "Un onglet déchargé libère sa mémoire et se recharge à la même position quand on y revient, \
+    mais perd son historique précédent/suivant. Après ce délai si la mémoire manque, et au plus tôt après 2 heures sinon. \
+    Jamais un onglet dont un formulaire est en cours.";
+#[cfg(not(target_os = "macos"))]
+const UNLOAD_DESCRIPTION: &str = "Un onglet déchargé libère sa mémoire et se recharge à la même position quand on y revient, \
+    mais perd son historique précédent/suivant. Seulement quand la mémoire manque, après ce délai, le plus ancien d'abord ; \
+    les autres restent suspendus. Jamais un onglet dont un formulaire est en cours.";
+
+/// Réglage « Suspendre les onglets en arrière-plan ».
+#[cfg(target_os = "macos")]
+const SUSPEND_DESCRIPTION: &str =
+    "Met en pause les vidéos et sons muets des onglets non visibles ; ils reprennent quand on y revient. La musique continue.";
+#[cfg(not(target_os = "macos"))]
+const SUSPEND_DESCRIPTION: &str = "Fige le processeur des onglets non visibles (hors audio) en gardant la page intacte : \
+    position, formulaires et historique précédent/suivant.";
+
 impl Row {
     pub(super) fn new(title: impl Into<SharedString>, description: impl Into<SharedString>) -> Self {
         Self { title: title.into(), description: description.into(), keywords: "", control: None, wide: false }
@@ -395,12 +413,9 @@ impl Browser {
                     ))),
             ],
             advanced: vec![
-                Row::new(
-                    "Mettre en veille les onglets inactifs",
-                    "Un onglet en veille libère sa mémoire ; il est rechargé quand on y revient.",
-                )
-                .keywords("hiberner memoire veille")
-                .wide(hibernate),
+                Row::new("Décharger les onglets inactifs", UNLOAD_DESCRIPTION)
+                    .keywords("hiberner memoire veille decharger")
+                    .wide(hibernate),
                 Row::new("Rail réduit aux icônes", "Avec les onglets sur le côté.").keywords("compact").control(
                     switch("rail-collapsed", settings.rail_collapsed, theme).on_click(cx.listener(
                         |this, _: &ClickEvent, _, cx| this.update_settings(cx, |s| s.rail_collapsed = !s.rail_collapsed),
@@ -1944,12 +1959,12 @@ impl Browser {
                     "Économie de mémoire automatique",
                     match (perf.auto_memory_saver, self.power_saving) {
                         (true, Some(crate::platform::PowerSaving::Battery)) => {
-                            "Active maintenant : l'ordinateur est sur batterie. Mémoire réduite, onglets inactifs en veille après 10 minutes.".to_owned()
+                            "Active maintenant : l'ordinateur est sur batterie. Mémoire réduite, onglets inactifs déchargés après 10 minutes.".to_owned()
                         },
                         (true, Some(crate::platform::PowerSaving::EnergySaver)) => {
-                            "Active maintenant : économiseur d'énergie de Windows. Mémoire réduite, onglets inactifs en veille après 10 minutes.".to_owned()
+                            "Active maintenant : économiseur d'énergie de Windows. Mémoire réduite, onglets inactifs déchargés après 10 minutes.".to_owned()
                         },
-                        _ => "Sur batterie ou en mode économie d'énergie : mémoire réduite et onglets inactifs mis en veille après 10 minutes.".to_owned(),
+                        _ => "Sur batterie ou en mode économie d'énergie : mémoire réduite et onglets inactifs déchargés après 10 minutes.".to_owned(),
                     },
                 )
                 .keywords("memoire batterie economie energie automatique portable memory saver")
@@ -1957,10 +1972,7 @@ impl Browser {
                     this.update_settings(cx, |s| s.performance.auto_memory_saver = !s.performance.auto_memory_saver);
                     this.send_performance_settings();
                 }))),
-                Row::new(
-                    "Suspendre les onglets en arrière-plan",
-                    "Fige instantanément le CPU et la RAM des onglets non visibles (hors audio) tout en gardant votre position et vos formulaires.",
-                )
+                Row::new("Suspendre les onglets en arrière-plan", SUSPEND_DESCRIPTION)
                 .keywords("suspendre pause arriere plan cpu batterie economie energie")
                 .control(switch("perf-suspend-bg", perf.suspend_background_tabs, theme).on_click(cx.listener(
                     |this, _, _, cx| {
@@ -1969,14 +1981,14 @@ impl Browser {
                     },
                 ))),
                 Row::new(
-                    "Mise en veille automatique des onglets inactifs",
-                    format!("{loaded_tabs} onglet(s) chargé(s) en mémoire · {sleeping_tabs} en veille."),
+                    "Décharger les onglets inactifs",
+                    format!("{UNLOAD_DESCRIPTION}\n{loaded_tabs} onglet(s) chargé(s) en mémoire · {sleeping_tabs} déchargé(s)."),
                 )
-                .keywords("hibernation veille onglets inactifs memoire")
+                .keywords("hibernation veille onglets inactifs memoire decharger")
                 .wide(hibernate),
                 Row::new(
                     "Libérer la mémoire maintenant",
-                    "Met immédiatement en veille tous les onglets inactifs (hors épinglés éveillés ou lecture audio) et suspend le moteur.",
+                    "Décharge tout de suite les onglets inactifs (sauf ceux à garder éveillés, qui jouent du son ou dont un formulaire est en cours) et suspend les autres.",
                 )
                 .keywords("nettoyer liberer ram memoire purger")
                 .control(filled_button("perf-free-ram", "Libérer maintenant", theme).on_click(cx.listener(

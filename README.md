@@ -77,7 +77,7 @@ Et bien plus encore, **directement intégré sans extension à ajouter** :
 - **Bouclier de confidentialité (façon Brave Shields)** : bloqueur de publicités & traqueurs natif (**EasyList**, **EasyPrivacy**, **Liste FR** + 9 autres listes au choix), suppression des paramètres espions (`utm_*`, `fbclid`, `gclid`), HTTPS automatique, anti-empreinte (Canvas/WebGL/Audio), Global Privacy Control, blocage `sendBeacon` et protection fuites IP WebRTC.
 - **Extensions du Chrome Web Store** : installez Bitwarden, uBlock ou vos extensions favorites en un clic, épinglez-les dans la barre d'outils et ouvrez leurs popups directement.
 - **Gestionnaire de téléchargements avancé (`Ctrl+J`)** : accélération **multi-segments** avec pause/reprise et prise en charge native des **liens `magnet:` et fichiers `.torrent`**.
-- **Économiseur de mémoire intégré** : mise en veille automatique des onglets inactifs (et option *« Ne jamais mettre en veille »* par onglet), mode basse mémoire et suspension native.
+- **Économiseur de mémoire intégré** : les onglets d'arrière-plan sont suspendus (page intacte ; sur Mac, leurs vidéos et sons muets sont mis en pause) et ne sont déchargés que si la mémoire manque, les plus anciens d'abord, jamais avec un formulaire en cours, et rouverts à la même position (option *« Ne jamais mettre en veille »* par onglet) ; mode basse mémoire.
 - **Confort complet** : navigation privée (`Ctrl+Maj+N`), applications web (PWA) avec raccourci Démarrer, lecteur PDF & impression (`Ctrl+P`), zoom mémorisé par site, contrôle du son par onglet, import des favoris depuis Chrome/Edge/Brave/Firefox/Opera/Vivaldi, et définition comme navigateur par défaut Windows.
 
 ---

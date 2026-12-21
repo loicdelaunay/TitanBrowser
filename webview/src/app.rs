@@ -716,6 +716,10 @@ fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) 
                 ipc_shared.send(&EngineMsg::ElementPicked { id, selector: selector.to_owned() });
             } else if let Some(hosts) = body.strip_prefix(titanfox_pages::dnr::BLOCKED_MESSAGE_PREFIX) {
                 ipc_shared.count_native_blocked(id, hosts);
+            } else if let Some(rest) = body.strip_prefix(titanfox_pages::scripts::PAGE_STATE_PREFIX) {
+                if let Some((scroll_x, scroll_y, form_dirty)) = titanfox_pages::scripts::parse_page_state(rest) {
+                    ipc_shared.send(&EngineMsg::PageState { id, scroll_x, scroll_y, form_dirty });
+                }
             } else if let Some(rest) = body.strip_prefix("__tf_dark_report:") {
                 let mut parts = rest.split('|');
                 if let (Some(host), Some(dark_s), Some(applied_s), Some(af_s)) =
@@ -1149,6 +1153,8 @@ struct Tab {
     core: ICoreWebView2,
     runtime_script_id: Rc<RefCell<Option<String>>>,
     suspended: bool,
+    /// « Jamais mis en veille » (menu de l'onglet) : jamais suspendu.
+    keep_awake: bool,
 }
 
 struct SidePanelTab {
@@ -1428,7 +1434,7 @@ impl Engine {
         self.apply_user_agent(&core, false);
         let runtime_script_id = Rc::new(RefCell::new(None));
         Self::apply_controller_bounds(&webview, width, height);
-        self.tabs.insert(id, Tab { webview, core: core.clone(), runtime_script_id: runtime_script_id.clone(), suspended: false });
+        self.tabs.insert(id, Tab { webview, core: core.clone(), runtime_script_id: runtime_script_id.clone(), suspended: false, keep_awake: false });
         if !background {
             self.activate(id);
         }
@@ -1644,7 +1650,7 @@ impl Engine {
             return;
         }
         let Some(tab) = self.tabs.get_mut(&id) else { return };
-        if tab.suspended {
+        if tab.suspended || tab.keep_awake {
             return;
         }
         // Ne pas suspendre un onglet qui diffuse du son (musique, appel…).
@@ -1689,6 +1695,20 @@ impl Engine {
         let active = self.active;
         let ids: Vec<TabId> = self.tabs.keys().copied().filter(|&id| Some(id) != active).collect();
         for id in ids {
+            // Demandée par le shell chaque minute : une suspension refusée
+            // (page qui chargeait…) ou levée depuis est retentée.
+            if let Some(tab) = self.tabs.get_mut(&id)
+                && tab.suspended
+            {
+                // SAFETY: appel COM sur une WebView vivante.
+                tab.suspended = unsafe {
+                    tab.core.cast::<ICoreWebView2_3>().ok().and_then(|core3| {
+                        let mut suspended = BOOL::default();
+                        core3.IsSuspended(&mut suspended).ok().map(|()| suspended.as_bool())
+                    })
+                }
+                .unwrap_or(true);
+            }
             self.suspend_tab(id);
         }
     }
@@ -2824,7 +2844,7 @@ impl Engine {
         self.apply_reduced_motion(&core);
         let runtime_script_id = Rc::new(RefCell::new(None));
         self.install_runtime_script(&core, &runtime_script_id);
-        self.tabs.insert(id, Tab { webview, core, runtime_script_id, suspended: false });
+        self.tabs.insert(id, Tab { webview, core, runtime_script_id, suspended: false, keep_awake: false });
         self.openers.insert(id, request.opener);
         let opener_page = self.shared.documents.borrow().get(&request.opener).cloned().unwrap_or_default();
         self.shared.fresh_windows.borrow_mut().insert(id, (request.opener, opener_page));
@@ -3280,6 +3300,14 @@ impl Engine {
                 self.broadcast_runtime_state();
             },
             ShellMsg::SuspendBackgroundTabs => self.suspend_background_tabs(),
+            ShellMsg::SetKeepAwake { id, keep_awake } => {
+                if let Some(tab) = self.tabs.get_mut(&id) {
+                    tab.keep_awake = keep_awake;
+                }
+                if keep_awake {
+                    self.resume_tab(id);
+                }
+            },
             ShellMsg::CaptureTabPreview { id } => self.capture_tab_preview(id),
             ShellMsg::RequestTabStats => self.request_tab_stats(),
             ShellMsg::Shutdown => {},

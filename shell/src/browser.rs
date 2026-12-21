@@ -22,6 +22,7 @@ mod permissions;
 mod session;
 mod settings_page;
 mod side_panel;
+mod sleep;
 mod sync_ui;
 mod tools;
 mod updates_page;
@@ -481,6 +482,8 @@ pub struct Browser {
     /// Fils de fond de la base : écritures fréquentes en file, recherches de
     /// la barre d'adresse (voir `db`).
     db: db::Db,
+    /// Veille des onglets : état des pages, défilement à rétablir (voir `sleep`).
+    sleep: sleep::SleepState,
 
     engine: Option<Engine>,
     engine_state: EngineState,
@@ -849,6 +852,7 @@ impl Browser {
             window_id: platform::window_id(window),
             visible,
             db: db::Db::new(&profile.database),
+            sleep: sleep::SleepState::default(),
             profile,
             settings,
             store,
@@ -1519,6 +1523,9 @@ impl Browser {
         if muted {
             self.send(ShellMsg::SetMuted { id, muted });
         }
+        if self.tabs[index].keep_awake {
+            self.send_keep_awake(index);
+        }
     }
 
     /// Servo s'est arrêté avant d'être prêt alors qu'un GPU particulier
@@ -1778,6 +1785,7 @@ impl Browser {
                 self.send(ShellMsg::Print { id });
             },
             EngineMsg::LoadStateChanged { id, state } => {
+                self.sleep_on_load_state(id, state);
                 if let Some(index) = self.index_of(id) {
                     self.tabs[index].loading = state != LoadState::Complete;
                     if state == LoadState::Started {
@@ -1797,6 +1805,11 @@ impl Browser {
             },
             // Pas encore d'endroit où l'afficher sans recouvrir la page.
             EngineMsg::StatusText { .. } => return,
+            // Rien de visible : retenu pour la mise en veille.
+            EngineMsg::PageState { id, scroll_x, scroll_y, form_dirty } => {
+                self.on_page_state(id, scroll_x, scroll_y, form_dirty);
+                return;
+            },
             EngineMsg::TabOpened { id, opener, background } => {
                 let opener_index = self.index_of(opener);
                 let position = opener_index.map_or(self.tabs.len(), |index| index + 1);

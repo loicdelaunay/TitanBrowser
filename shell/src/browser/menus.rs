@@ -428,6 +428,9 @@ impl Browser {
                         if tab.keep_awake && tab.hibernated {
                             tab.hibernated = false;
                             this.ensure_in_engine(index);
+                        } else {
+                            // Le moteur ne le suspend plus (ou de nouveau).
+                            this.send_keep_awake(index);
                         }
                         this.save_session(true);
                         cx.notify();
