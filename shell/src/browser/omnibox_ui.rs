@@ -113,6 +113,11 @@ impl Browser {
                     return;
                 }
                 this.suggest.matches = matches;
+                // Une ligne déjà choisie aux flèches : la liste ne bouge pas
+                // sous elle (Entrée ouvrirait une autre ligne que celle affichée).
+                if this.suggest.selected.is_some() {
+                    return;
+                }
                 this.offer_inline_completion(cx);
                 this.rebuild_suggestions(cx);
             });
