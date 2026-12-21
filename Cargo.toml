@@ -23,9 +23,16 @@ lto = "thin"
 codegen-units = 16
 strip = true
 
-# Bibliothèque Android (titanfox-core-ffi) : comme « release », mais les
-# symboles restent pour que UniFFI y lise ses métadonnées ; Gradle les retire
-# ensuite en empaquetant l'APK.
+# Bibliothèque Android (titanfox-core-ffi), utilisé seulement par Gradle
+# (`--profile android`) : orienté taille, l'APK est téléchargé et installé
+# sur téléphone. Optimisation pour la taille, LTO complète et une seule unité
+# de génération (build plus long, bibliothèque plus petite). Les symboles
+# restent pour que UniFFI y lise ses métadonnées ; Gradle les retire ensuite
+# en empaquetant l'APK. `panic` reste « unwind » : UniFFI rattrape les
+# paniques pour les changer en exceptions Kotlin.
 [profile.android]
 inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
 strip = "debuginfo"

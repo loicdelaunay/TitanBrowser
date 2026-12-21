@@ -379,10 +379,11 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      # Version publiée : téléphones ARM 64 bits seulement (voir android/README.md).
       - name: Toolchain Rust
         run: |
           rustup show
-          rustup target add aarch64-linux-android x86_64-linux-android
+          rustup target add aarch64-linux-android
 
       - uses: taiki-e/install-action@v2
         with:
@@ -404,7 +405,7 @@ jobs:
           TITANFOX_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           TITANFOX_KEY_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
-          ./gradlew --no-daemon :app:assembleRelease
+          ./gradlew --no-daemon :app:assembleRelease -Ptitanfox.abis=arm64-v8a
           cp app/build/outputs/apk/release/app-release.apk ../TitanFox-android.apk
           "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs ../TitanFox-android.apk
 
