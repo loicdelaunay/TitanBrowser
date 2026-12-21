@@ -67,7 +67,7 @@ jobs:
       - name: Essai surveillé de la version publiée
         if: inputs.ci_run
         timeout-minutes: 8
-        run: node tools/bench/essai.mjs (Get-ChildItem -Recurse titanfox -Filter titanfox.exe).FullName 60
+        run: node tools/bench/essai.mjs (Get-ChildItem -Recurse titanfox -Filter titanfox.exe).FullName 90
       - name: Essai surveillé de la version de la CI
         if: inputs.ci_run
         timeout-minutes: 8

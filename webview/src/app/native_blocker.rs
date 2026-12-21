@@ -23,8 +23,8 @@
 //! l'extension du profil, jusqu'au redémarrage du moteur.
 //!
 //! Compteur du bouclier : Chromium ne dit pas à l'application hôte ce qu'il
-//! bloque. Le script de l'extension écoute les requêtes en échec
-//! (`webRequest.onErrorOccurred`, à défaut `onRuleMatchedDebug`) et le signale, par lots, au script de contenu de
+//! bloque. Le script de l'extension écoute `onRuleMatchedDebug` (permis aux
+//! extensions décompressées) et le signale, par lots, au script de contenu de
 //! l'onglet, qui le transmet à la page puis à TitanFox (`__tf_blocked:`).
 //! Si WebView2 ne fournit pas ces événements ou l'onglet d'une requête, le
 //! compteur ne voit plus que les pages et fenêtres refusées par TitanFox.

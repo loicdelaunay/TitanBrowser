@@ -1,10 +1,12 @@
-// Essai surveillé d'une version de TitanFox, avant de la mesurer.
+// Essai surveillé d'une version de TitanFox : avant une publication (CI,
+// Release) et avant de la mesurer.
 //
 //   node essai.mjs <titanfox.exe> [secondes]
 //
-// Lance TitanFox avec un profil neuf et note toutes les 5 secondes sa mémoire,
-// son processeur et ses processus. Une version qui s'emballe est arrêtée avant
-// de saturer la machine (seul l'arbre lancé ici l'est), et l'essai échoue.
+// Lance TitanFox deux fois avec un profil neuf, vérifie qu'il charge une page,
+// et note sa mémoire, son processeur et ses processus. Une version qui
+// s'emballe est arrêtée avant de saturer la machine (seul l'arbre lancé ici
+// l'est), et l'essai échoue.
 import { spawn, execFileSync } from 'node:child_process';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -17,7 +19,12 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'titanfox-essai-'));
 fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ restore_session: false, check_updates: false, background_prompt_done: true }));
 let pages = 0;
-const server = http.createServer((req, res) => { pages++; res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><title>Essai</title><h1>Essai'); });
+// Une page ne compte qu'une fois peinte : son script le signale.
+const server = http.createServer((req, res) => {
+  if (req.url === '/peinte') pages++;
+  res.setHeader('Content-Type', 'text/html');
+  res.end('<!doctype html><title>Essai</title><h1>Essai</h1><script>requestAnimationFrame(() => setTimeout(() => fetch("/peinte")))</script>');
+});
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 
 function tree(root) {
@@ -29,28 +36,40 @@ function tree(root) {
   return { found, total: all.length };
 }
 
-const child = spawn(exe, [`http://127.0.0.1:${server.address().port}/`], { stdio: 'ignore', env: { ...process.env, TITANFOX_PROFILE_DIR: dir, TITANFOX_CHRONO: '1' } });
-const start = Date.now();
-let failure = '', known = [];
-while (Date.now() - start < Number(seconds) * 1000) {
-  await sleep(5000);
-  const { found, total } = tree(child.pid);
-  known = found;
-  const memory = Math.round(found.reduce((sum, p) => sum + p.ws, 0) / 1048576), free = Math.round(os.freemem() / 1048576);
-  console.log(`${Math.round((Date.now() - start) / 1000)} s : ${found.length} processus (${total} en tout), ${memory} Mo, ${free} Mo libres, processeur ${found.reduce((sum, p) => sum + p.cpu, 0).toFixed(1)} s, pages demandées ${pages}`);
-  if (!found.length) failure = 'TitanFox s\'est arrêté';
-  if (found.length > LIMITS.processus || memory > LIMITS.memoire || free < LIMITS.libre) failure = 'TitanFox s\'emballe';
-  if (failure) break;
+// Deux lancements : le premier installe le bloqueur dans un profil neuf, le
+// second retrouve tout en place. La page doit s'afficher à chaque fois.
+let failure = '';
+async function launch(name) {
+  console.log(`=== ${name}`);
+  pages = 0;
+  const child = spawn(exe, [`http://127.0.0.1:${server.address().port}/`], { stdio: 'ignore', env: { ...process.env, TITANFOX_PROFILE_DIR: dir, TITANFOX_CHRONO: '1' } });
+  const start = Date.now();
+  let known = [], loaded = 0;
+  while (Date.now() - start < Number(seconds) * 1000 && !failure) {
+    await sleep(4000);
+    const { found, total } = tree(child.pid);
+    if (found.length) known = found;
+    const memory = Math.round(found.reduce((sum, p) => sum + p.ws, 0) / 1048576), free = Math.round(os.freemem() / 1048576);
+    console.log(`${Math.round((Date.now() - start) / 1000)} s : ${found.length} processus (${total} en tout), ${memory} Mo, ${free} Mo libres, processeur ${found.reduce((sum, p) => sum + p.cpu, 0).toFixed(1)} s, pages affichées ${pages}`);
+    if (!found.length) failure = 'TitanFox s\'est arrêté';
+    if (found.length > LIMITS.processus || memory > LIMITS.memoire || free < LIMITS.libre) failure = 'TitanFox s\'emballe';
+    // Page affichée : encore un peu de surveillance, puis c'est bon.
+    if (pages && !loaded) loaded = Date.now();
+    if (loaded && Date.now() - loaded > 25000) break;
+  }
+  if (!pages) failure ||= `aucune page affichée en ${seconds} s`;
+  try { execFileSync('taskkill', ['/PID', String(child.pid)], { stdio: 'ignore' }); } catch {}
+  await sleep(4000);
+  for (const p of known) try { process.kill(p.pid); } catch {}
+  await sleep(1000);
+  for (const file of ['shell.log', 'webview.log']) {
+    console.log(`--- ${file}`);
+    try { console.log(fs.readFileSync(path.join(dir, 'logs', file), 'utf8').slice(-6000)); } catch (error) { console.log(error.message); }
+  }
+  if (failure) failure = `${name} : ${failure}`;
 }
-try { execFileSync('taskkill', ['/PID', String(child.pid)], { stdio: 'ignore' }); } catch {}
-await sleep(4000);
-for (const p of known) try { process.kill(p.pid); } catch {}
-await sleep(1000);
-for (const file of ['shell.log', 'webview.log']) {
-  console.log(`--- ${file}`);
-  try { console.log(fs.readFileSync(path.join(dir, 'logs', file), 'utf8').slice(-6000)); } catch (error) { console.log(error.message); }
-}
+await launch('premier lancement');
+if (!failure) await launch('second lancement');
 server.close();
 if (failure) { console.log(`ÉCHEC : ${failure}`); process.exit(1); }
-if (!pages) { console.log('ÉCHEC : aucune page demandée'); process.exit(1); }
 process.exit(0);

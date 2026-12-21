@@ -20,7 +20,7 @@ démarrage et à chaque requête.
 
 ### Changements
 - Windows : les listes du bloqueur ne sont plus reconverties à chaque lancement quand elles n'ont pas changé, et une vérification attend la fin du démarrage.
-- Windows : le compteur du bouclier n'écoute plus que les requêtes en échec, au lieu de chaque requête de chaque page.
+- Windows : les en-têtes de confidentialité (Sec-GPC, DNT) ne font plus qu'une règle du bloqueur au lieu de deux.
 
 ## 0.5.14 — 2026-12-21
 
