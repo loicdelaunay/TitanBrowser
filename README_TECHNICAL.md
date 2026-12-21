@@ -212,9 +212,11 @@ cargo test --manifest-path engine/Cargo.toml
 Chaque poussée sur `main` publie une version :
 1. **Version** (`.github/scripts/release_info.py`) : celle de `shell/Cargo.toml` si elle dépasse la dernière étiquette `vX.Y.Z`, sinon la dernière version publiée + 1 (`0.4.1` → `0.4.2`, `0.5.0-beta.2` → `0.5.0-beta.3`). Pour une nouvelle version mineure ou majeure, il suffit de changer `version` dans `shell/Cargo.toml`.
 2. **Notes** : la section `## X.Y.Z — AAAA-MM-JJ` de `CHANGELOG.md` si elle existe (un paragraphe de résumé, affiché dans la notification, puis les sections `###`), sinon la liste des commits depuis la version précédente. Le binaire publié embarque ces notes ; le dépôt n'est pas modifié.
-3. **Tests, compilation et Release** : tests complets en `--release`, compilation des trois exécutables, archive `TitanFox-windows-x64.zip`, étiquette `vX.Y.Z` et Release GitHub (préversion si le numéro contient `-`).
+3. **Tests, compilation et Release** : tests complets en `--release`, compilation des trois exécutables, archive `TitanFox-windows-x64.zip`, étiquette `vX.Y.Z` et Release GitHub (préversion si le numéro contient `-`). Les tests (Rust et serveur) ne sont pas rejoués si le workflow `CI` a déjà réussi sur un commit au même arbre Git, ce qui est le cas de la fusion de `develop` dans `main` (`.github/scripts/ci_status.py` ; en cas de doute, ils sont lancés). Les exécutables, eux, sont toujours compilés par la publication.
 
 Le travail courant se fait sur `develop` (testée et compilée par le workflow `CI` à chaque poussée, sans publication) ; fusionner `develop` dans `main` publie la version. Pour pousser sur `main` sans publier, ajouter `[skip ci]` au message du commit.
+
+Servo dans la CI : `titanfox-engine.exe` est gardé en cache sous l'empreinte de `engine/`, `shared/ipc`, `shared/host`, `shared/pages`, `rust-toolchain.toml` et `.cargo/config.toml`, après des tests et une compilation réussis. Tant que cette empreinte ne change pas, la CI ne reteste ni ne recompile Servo et reprend l'exécutable du cache. Lancement manuel de `CI` avec l'option `servo` : tests et compilation forcés.
 
 ### Mises à jour côté navigateur (`shell/src/update.rs`, `shell/src/browser/updates_page.rs`)
 - **Recherche** au démarrage puis toutes les heures (*Réglages › Mises à jour › Fréquence* : 15 min à 24 h) via l'API Releases de GitHub.
