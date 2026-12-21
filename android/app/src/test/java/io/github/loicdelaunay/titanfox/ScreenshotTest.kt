@@ -15,6 +15,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -538,6 +540,17 @@ class ScreenshotTest {
         val private = PrivatePrefs(searchEngine = "qwant", adblockEnabled = false, autoplay = Autoplay.NEVER)
         show(model(AppSettings(privateOwnSettings = true, privateSettings = private)), ui = UiState().apply { screen = Screen.SETTINGS; settingsSection = "private" })
         shot("unfolded_settings_private")
+    }
+
+    @Test
+    @Config(qualifiers = "w841dp-h701dp-xhdpi")
+    fun unfolded_settings_layout_private() {
+        val private = AppSettings().layoutSettings().copy(narrow = LayoutPrefs(bar = BarPosition.BOTTOM), wideOwnLayout = false)
+        show(model(AppSettings(privateOwnLayout = true, privateLayout = private)), ui = UiState().apply { screen = Screen.SETTINGS; settingsSection = "layout" })
+        // L'onglet, pas l'entrée « Navigation privée » du menu des réglages.
+        compose.onNode(hasText("Navigation privée") and isSelectable()).performClick()
+        compose.waitForIdle()
+        shot("unfolded_settings_layout_private")
     }
 
     @Test

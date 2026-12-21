@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import io.github.loicdelaunay.titanfox.AppSettings
 import io.github.loicdelaunay.titanfox.AppModel
 import io.github.loicdelaunay.titanfox.BarPosition
 import io.github.loicdelaunay.titanfox.BookStyle
@@ -38,6 +39,16 @@ import io.github.loicdelaunay.titanfox.browser.MediaState
 import io.github.loicdelaunay.titanfox.browser.Tab
 import kotlinx.coroutines.delay
 
+/**
+ * Réglages de l'onglet affiché : pour un onglet privé, ceux de la
+ * navigation privée (sa disposition propre comprise, si elle est activée).
+ */
+@Composable
+fun activeTabSettings(model: AppModel): AppSettings {
+    val all by model.settings.settings.collectAsState()
+    return all.forTab(model.browser.active?.incognito == true)
+}
+
 /** Largeur à partir de laquelle l'écran est « large » (pliable déplié, tablette). */
 val WIDE_SCREEN: Dp = 600.dp
 
@@ -48,7 +59,7 @@ val WIDE_SCREEN: Dp = 600.dp
  */
 @Composable
 fun BrowserLayout(model: AppModel, ui: UiState, posture: Posture, modifier: Modifier = Modifier) {
-    val settings by model.settings.settings.collectAsState()
+    val settings = activeTabSettings(model)
     val tab = model.browser.active
     val colors = frameColors(tab, settings)
     BoxWithConstraints(modifier.fillMaxSize().background(colors.frame)) {
@@ -223,7 +234,7 @@ private fun SidePane(model: AppModel, ui: UiState, tab: Tab, isActive: Boolean, 
 @Composable
 private fun TabletopLayout(model: AppModel, ui: UiState, colors: FrameColors, hingeTop: Dp, hingeHeight: Dp) {
     val browser = model.browser
-    val settings by model.settings.settings.collectAsState()
+    val settings = activeTabSettings(model)
     val tab = browser.active
     val remote = settings.tabletopStyle == TabletopStyle.REMOTE
     Column(Modifier.fillMaxSize()) {

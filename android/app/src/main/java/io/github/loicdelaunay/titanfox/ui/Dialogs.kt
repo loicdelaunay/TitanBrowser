@@ -157,7 +157,7 @@ private fun linkActions(model: AppModel, menu: LinkMenu, onDismiss: () -> Unit):
 /** Appui long sur un lien ou une image : menu à l'endroit du doigt, ou par le bas (réglage). */
 @Composable
 private fun LinkMenuSheet(model: AppModel, menu: LinkMenu, onDismiss: () -> Unit) {
-    val settings by model.settings.settings.collectAsState()
+    val settings = activeTabSettings(model)
     val actions = linkActions(model, menu, onDismiss)
     val title = menu.link ?: menu.image.orEmpty()
     if (settings.linkMenuAtFinger && menu.x != null && menu.y != null) {
