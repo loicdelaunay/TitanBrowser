@@ -24,6 +24,7 @@
 mod capture;
 mod delegates;
 mod extensions;
+mod popups;
 mod rules;
 
 use std::cell::{Cell, OnceCell, RefCell};
@@ -960,6 +961,12 @@ impl State {
                 if popup_shared.blocks_popup(&url, &opener_page) {
                     popup_shared.count_blocked(id, &url);
                     return NewWindowResponse::Deny;
+                }
+                // Fenêtre de connexion (taille demandée : Google, Apple,
+                // paiements…) : vraie fenêtre liée à la page, sinon la
+                // connexion ne revient pas au site.
+                if let Some(webview) = popups::open(&url, &features) {
+                    return NewWindowResponse::Create { webview };
                 }
                 // Nouvelle fenêtre demandée par la page : un onglet, comme
                 // ailleurs dans TitanFox, créé hors de ce rappel de WebKit.
