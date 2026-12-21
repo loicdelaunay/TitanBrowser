@@ -28,7 +28,7 @@ pub enum GpuPreference {
 }
 
 /// Version du schéma, dans `PRAGMA user_version`.
-const SCHEMA_VERSION: i32 = 7;
+const SCHEMA_VERSION: i32 = 8;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct HistoryEntry {
@@ -109,6 +109,18 @@ pub struct WindowSession {
     pub closed_at: Option<i64>,
     pub tabs: Vec<SessionTab>,
     pub groups: Vec<SessionGroup>,
+    /// Taille, position et état agrandi de la fenêtre à sa dernière sauvegarde.
+    pub geometry: Option<WindowGeometry>,
+}
+
+/// Place d'une fenêtre à l'écran, en pixels logiques.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WindowGeometry {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub maximized: bool,
 }
 
 /// Fenêtres fermées gardées pour être rouvertes.
@@ -181,7 +193,7 @@ impl Store {
         Self::with_connection(Connection::open_in_memory()?)
     }
 
-    fn with_connection(conn: Connection) -> Result<Self> {
+    fn with_connection(mut conn: Connection) -> Result<Self> {
         let version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version > SCHEMA_VERSION {
             anyhow::bail!(
@@ -336,7 +348,16 @@ impl Store {
             if !tabs.is_empty() {
                 store.save_window_session("main", 0, &tabs, &groups)?;
             }
-            return Ok(store);
+            conn = store.conn;
+        }
+        if version < 8 {
+            // Taille, position et état agrandi de chaque fenêtre (JSON).
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE session_windows ADD COLUMN geometry TEXT;
+                 PRAGMA user_version = 8;
+                 COMMIT;",
+            )?;
         }
         Ok(Self { conn })
     }
@@ -349,6 +370,16 @@ impl Store {
             "INSERT INTO session_windows (key, position, open, closed_at, tabs, groups) VALUES (?1, ?2, 1, NULL, ?3, ?4)
              ON CONFLICT(key) DO UPDATE SET position = ?2, open = 1, closed_at = NULL, tabs = ?3, groups = ?4",
             params![key, position, serde_json::to_string(tabs)?, serde_json::to_string(groups)?],
+        )?;
+        Ok(())
+    }
+
+    /// Taille, position et état agrandi d'une fenêtre (sans effet si elle
+    /// n'a pas encore de session enregistrée).
+    pub fn save_window_geometry(&mut self, key: &str, geometry: &WindowGeometry) -> Result<()> {
+        self.conn.execute(
+            "UPDATE session_windows SET geometry = ?2 WHERE key = ?1",
+            params![key, serde_json::to_string(geometry)?],
         )?;
         Ok(())
     }
@@ -373,7 +404,7 @@ impl Store {
     pub fn window_sessions(&self) -> Result<Vec<WindowSession>> {
         let mut statement = self
             .conn
-            .prepare_cached("SELECT key, position, open, closed_at, tabs, groups FROM session_windows ORDER BY position")?;
+            .prepare_cached("SELECT key, position, open, closed_at, tabs, groups, geometry FROM session_windows ORDER BY position")?;
         let rows = statement.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -382,11 +413,12 @@ impl Store {
                 row.get::<_, Option<i64>>(3)?,
                 row.get::<_, String>(4)?,
                 row.get::<_, String>(5)?,
+                row.get::<_, Option<String>>(6)?,
             ))
         })?;
         let mut sessions = Vec::new();
         for row in rows {
-            let (key, position, open, closed_at, tabs, groups) = row?;
+            let (key, position, open, closed_at, tabs, groups, geometry) = row?;
             sessions.push(WindowSession {
                 key,
                 position,
@@ -394,6 +426,7 @@ impl Store {
                 closed_at,
                 tabs: serde_json::from_str(&tabs).unwrap_or_default(),
                 groups: serde_json::from_str(&groups).unwrap_or_default(),
+                geometry: geometry.and_then(|json| serde_json::from_str(&json).ok()),
             });
         }
         Ok(sessions)
@@ -1271,6 +1304,12 @@ mod tests {
         assert_eq!(windows_to_restore(&windows, Some(4_600)).len(), 1);
         s.save_window_session("b", 2, &tabs[..1], &[]).unwrap();
         assert!(s.window_sessions().unwrap().iter().all(|w| w.open));
+        // Taille et position de la fenêtre, gardées avec sa session.
+        let geometry = WindowGeometry { x: 40., y: 30., width: 1600., height: 900., maximized: true };
+        s.save_window_geometry("b", &geometry).unwrap();
+        s.save_window_session("b", 2, &tabs[..1], &[]).unwrap();
+        let b = s.window_sessions().unwrap().into_iter().find(|w| w.key == "b").unwrap();
+        assert_eq!(b.geometry, Some(geometry));
         s.forget_window_session("b").unwrap();
         assert_eq!(s.window_sessions().unwrap().len(), 1);
         assert_eq!(s.load_session_groups().unwrap(), groups);
