@@ -59,7 +59,8 @@ impl Browser {
         }
         let Some(key) = self.session_key.clone() else { return };
         let snapshot = self.session_snapshot();
-        if !force && snapshot == self.saved_session {
+        let geometry_changed = self.window_geometry.is_some() && self.window_geometry != self.saved_geometry;
+        if !force && snapshot == self.saved_session && !geometry_changed {
             return;
         }
         let position = self.session_position;
@@ -67,6 +68,14 @@ impl Browser {
             match store.save_window_session(&key, position, &snapshot.0, &snapshot.1) {
                 Ok(()) => self.saved_session = snapshot,
                 Err(error) => log::error!("session non enregistrée : {error:#}"),
+            }
+            if let Some(geometry) = self.window_geometry
+                && (force || geometry_changed)
+            {
+                match store.save_window_geometry(&key, &geometry) {
+                    Ok(()) => self.saved_geometry = Some(geometry),
+                    Err(error) => log::error!("taille de la fenêtre non enregistrée : {error:#}"),
+                }
             }
         }
     }

@@ -190,6 +190,21 @@ fn moved_index(index: usize, from: usize, to: usize) -> usize {
 }
 
 /// Nom du GPU dans les variables d'environnement des moteurs.
+/// Place de la fenêtre à l'écran (taille de restauration si elle est agrandie).
+fn window_geometry(window: &Window) -> crate::store::WindowGeometry {
+    let (bounds, maximized) = match window.window_bounds() {
+        gpui::WindowBounds::Windowed(bounds) => (bounds, false),
+        gpui::WindowBounds::Maximized(bounds) | gpui::WindowBounds::Fullscreen(bounds) => (bounds, true),
+    };
+    crate::store::WindowGeometry {
+        x: f32::from(bounds.origin.x),
+        y: f32::from(bounds.origin.y),
+        width: f32::from(bounds.size.width),
+        height: f32::from(bounds.size.height),
+        maximized,
+    }
+}
+
 pub(crate) fn gpu_name(gpu: GpuPreference) -> &'static str {
     match gpu {
         GpuPreference::Auto => "auto",
@@ -637,6 +652,11 @@ pub struct Browser {
     /// Fenêtre privée : son dossier WebView2 jetable (le même pour toute sa
     /// durée, moteur relancé compris), supprimé à sa fermeture.
     private_folder: Option<String>,
+    /// Taille, position et état agrandi de la fenêtre (suivis à chaque
+    /// changement), et ceux déjà enregistrés avec sa session.
+    window_geometry: Option<crate::store::WindowGeometry>,
+    saved_geometry: Option<crate::store::WindowGeometry>,
+    _bounds_observer: Option<gpui::Subscription>,
     /// Glisser-déposer d'un favori dans la barre.
     bar_drop: Option<bookmarks_bar::BarDrop>,
     /// Navigation privée : autorisations accordées « toujours », le temps de la fenêtre.
@@ -942,6 +962,9 @@ impl Browser {
             hover_card_rect: Rc::default(),
             closing_for_merge: false,
             private_folder: None,
+            window_geometry: None,
+            saved_geometry: None,
+            _bounds_observer: None,
             bar_drop: None,
             private_permissions: HashMap::new(),
             downloads_seen: false,
@@ -1009,6 +1032,13 @@ impl Browser {
             this.session_position = now_secs();
         }
         this.saved_session = this.session_snapshot();
+        // Taille et position, gardées avec la session (fenêtres du navigateur).
+        if matches!(this.mode, Mode::Main | Mode::Window) {
+            this.window_geometry = Some(window_geometry(window));
+            this._bounds_observer = Some(cx.observe_window_bounds(window, |this, window, _| {
+                this.window_geometry = Some(window_geometry(window));
+            }));
+        }
         // Une fenêtre rouverte redevient « ouverte » dans la base.
         if matches!(this.mode, Mode::Main | Mode::Window) {
             this.save_session(true);
