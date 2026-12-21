@@ -41,7 +41,7 @@ const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const id = url.searchParams.get('id');
   if (url.pathname === '/peint') {
-    seen.set(id, performance.now());
+    seen.set(id, url.searchParams.has('temps') ? url.searchParams.get('temps').split(',').map(Number) : performance.now());
     waiting.get(id)?.(seen.get(id));
     res.end();
   } else if (url.pathname === '/page') {
@@ -55,12 +55,23 @@ const server = http.createServer((req, res) => {
       if (document.hidden) setTimeout(() => fetch('/peint?id=${id}'), 500);
     </script>`);
   } else if (url.pathname === '/ressources') {
-    // 600 petites ressources : le coût du bloqueur par requête s'y voit.
+    // 600 petites requêtes, cinq fois : le coût du bloqueur par requête s'y
+    // voit. La page se chronomètre seule : piloté par le port de débogage,
+    // Chromium ralentit de façon erratique sur une telle rafale.
     res.setHeader('Content-Type', 'text/html');
-    res.end('<!doctype html><title>600 ressources</title>' + Array.from({ length: 600 }, (_, i) => `<img src="/r/${i}.svg?x=${id}" width=9 height=9>`).join(''));
+    res.end(`<!doctype html><title>600 requêtes</title><script>(async () => {
+      const temps = [];
+      await new Promise((ok) => setTimeout(ok, 3000));
+      for (let tour = 0; tour < 6; tour++) {
+        const debut = performance.now();
+        await Promise.all(Array.from({ length: 600 }, (_, i) => fetch('/r/' + tour + '/' + i, { cache: 'no-store' }).then((r) => r.text())));
+        if (tour) temps.push(performance.now() - debut);
+      }
+      fetch('/peint?id=${id}&temps=' + temps.join(','));
+    })()</script>`);
   } else if (url.pathname.startsWith('/r/')) {
-    res.setHeader('Content-Type', 'image/svg+xml');
-    res.end('<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><rect width="9" height="9"/></svg>');
+    res.setHeader('Content-Type', 'application/json');
+    res.end('{"ok":true}');
   } else if (opt.speedometer) {
     const file = path.join(opt.speedometer, decodeURIComponent(url.pathname), url.pathname.endsWith('/') ? 'index.html' : '');
     if (!path.resolve(file).startsWith(path.resolve(opt.speedometer)) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.statusCode = 404; return res.end(); }
@@ -125,19 +136,29 @@ function screenshot(name) {
   } catch (error) { log('capture impossible', error.message); }
 }
 const attempt = async (what, job) => { try { return await job(); } catch (error) { log(`ÉCHEC ${what} :`, error.message); (results.echecs ??= []).push(`${what} : ${error.message}`); } };
-async function withBrowser(browser, job) {
-  const port = nextPort++;
+// WebView2 ignore la variable d'environnement dans un processus administrateur
+// (machines de GitHub) : la stratégie de la machine, elle, est lue. Sans
+// droits d'administrateur, l'écriture échoue et la variable suffit.
+const POLICY = 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments';
+function debugPolicy(port) {
+  const args = port ? ['add', POLICY, '/v', 'titanfox-webview.exe', '/d', `--remote-debugging-port=${port}`, '/f'] : ['delete', POLICY, '/v', 'titanfox-webview.exe', '/f'];
+  try { execFileSync('reg', args, { stdio: 'ignore' }); } catch {}
+}
+async function withBrowser(browser, job, opened) {
+  const port = browser.titan ? 9399 : nextPort++;
   const id = `c${counter++}`;
+  if (browser.titan) debugPolicy(port);
   const child = browser.start([`${BASE}/page?id=${id}`], port);
   try {
-    await timeout(beacon(id), 60000, 'ouverture');
+    await timeout(beacon(id), 180000, 'ouverture');
+    if (opened) await opened();
     const cdp = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
     const page = cdp.contexts().flatMap((c) => c.pages()).find((p) => p.url().includes(`id=${id}`));
     if (!page) throw new Error('page introuvable');
     const value = await job(page, cdp);
     await cdp.close().catch(() => {});
     return value;
-  } finally { await stop(child); }
+  } finally { if (browser.titan) debugPolicy(null); await stop(child); }
 }
 
 // --- Réchauffe : listes de filtres téléchargées, extension du bloqueur installée -------
@@ -145,6 +166,8 @@ for (const browser of browsers) {
   await attempt(`réchauffe ${browser.name}`, () => withBrowser(browser, async (page, cdp) => {
     results[browser.name].version = cdp.version();
     results[browser.name].agent = await page.evaluate(() => navigator.userAgent);
+  }, async () => {
+    // Avant de se connecter : la réchauffe a lieu même si la connexion échoue.
     await sleep(browser.titan ? 45000 : 10000);
     screenshot(browser.name.replaceAll(' ', '-'));
   }));
@@ -189,9 +212,16 @@ if (part('memoire')) for (let round = 0; round < 3; round++) for (const browser 
     } finally { await stop(child); }
   });
 }
+if (part('memoire')) for (let round = 0; round < 3; round++) for (const browser of browsers) {
+  await attempt(`600 requêtes ${browser.name}`, async () => {
+    const id = `r${counter++}`, child = browser.start([`${BASE}/ressources?id=${id}`]);
+    try { results[browser.name].ressources.push(...await timeout(beacon(id), 90000, '600 requêtes')); }
+    finally { await stop(child); }
+  });
+}
 log('mémoire', Object.fromEntries(browsers.map((b) => [b.name, [results[b.name].memoire1, results[b.name].memoire10, results[b.name].charges10].flat().map(Math.round)])));
 
-// --- 3. Chargement : 600 ressources locales, puis sites réels sans cache ---------------
+// --- 3. Chargement de sites réels, sans cache ---------------
 if (part('chargement')) for (let round = 0; round < 3; round++) for (const browser of browsers) {
   await attempt(`chargement ${browser.name}`, () => withBrowser(browser, async (page) => {
     const session = await page.context().newCDPSession(page);
@@ -201,16 +231,13 @@ if (part('chargement')) for (let round = 0; round < 3; round++) for (const brows
     session.on('Network.loadingFinished', (e) => { bytes += e.encodedDataLength; });
     session.on('Network.requestWillBeSent', () => { requests++; });
     await sleep(2000);
-    for (let i = 0; i < 5; i++) {
-      await page.goto(`${BASE}/ressources?id=${counter++}`, { waitUntil: 'load', timeout: 60000 });
-      results[browser.name].ressources.push(await page.evaluate(() => performance.getEntriesByType('navigation')[0].loadEventStart));
-    }
     for (const site of SITES) await attempt(`${site} ${browser.name}`, async () => {
       bytes = requests = 0;
       await page.goto(site, { waitUntil: 'load', timeout: 60000 });
       await sleep(4000);
       const timing = await page.evaluate(() => { const n = performance.getEntriesByType('navigation')[0]; return { dcl: n.domContentLoadedEventEnd, load: n.loadEventStart, fcp: performance.getEntriesByName('first-contentful-paint')[0]?.startTime ?? null, titre: document.title }; });
       (results[browser.name].sites[site] ??= []).push({ ...timing, mo: bytes / 1048576, requetes: requests });
+      if (round === 0 && browser.titan) screenshot(`fenetre-${browser.name.replaceAll(' ', '-')}-${new URL(site).hostname}`);
       if (round === 0) await page.screenshot({ path: path.join(OUT, `site-${browser.name.replaceAll(' ', '-')}-${new URL(site).hostname}.png`) }).catch(() => {});
     });
   }));
@@ -242,7 +269,7 @@ const report = [
   row(`Mémoire, ${TABS} onglets (Mo)`, (b, r) => show(r.memoire10)),
   row(`Onglets réellement chargés sur ${TABS}`, (b, r) => show(r.charges10)),
   row('Processeur au repos (% d\'un cœur)', (b, r) => show(r.repos, 1)),
-  row('600 ressources locales (ms)', (b, r) => show(r.ressources)),
+  row('600 requêtes locales (ms)', (b, r) => show(r.ressources)),
   row('Speedometer 3.1 (plus = mieux)', (b, r) => show(r.speedometer, 2)),
   row('Sites : premier affichage, total (ms)', (b) => sum(b, 'fcp')),
   row('Sites : chargement, total (ms)', (b) => sum(b, 'load')),
