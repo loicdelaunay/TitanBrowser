@@ -3,6 +3,17 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.14 — 2026-12-21
+
+Correctif du mode sombre : il ne recouvre plus d'un cadre gris les vidéos
+sur lesquelles un site pose un cadre transparent, comme les extensions de
+chaîne de Twitch.
+
+### Corrections
+- Mode sombre et protection contre les flashs blancs : un cadre intégré transparent reste transparent (la vidéo d'un live Twitch n'est plus recouverte de gris) ; ses textes et ses panneaux clairs sont toujours assombris.
+- Twitch : l'emplacement réservé à une publicité autour de la vidéo est masqué quand la publicité est bloquée, et la vidéo reprend toute la hauteur.
+- Mode sombre « filtre » et « filtre + » : le bas des pages courtes et les pages sans fond ne deviennent plus blancs.
+
 ## 0.5.13 — 2026-12-21
 
 Une version consacrée à la solidité et à la vitesse. Les connexions ne
