@@ -29,6 +29,7 @@ mod ui;
 mod update;
 #[cfg(target_os = "macos")]
 mod webkit;
+mod webview_folders;
 
 use futures::StreamExt;
 use gpui::{
@@ -72,6 +73,12 @@ fn main() {
     }
 
     logging::init(&profile.logs_dir());
+    // Dossiers de WebView2 : un seul pour le navigateur (l'ancien, propre au
+    // GPU et au défilement, est repris), dossiers privés restés effacés.
+    {
+        let settings = settings::SettingsFile::load(&profile.data_dir).settings;
+        webview_folders::prepare(&profile.data_dir, browser::gpu_name(settings.gpu), settings.smooth_scrolling);
+    }
     if let Some(dir) = profile::exe_dir() {
         update::cleanup(&dir);
         // Mise à jour téléchargée en arrière-plan et pas encore installée :

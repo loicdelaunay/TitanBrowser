@@ -250,7 +250,9 @@ struct Shared {
     content_size: Cell<Option<(u32, u32)>>,
     proxy: EventLoopProxy<UserEvent>,
     dark: Cell<bool>,
-    private: bool,
+    /// Navigation privée en mémoire (InPrivate) : sans dossier jetable donné
+    /// par le shell. Les extensions, dont le bloqueur intégré, n'y tournent pas.
+    incognito: bool,
     privacy: RefCell<PrivacyConfig>,
     performance: RefCell<PerformanceConfig>,
     dark_mode: RefCell<DarkModeConfig>,
@@ -703,7 +705,7 @@ fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) 
     };
     builder
         .with_devtools(true)
-        .with_incognito(shared.private)
+        .with_incognito(shared.incognito)
         // Ctrl+molette zoome la page ; le shell suit (ZoomFactorChanged).
         // Ctrl+plus et Ctrl+moins passent par les raccourcis du shell.
         .with_hotkeys_zoom(true)
@@ -1105,21 +1107,6 @@ fn browser_args(gpu: &str, smooth_scrolling: bool, engine_flags: &str) -> String
     args.join(" ")
 }
 
-/// Dossier de données de WebView2. Deux environnements aux options
-/// différentes ne peuvent pas partager un dossier : une application web sur
-/// un autre GPU a le sien.
-fn data_folder(gpu: &str, smooth_scrolling: bool) -> String {
-    let mut name = "webview2".to_owned();
-    match gpu {
-        "high_performance" => name.push_str("-hp"),
-        "power_saving" => name.push_str("-lp"),
-        _ => {},
-    }
-    if !smooth_scrolling {
-        name.push_str("-noss");
-    }
-    name
-}
 
 /// Script additionnel dans les panneaux latéraux : détecte `new Notification(...)`
 /// et `navigator.setAppBadge(...)` pour mettre en avant les notifications.
@@ -1274,13 +1261,13 @@ impl Engine {
             content_size: Cell::new(None),
             proxy: proxy.clone(),
             dark: Cell::new(false),
-            private: config.private,
+            incognito: config.private && config.webview_folder.is_none(),
             privacy: RefCell::default(),
             performance: RefCell::default(),
             dark_mode: RefCell::default(),
             https_upgraded: RefCell::default(),
             https_fallback_hosts: RefCell::default(),
-            native_wanted: config.adblock_native && !config.private,
+            native_wanted: config.adblock_native && !(config.private && config.webview_folder.is_none()),
             native_fast: Cell::new(false),
         });
         shared.send(&EngineMsg::Ready { gpu: String::new(), engine: format!("WebView2 {version}"), native_ui: true });
@@ -1391,13 +1378,22 @@ impl Engine {
         platform::set_holes_for(&self.panel_window, shell_holes);
     }
 
-    fn ensure_context(&mut self) -> Result<(), String> {
-        if self.context.is_none() {
-            let mut name = data_folder(&self.config.gpu, self.smooth_scrolling);
+    /// Dossier des données de WebView2 dans le profil : celui choisi par le
+    /// shell (le même pour toutes les fenêtres du navigateur, un dossier
+    /// jetable par fenêtre privée), sinon l'ancien nom.
+    fn webview_folder(&self) -> String {
+        self.config.webview_folder.clone().unwrap_or_else(|| {
+            let mut name = titanfox_ipc::webview_folder(&self.config.gpu, self.smooth_scrolling);
             if self.config.private {
                 name.push_str("-private");
             }
-            let folder = self.config.profile_dir.join(name);
+            name
+        })
+    }
+
+    fn ensure_context(&mut self) -> Result<(), String> {
+        if self.context.is_none() {
+            let folder = self.config.profile_dir.join(self.webview_folder());
             self.context = Some(WebContext::new(Some(folder)));
         }
         Ok(())
@@ -1431,7 +1427,7 @@ impl Engine {
         // Extensions prises en charge par tous les moteurs du profil (WebView2
         // refuse deux options différentes sur un même dossier de données) :
         // celles de l'utilisateur et celle du bloqueur intégré.
-        if !self.config.private {
+        if !self.shared.incognito {
             builder = builder.with_browser_extensions_enabled(true);
         }
         let webview = builder.build_as_child(&*self.window).map_err(|e| format!("création de la WebView : {e}"))?;
@@ -1840,7 +1836,7 @@ impl Engine {
         let Some(context) = self.context.as_mut() else { return Err("contexte WebView2 absent".into()) };
         let mut builder = WebViewBuilder::new_with_web_context(context)
             .with_devtools(true)
-            .with_incognito(self.config.private)
+            .with_incognito(self.shared.incognito)
             .with_hotkeys_zoom(true)
             .with_initialization_script(LINK_NEW_TAB_SCRIPT)
             .with_initialization_script(SIDE_PANEL_NOTIFY_SCRIPT)
@@ -1905,7 +1901,7 @@ impl Engine {
         // Extensions prises en charge par tous les moteurs du profil (WebView2
         // refuse deux options différentes sur un même dossier de données) :
         // celles de l'utilisateur et celle du bloqueur intégré.
-        if !self.config.private {
+        if !self.shared.incognito {
             builder = builder.with_browser_extensions_enabled(true);
         }
         let webview = builder
@@ -2223,11 +2219,7 @@ impl Engine {
             return self.next_settings_job();
         }
         if self.context.is_none() {
-            let mut name = data_folder(&self.config.gpu, self.smooth_scrolling);
-            if self.config.private {
-                name.push_str("-private");
-            }
-            self.context = Some(WebContext::new(Some(self.config.profile_dir.join(name))));
+            self.context = Some(WebContext::new(Some(self.config.profile_dir.join(self.webview_folder()))));
         }
         let args = browser_args(&self.config.gpu, self.smooth_scrolling, &self.config.engine_flags);
         let url = format!("chrome-extension://{}/{SETTINGS_PAGE}", job.runtime_id);
@@ -2327,11 +2319,7 @@ impl Engine {
         self.extension_popup = None;
         let args = browser_args(&self.config.gpu, self.smooth_scrolling, &self.config.engine_flags);
         if self.context.is_none() {
-            let mut name = data_folder(&self.config.gpu, self.smooth_scrolling);
-            if self.config.private {
-                name.push_str("-private");
-            }
-            self.context = Some(WebContext::new(Some(self.config.profile_dir.join(name))));
+            self.context = Some(WebContext::new(Some(self.config.profile_dir.join(self.webview_folder()))));
         }
         let (content_w, content_h) = self.shared.content_size.get().unwrap_or_else(|| {
             let size = self.window.inner_size();
@@ -2373,7 +2361,7 @@ impl Engine {
             .with_browser_accelerator_keys(true)
             .with_default_context_menus(true)
             .with_additional_browser_args(args);
-        if !self.config.private {
+        if !self.shared.incognito {
             builder = builder.with_browser_extensions_enabled(true);
         }
         match builder.build_as_child(&*self.window) {
@@ -2924,7 +2912,7 @@ impl Engine {
         let theme = if self.dark { wry::Theme::Dark } else { wry::Theme::Light };
         let webview = WebViewBuilder::new()
             .with_environment(request.environment.clone())
-            .with_incognito(self.shared.private)
+            .with_incognito(self.shared.incognito)
             .with_devtools(true)
             .with_hotkeys_zoom(true)
             .with_theme(theme)
@@ -3545,8 +3533,8 @@ mod tests {
         assert!(browser_args("auto", true, "gpu_raster,webrtc_block").contains("--enable-gpu-rasterization"));
         assert!(browser_args("auto", true, "no_hw_accel").contains("--disable-gpu"));
         assert!(browser_args("auto", true, "web_payments").contains("--enable-features=HardwareMediaKeyHandling,WebPayments"));
-        assert_eq!(data_folder("auto", true), "webview2");
-        assert_eq!(data_folder("high_performance", false), "webview2-hp-noss");
+        assert_eq!(titanfox_ipc::webview_folder("auto", true), "webview2");
+        assert_eq!(titanfox_ipc::webview_folder("high_performance", false), "webview2-hp-noss");
     }
 
     #[test]

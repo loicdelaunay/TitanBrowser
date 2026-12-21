@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use titanfox_ipc::{
     ENV_ADBLOCK_NATIVE, ENV_CACHE_SIZE_MB, ENV_DATABASE, ENV_DEVTOOLS_PORT, ENV_ENGINE_FLAGS, ENV_EXTENSIONS, ENV_GPU,
+    ENV_WEBVIEW_FOLDER,
     ENV_PARENT_WINDOW, ENV_PORT, ENV_PRIVATE, ENV_PROFILE_DIR, ENV_TOKEN,
 };
 
@@ -31,6 +32,9 @@ pub struct Config {
     pub engine_flags: String,
     /// Bloqueur appliqué par le moteur lui-même (WebView du système, hors navigation privée).
     pub adblock_native: bool,
+    /// Dossier des données de WebView2 choisi par le shell (absent : ancien
+    /// nom tiré du GPU et du défilement, navigation privée en mémoire).
+    pub webview_folder: Option<String>,
 }
 
 impl Config {
@@ -54,6 +58,10 @@ impl Config {
             private: std::env::var(ENV_PRIVATE).is_ok_and(|v| v == "1"),
             engine_flags: std::env::var(ENV_ENGINE_FLAGS).unwrap_or_default(),
             adblock_native: std::env::var(ENV_ADBLOCK_NATIVE).is_ok_and(|v| v == "1"),
+            webview_folder: std::env::var(ENV_WEBVIEW_FOLDER).ok().filter(|name| {
+                // Un simple nom de dossier, jamais un chemin.
+                !name.is_empty() && !name.contains(['/', '\\', ':']) && name != "." && name != ".."
+            }),
         })
     }
 }

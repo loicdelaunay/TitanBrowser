@@ -108,7 +108,9 @@ pub(super) struct NativeBlocker {
 impl NativeBlocker {
     pub(super) fn new(config: &Config) -> Self {
         Self {
-            wanted: config.adblock_native && !config.private,
+            // Fenêtre privée : seulement avec un dossier jetable (pas en InPrivate,
+            // où WebView2 ne charge pas d'extension).
+            wanted: config.adblock_native && !(config.private && config.webview_folder.is_none()),
             base: config.profile_dir.join("bloqueur-integre"),
             stamp_path: None,
             stamp: Stamp::default(),
@@ -295,11 +297,11 @@ impl Engine {
     /// différentes sur un même dossier) : si l'utilisateur a coupé les
     /// siennes, elles sont désactivées ici.
     pub(super) fn native_start(&mut self, core: &ICoreWebView2) {
-        if self.config.private || self.native.profile.is_some() {
+        if self.shared.incognito || self.native.profile.is_some() {
             return;
         }
         let wanted = self.native.wanted;
-        let stamp_path = self.native.base.join(format!("etat-{}.json", data_folder(&self.config.gpu, self.smooth_scrolling)));
+        let stamp_path = self.native.base.join(format!("etat-{}.json", self.webview_folder()));
         if wanted {
             self.native.stamp =
                 fs::read_to_string(&stamp_path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();

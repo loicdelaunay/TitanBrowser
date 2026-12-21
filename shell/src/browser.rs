@@ -190,7 +190,7 @@ fn moved_index(index: usize, from: usize, to: usize) -> usize {
 }
 
 /// Nom du GPU dans les variables d'environnement des moteurs.
-fn gpu_name(gpu: GpuPreference) -> &'static str {
+pub(crate) fn gpu_name(gpu: GpuPreference) -> &'static str {
     match gpu {
         GpuPreference::Auto => "auto",
         GpuPreference::PowerSaving => "power_saving",
@@ -634,6 +634,9 @@ pub struct Browser {
     hover_card_rect: Rc<Cell<Option<Rect>>>,
     /// Fermeture provoquée par le transfert du dernier onglet vers une autre fenêtre.
     closing_for_merge: bool,
+    /// Fenêtre privée : son dossier WebView2 jetable (le même pour toute sa
+    /// durée, moteur relancé compris), supprimé à sa fermeture.
+    private_folder: Option<String>,
     /// Glisser-déposer d'un favori dans la barre.
     bar_drop: Option<bookmarks_bar::BarDrop>,
     /// Navigation privée : autorisations accordées « toujours », le temps de la fenêtre.
@@ -938,6 +941,7 @@ impl Browser {
             hover_cards: hover_card::HoverCards::default(),
             hover_card_rect: Rc::default(),
             closing_for_merge: false,
+            private_folder: None,
             bar_drop: None,
             private_permissions: HashMap::new(),
             downloads_seen: false,
@@ -1210,7 +1214,64 @@ impl Browser {
         change(&mut self.settings.settings);
         self.settings.save();
         self.push_sync_settings(cx);
+        self.share_settings(cx);
         cx.notify();
+    }
+
+    /// Les autres fenêtres reprennent les réglages de celle-ci : chacune
+    /// garde sa copie, et sans cela la première qui enregistrait effaçait
+    /// les changements faits dans l'autre.
+    fn share_settings(&self, cx: &mut Context<Self>) {
+        let settings = self.settings.settings.clone();
+        for other in cx.windows().into_iter().filter_map(|w| w.downcast::<Browser>()) {
+            let settings = settings.clone();
+            // Cette fenêtre-ci, en cours de mise à jour, n'est pas disponible : ignorée.
+            let _ = other.update(cx, |browser, window, cx| browser.adopt_settings(settings, window, cx));
+        }
+    }
+
+    /// Réglages changés dans une autre fenêtre : repris (le fichier est déjà
+    /// écrit), puis transmis au moteur. Le moteur est relancé si ses options
+    /// de démarrage ont changé et qu'il partage le dossier WebView2 du
+    /// navigateur (WebView2 refuse deux options différentes sur un dossier).
+    fn adopt_settings(&mut self, mut settings: Settings, window: &mut Window, cx: &mut Context<Self>) {
+        // Compteur tenu par chaque fenêtre : le plus grand l'emporte.
+        settings.total_ads_blocked = settings.total_ads_blocked.max(self.settings().total_ads_blocked);
+        if settings == self.settings.settings {
+            return;
+        }
+        let old = std::mem::replace(&mut self.settings.settings, settings);
+        let new = self.settings();
+        let options_changed = old.gpu != new.gpu
+            || old.smooth_scrolling != new.smooth_scrolling
+            || old.engine_flags_env() != new.engine_flags_env()
+            || old.webview_extensions != new.webview_extensions
+            || old.adblock_engine != new.adblock_engine;
+        let restart = old.engine != new.engine
+            || (options_changed && new.engine == EngineKind::System && self.shares_main_webview_folder());
+        let adblock_changed = old.adblock_enabled != new.adblock_enabled
+            || old.filter_lists != new.filter_lists
+            || old.adblock_exceptions != new.adblock_exceptions
+            || old.user_filters != new.user_filters;
+        if restart {
+            self.restart_engine(window, cx);
+        } else {
+            if adblock_changed {
+                self.send_adblock_settings();
+            }
+            self.send_engine_options();
+        }
+        cx.notify();
+    }
+
+    /// Le moteur de cette fenêtre utilise le dossier WebView2 commun (voir
+    /// [`Self::webview_folder`]).
+    fn shares_main_webview_folder(&self) -> bool {
+        match &self.mode {
+            Mode::Private => false,
+            Mode::App(app) => app.gpu == GpuPreference::Auto || app.gpu == self.settings().gpu,
+            _ => true,
+        }
     }
 
     // --- Fenêtre ---------------------------------------------------------
@@ -1229,6 +1290,10 @@ impl Browser {
     /// sortie est notée et le résultat est faux.
     pub(super) fn record_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.save_session(true);
+        // Fenêtre privée : son dossier WebView2 disparaît avec elle.
+        if let Some(folder) = self.private_folder.take() {
+            crate::webview_folders::remove_private_folder_later(&self.profile.data_dir, &folder);
+        }
         let me = window.window_handle().window_id();
         let others: Vec<gpui::WindowHandle<Browser>> = cx
             .windows()
@@ -1428,6 +1493,7 @@ impl Browser {
                 if !flags.is_empty() {
                     env.push((titanfox_ipc::ENV_ENGINE_FLAGS, flags));
                 }
+                env.push((titanfox_ipc::ENV_WEBVIEW_FOLDER, self.webview_folder(window_id)));
                 let log_name = format!("webview{suffix}.log");
                 Engine::spawn(window_id, &executable, &self.profile, cache_size, &log_name, None, env)
             }),
@@ -1437,6 +1503,26 @@ impl Browser {
             Err(error) => self.engine_state = EngineState::Failed(format!("{error:#}")),
         }
         cx.notify();
+    }
+
+    /// Dossier des données de WebView2 de cette fenêtre : le même pour tout
+    /// le navigateur, sauf une application web sur un autre GPU (son ancien
+    /// dossier) et une fenêtre privée (dossier jetable).
+    fn webview_folder(&mut self, window_id: isize) -> String {
+        if self.is_private() {
+            return self
+                .private_folder
+                .get_or_insert_with(|| crate::webview_folders::new_private_folder(window_id))
+                .clone();
+        }
+        let settings = self.settings();
+        if let Mode::App(app) = &self.mode
+            && app.gpu != GpuPreference::Auto
+            && app.gpu != settings.gpu
+        {
+            return titanfox_ipc::webview_folder(gpu_name(app.gpu), settings.smooth_scrolling);
+        }
+        titanfox_ipc::WEBVIEW_FOLDER.to_owned()
     }
 
     /// Branche le moteur démarré : ses messages arrivent à cette fenêtre.
@@ -1572,18 +1658,7 @@ impl Browser {
         if self.settings().engine == EngineKind::System {
             self.restart_engine(window, cx);
         }
-        let me = self.window_id;
-        for other in cx.windows().into_iter().filter_map(|w| w.downcast::<Browser>()) {
-            if other.read(cx).ok().and_then(|b| b.window_id) == me {
-                continue;
-            }
-            let _ = other.update(cx, |browser, window, cx| {
-                browser.settings.settings.adblock_engine = kind;
-                if browser.settings().engine == EngineKind::System && !browser.is_private() {
-                    browser.restart_engine(window, cx);
-                }
-            });
-        }
+        // Les autres fenêtres suivent par `share_settings` (moteurs relancés).
     }
 
     /// Réglages du moteur qui ne dépendent pas d'un onglet.
