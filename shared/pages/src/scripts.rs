@@ -706,8 +706,20 @@ const RUNTIME_JS: &str = r#"(() => {
     return selectors;
   }
 
+  // Twitch réduit la vidéo pour afficher une publicité autour : la publicité
+  // bloquée, l'emplacement resterait vide. Mêmes règles qu'EasyList (le bloqueur
+  // n'applique que les règles réseau des listes).
+  const TWITCH_AD_SLOTS = `
+    .stream-display-ad__wrapper, [data-test-selector="sda-wrapper"] { display: none !important; }
+    .video-player--stream-display-ad_lower-third { height: 100% !important; }
+  `;
+
   function applyHiddenElements(p) {
     if (!isWeb) return;
+    const host = location.hostname.toLowerCase();
+    const onHost = (h) => host === h || host.endsWith('.' + h);
+    const twitchAds = !!p && !!p.block_video_ads && onHost('twitch.tv') && !(p.exempt_hosts || []).some(onHost);
+    ensureStyle('__tf_twitch_ads', twitchAds ? TWITCH_AD_SLOTS : '');
     // Une règle par sélecteur : un sélecteur invalide n'annule pas les autres.
     ensureStyle('__tf_user_hide', hiddenSelectors(p).map((s) => s + '{display:none!important}').join('\n'));
   }
@@ -856,8 +868,13 @@ const RUNTIME_JS: &str = r#"(() => {
     };
   }
 
+  // Cadre intégré (`iframe`) : il peut être transparent et posé par-dessus une
+  // vidéo (extensions de chaîne Twitch, lecteurs…), on ne lui impose donc pas de
+  // fond avant de savoir s'il en a un.
+  const inFrame = window.top !== window;
+
   function installEarlyAntiFlash(darkCfg) {
-    if (!isWeb || !darkCfg) return;
+    if (!isWeb || !darkCfg || inFrame) return;
     const rule = siteRule(darkCfg);
     const p = effectiveParams(darkCfg, rule);
     if (p.state === 'force_off') {
@@ -888,10 +905,12 @@ const RUNTIME_JS: &str = r#"(() => {
   function measurePageBrightness() {
     // Mesure rapide sans reflot lourd : on échantillonne html, body et les conteneurs majeurs.
     let samples = [];
+    let painted = false;
     const check = (el, weight) => {
       if (!el) return;
       try {
         const cs = getComputedStyle(el);
+        if (cs.backgroundImage !== 'none') painted = true;
         const c = parseCssColor(cs.backgroundColor);
         if (c && c.a > 0.35) {
           samples.push({ lum: rgbLum(c), weight });
@@ -920,6 +939,8 @@ const RUNTIME_JS: &str = r#"(() => {
 
     check(root, 1);
     check(body, 3);
+    // Cadre sans aucun fond : on voit la page (ou la vidéo) qui est derrière.
+    const seeThrough = inFrame && !painted && samples.length === 0;
     if (body) {
       const mains = body.querySelectorAll('main, [role="main"], #app, #root, #content, article');
       for (let i = 0; i < mains.length && i < 4; i++) check(mains[i], 2);
@@ -943,7 +964,7 @@ const RUNTIME_JS: &str = r#"(() => {
     const lum = totalW > 0 ? sum / totalW : 1.0;
     const isDark = lum < 0.36 || (declaredDark && lum < 0.5);
     const isBlindingWhite = lum >= 0.78;
-    return { lum, isDark, isBlindingWhite };
+    return { lum, isDark, isBlindingWhite, seeThrough };
   }
 
   let dynamicObserver = null;
@@ -1133,15 +1154,42 @@ const RUNTIME_JS: &str = r#"(() => {
     return parts.join(' ');
   }
 
-  function applyDarkModeCss(mode, p) {
+  // Couleurs des éléments repérés par le moteur dynamique.
+  const DARK_MARKS = `
+        [data-tf-d="1"] { background-color: #13161c !important; }
+        [data-tf-d="2"] { background-color: #1b1f27 !important; }
+        [data-tf-d="3"] { background-color: #232833 !important; }
+        [data-tf-t="1"] { color: #e4e7ee !important; }
+        [data-tf-b="1"] { border-color: #2f3542 !important; }
+        [data-tf-svg="1"] { fill: #dce1ec !important; color: #dce1ec !important; }
+  `;
+  // Un cadre transparent ne le reste que si son `color-scheme` est celui de la
+  // page : la page assombrie garde donc le schéma clair pour ses cadres.
+  const FRAME_SCHEME = 'iframe { color-scheme: light !important; }';
+
+  function applyDarkModeCss(mode, p, seeThrough) {
     clearDynamicMarks();
+    if (seeThrough) {
+      // Page seulement tamisée : son filtre s'applique déjà à ses cadres.
+      if (mode === 'dim') { ensureStyle('__tf_dark_css', ''); return; }
+      // Cadre transparent : ses textes et ses panneaux clairs sont assombris,
+      // mais ni fond ni `color-scheme` (qui le rendrait opaque).
+      ensureStyle('__tf_dark_css', `
+        body { color: #e4e7ee !important; }
+        ${DARK_MARKS}
+      `);
+      startDynamicEngine();
+      return;
+    }
     const userFilter = buildFilterChain(p, '');
     const htmlFilterRule = userFilter ? `html { filter: ${userFilter} !important; }` : '';
 
+    // Modes « filtre » : le fond de la page est inversé avec elle, il part donc clair.
     if (mode === 'filter') {
       const chain = buildFilterChain(p, 'invert(1) hue-rotate(180deg)');
       ensureStyle('__tf_dark_css', `
-        html { color-scheme: dark !important; background-color: #121418 !important; filter: ${chain} !important; }
+        ${FRAME_SCHEME}
+        html { color-scheme: dark !important; background-color: #edebe7 !important; filter: ${chain} !important; }
         img, picture, video, canvas, iframe, embed, object, svg image, [style*="background-image"] {
           filter: invert(1) hue-rotate(180deg) !important;
         }
@@ -1157,13 +1205,15 @@ const RUNTIME_JS: &str = r#"(() => {
         'invert(0.92) hue-rotate(180deg)'
       );
       ensureStyle('__tf_dark_css', `
-        html { color-scheme: dark !important; background-color: #14171d !important; filter: ${chain} !important; }
+        ${FRAME_SCHEME}
+        html { color-scheme: dark !important; background-color: #ffffff !important; filter: ${chain} !important; }
         img, picture, video, canvas, iframe, embed, object, svg image, [style*="background-image"] {
           filter: invert(1) hue-rotate(180deg) brightness(1.04) !important;
         }
       `);
     } else if (mode === 'static') {
       ensureStyle('__tf_dark_css', `
+        ${FRAME_SCHEME}
         :root, html { color-scheme: dark !important; background-color: #0f1115 !important; }
         ${htmlFilterRule}
         body, main, article, section, aside, header, footer, nav, div, ul, ol, li, table, thead, tbody, tr, td, th, form, fieldset, dialog {
@@ -1192,20 +1242,17 @@ const RUNTIME_JS: &str = r#"(() => {
         ''
       );
       ensureStyle('__tf_dark_css', `
+        ${FRAME_SCHEME}
         html { color-scheme: dark !important; background-color: #181a1f !important; filter: ${chain} !important; }
       `);
     } else {
       // Dynamic (défaut) : préserve les images/vidéos/couleurs de marque, remappe variables + surfaces claires.
       ensureStyle('__tf_dark_css', `
+        ${FRAME_SCHEME}
         :root, html { color-scheme: dark !important; background-color: #12151b !important; }
         ${htmlFilterRule}
         body { background-color: #13161c !important; color: #e4e7ee !important; }
-        [data-tf-d="1"] { background-color: #13161c !important; }
-        [data-tf-d="2"] { background-color: #1b1f27 !important; }
-        [data-tf-d="3"] { background-color: #232833 !important; }
-        [data-tf-t="1"] { color: #e4e7ee !important; }
-        [data-tf-b="1"] { border-color: #2f3542 !important; }
-        [data-tf-svg="1"] { fill: #dce1ec !important; color: #dce1ec !important; }
+        ${DARK_MARKS}
         input:not([type="checkbox"]):not([type="radio"]), textarea, select {
           background-color: #1c212b !important;
           color: #eef1f6 !important;
@@ -1251,7 +1298,7 @@ const RUNTIME_JS: &str = r#"(() => {
     const m = measurePageBrightness();
 
     if (p.state === 'force_on') {
-      applyDarkModeCss(p.mode, p);
+      applyDarkModeCss(p.mode, p, m.seeThrough);
       ensureStyle('__tf_antiflash', '');
       reportDarkMode(m.isDark, true, false);
       return;
@@ -1265,7 +1312,7 @@ const RUNTIME_JS: &str = r#"(() => {
         ensureStyle('__tf_antiflash', '');
         reportDarkMode(true, false, false);
       } else {
-        applyDarkModeCss(p.mode, p);
+        applyDarkModeCss(p.mode, p, m.seeThrough);
         ensureStyle('__tf_antiflash', '');
         reportDarkMode(false, true, false);
       }
@@ -1274,7 +1321,7 @@ const RUNTIME_JS: &str = r#"(() => {
 
     // Mode sombre global désactivé : protection contre les flashs blancs / pages aveuglantes.
     if (darkCfg.anti_white_flash && m.isBlindingWhite) {
-      applyDarkModeCss(p.mode, p);
+      applyDarkModeCss(p.mode, p, m.seeThrough);
       ensureStyle('__tf_antiflash', '');
       reportDarkMode(false, false, true);
     } else {
@@ -1415,6 +1462,16 @@ mod tests {
         assert!(script.contains("\"exempt_hosts\":[\"x.com\"]"));
         assert!(script.contains("accounts.google.com"));
         assert!(script.contains("fingerprintSafe"));
+    }
+
+    #[test]
+    fn transparent_frames_never_get_a_background() {
+        let script = build_document_script(&PrivacyConfig::default(), &PerformanceConfig::default(), &DarkModeConfig::default());
+        // Pas de fond anti-flash dans un cadre, et chaque mode laisse ses cadres
+        // dans le schéma clair (sinon un cadre transparent devient opaque).
+        assert!(script.contains("if (!isWeb || !darkCfg || inFrame) return;"));
+        assert_eq!(script.matches("${FRAME_SCHEME}").count(), 5);
+        assert_eq!(script.matches("applyDarkModeCss(p.mode, p, m.seeThrough)").count(), 3);
     }
 
     #[test]
