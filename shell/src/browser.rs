@@ -811,6 +811,9 @@ impl Browser {
             }),
             cx.observe_window_appearance(window, |this, window, cx| this.apply_theme(window, cx)),
             cx.on_app_quit(|this, _| {
+                // Écritures en file (visites, icônes…) avant la sortie, même
+                // pour une fenêtre sans session (application web).
+                this.flush_writes();
                 this.save_session(true);
                 async {}
             }),
