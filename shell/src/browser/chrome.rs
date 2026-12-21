@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use gpui::{
     Anchor, Animation, AnimationExt, AnyElement, App, Bounds, ClickEvent, Context, Div, DragMoveEvent,
-    Hsla, Image, MouseButton, MouseDownEvent, PathBuilder, Pixels, SharedString, Stateful,
+    Hsla, Image, MouseButton, MouseDownEvent, PathBuilder, Pixels, ScrollEvent, SharedString, Stateful,
     Transformation, Window, WindowControlArea, canvas, div, img, percentage, point, prelude::*, px, rgb,
 };
 use titanfox_ipc::Rect;
@@ -510,8 +510,12 @@ impl Browser {
             format!("{drag_title} — clic : replier · clic droit : modifier")
         };
 
+        let rail = !matches!(place, TabPlace::Strip { .. });
         let outer = div()
             .id(("tab-group", gid))
+            .on_scroll(cx.listener(move |this, event: &ScrollEvent, window, cx| {
+                this.scroll_tabs(rail, event, window, cx);
+            }))
             .relative()
             .occlude()
             .flex_none()
@@ -793,12 +797,19 @@ impl Browser {
         let line = marker.map(|after| Self::drop_line(&theme, vertical, after));
         let slots = self.tab_slot_bounds.clone();
 
+        let rail = !matches!(place, TabPlace::Strip { .. });
         let outer = div()
             .id(("tab", id))
             .group(group_name)
             .relative()
             .children(line)
             .occlude()
+            // L'onglet masque la barre sous lui (clics, et sous Windows zone
+            // de déplacement de la fenêtre), molette comprise : il la fait
+            // défiler lui-même.
+            .on_scroll(cx.listener(move |this, event: &ScrollEvent, window, cx| {
+                this.scroll_tabs(rail, event, window, cx);
+            }))
             .flex()
             .items_center()
             // Carte d'aperçu immédiate (réglable), ou infobulle du titre.
@@ -912,6 +923,36 @@ impl Browser {
             items.push(self.render_tab(index, place, is_last, cx).into_any_element());
         }
         items
+    }
+
+    /// Molette sur un onglet : fait défiler la barre d'onglets (de côté,
+    /// quelle que soit la molette) ou la colonne d'onglets (`rail`).
+    fn scroll_tabs(&mut self, rail: bool, event: &ScrollEvent, window: &Window, cx: &mut Context<Self>) {
+        let delta = event.delta.pixel_delta(window.line_height());
+        let handle = if rail { &self.tab_rail_scroll } else { &self.tab_strip_scroll };
+        let (max, mut offset) = (handle.max_offset(), handle.offset());
+        if rail {
+            offset.y = (offset.y + delta.y).clamp(-max.y, px(0.));
+        } else {
+            let amount = if delta.x.abs() > delta.y.abs() { delta.x } else { delta.y };
+            offset.x = (offset.x + amount).clamp(-max.x, px(0.));
+        }
+        if offset != handle.offset() {
+            handle.set_offset(offset);
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    /// Flèche ‹ ou › de la barre d'onglets qui déborde : la fait défiler
+    /// d'environ une largeur.
+    fn page_tab_strip(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let handle = &self.tab_strip_scroll;
+        let (max, mut offset) = (handle.max_offset(), handle.offset());
+        let step = (handle.bounds().size.width * 0.8).max(px(120.));
+        offset.x = if forward { offset.x - step } else { offset.x + step }.clamp(-max.x, px(0.));
+        handle.set_offset(offset);
+        cx.notify();
     }
 
     /// Place de l'onglet actif parmi les éléments de la barre (en-têtes de
@@ -1031,6 +1072,23 @@ impl Browser {
                 .absolute()
                 .size_0(),
             );
+        // Flèches aux deux bouts quand la barre déborde (aussi sans molette).
+        let offset = self.tab_strip_scroll.offset().x;
+        let max = self.tab_strip_scroll.max_offset().x;
+        let arrow = |id: &'static str, glyph: Icon, enabled: bool, forward: bool, cx: &mut Context<Self>| {
+            let button = if enabled {
+                icon_button(id, glyph, &theme)
+                    .occlude()
+                    .on_click(cx.listener(move |this, _, _, cx| this.page_tab_strip(forward, cx)))
+                    .into_any_element()
+            } else {
+                crate::ui::icon_button_disabled(glyph, &theme).into_any_element()
+            };
+            div().h(sp(36.)).flex_none().flex().items_center().mb(sp(3.)).child(button)
+        };
+        let back_arrow = overflowing.then(|| arrow("tabs-scroll-back", Icon::ChevronLeft, offset < px(-0.5), false, cx));
+        let forward_arrow =
+            overflowing.then(|| arrow("tabs-scroll-forward", Icon::ChevronRight, offset > -max + px(0.5), true, cx));
         div()
             .h(sp(42.))
             .w_full()
@@ -1054,7 +1112,9 @@ impl Browser {
                     .on_drop(cx.listener(|this, dragged: &DraggedTab, _, cx| {
                         this.drop_payload(dragged.payload.clone(), cx);
                     }))
+                    .children(back_arrow)
                     .child(scroller)
+                    .children(forward_arrow)
                     .when(overflowing, |s| s.child(new_tab_button(cx))),
             )
             // Toujours un peu de place pour attraper la fenêtre.
@@ -1196,6 +1256,7 @@ impl Browser {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.tab_rail_scroll)
                     .flex()
                     .flex_col()
                     .gap(sp(2.))
