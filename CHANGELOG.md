@@ -3,6 +3,17 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.11 — 2026-12-21
+
+Les connexions « Se connecter avec Google » (et Apple, Microsoft…)
+reviennent au site : sur Mac, la fenêtre de connexion reste liée à la page
+qui l'a ouverte ; sur PC, le bloqueur intégré ne retire plus les cookies
+d'un site quand on y arrive depuis un autre.
+
+### Corrections
+- Ordinateur : avec « Bloquer les cookies tiers », le bloqueur intégré au moteur (depuis la 0.5.9) retirait aussi les cookies des pages ouvertes depuis un autre site : lien suivi, retour d'une connexion Google, fenêtre de connexion. Le site paraissait déconnecté. Seules les sous-ressources tierces perdent maintenant leurs cookies, comme en mode TitanFox.
+- macOS : une fenêtre demandée avec une taille (connexion Google, Apple, Microsoft, paiement) s'ouvre en vraie fenêtre au-dessus de TitanFox, liée à la page (`window.opener`) et fermée par le site une fois la connexion faite, au lieu d'un onglet sans lien avec elle. Elle garde l'agent utilisateur de la page.
+
 ## 0.5.10 — 2026-12-20
 
 Trop d'onglets pour la largeur de la fenêtre : la barre défile au lieu de
