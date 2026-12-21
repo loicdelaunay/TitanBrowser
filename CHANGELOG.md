@@ -3,6 +3,18 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.13 — 2026-12-21
+
+Sur PC, la carte d'aperçu d'un onglet se ferme dès que le pointeur le
+quitte, même en passant directement sur la page, et le bouton d'une
+extension épinglée ouvre son popup même quand le moteur n'a pas annoncé
+l'extension.
+
+### Corrections
+- Ordinateur : la carte au survol des onglets restait affichée quand le pointeur passait directement de l'onglet à la page (fenêtre de WebView2, qui ne prévient pas TitanFox) : la position réelle du pointeur est relue tant qu'elle est ouverte.
+- Ordinateur : bouton d'une extension (Bitwarden…) qui ouvrait la page des extensions : sans identifiant annoncé par WebView2, TitanFox calcule celui que Chromium donne au dossier de l'extension.
+- Ordinateur : journal du moteur (`data/logs/webview.log`) plus précis sur les extensions (chargées, refusées, retirées) et leurs popups, pour diagnostiquer Bitwarden.
+
 ## 0.5.12 — 2026-12-21
 
 La barre d'onglets défile enfin à la molette même au-dessus des onglets,

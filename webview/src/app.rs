@@ -2107,6 +2107,7 @@ impl Engine {
                                 if ext.Id(&mut id_pwstr).is_ok() {
                                     let id = take_pwstr(id_pwstr);
                                     if !id.is_empty() && !kept.contains(&id) {
+                                        eprintln!("titanfox-webview : extension {id} retirée du profil (plus dans le dossier)");
                                         let _ = ext.Remove(&BrowserExtensionRemoveCompletedHandler::create(Box::new(
                                             |_| Ok(()),
                                         )));
@@ -2137,6 +2138,10 @@ impl Engine {
                 profile.AddBrowserExtension(
                     &path_hs,
                     &ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |result, ext| {
+                        // Journal : sans identifiant reçu, le shell ne peut pas ouvrir le popup.
+                        if let Err(error) = &result {
+                            eprintln!("titanfox-webview : extension {folder} non chargée : {error}");
+                        }
                         if result.is_ok()
                             && let Some(ext) = ext
                         {
@@ -2146,6 +2151,7 @@ impl Engine {
                             if ext.Id(&mut id_pwstr).is_ok() {
                                 let runtime_id = take_pwstr(id_pwstr);
                                 if !runtime_id.is_empty() {
+                                    eprintln!("titanfox-webview : extension {folder} chargée ({runtime_id})");
                                     kept_cb.borrow_mut().insert(runtime_id.clone());
                                     shared.send(&EngineMsg::ExtensionLoaded {
                                         folder: folder.clone(),
@@ -2308,6 +2314,9 @@ impl Engine {
         let height = ((580.0 * scale).round() as u32).min(content_h.saturating_sub(16).max(200));
         let max_x = (content_w as i32 - width as i32 - 8).max(0);
         let x = (right_x - width as i32).clamp(8.min(max_x), max_x);
+        eprintln!(
+            "titanfox-webview : popup d'extension {url} : x={x} largeur={width} hauteur={height} (contenu {content_w}x{content_h}, échelle {scale})"
+        );
         let bounds = wry::Rect {
             position: PhysicalPosition::new(x, 0).into(),
             size: PhysicalSize::new(width.max(1), height.max(1)).into(),

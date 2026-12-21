@@ -816,7 +816,7 @@ impl Browser {
             .when(self.settings().tab_hover == crate::settings::TabHover::Tooltip, |tab_el| {
                 tab_el.tooltip(crate::ui::tooltip(tab.display_title()))
             })
-            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.on_tab_hover(id, *hovered, cx)))
+            .on_hover(cx.listener(move |this, hovered: &bool, window, cx| this.on_tab_hover(id, *hovered, window, cx)))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.hide_hover_card(cx);
                 this.on_tab_click(id, event.modifiers(), window, cx);
