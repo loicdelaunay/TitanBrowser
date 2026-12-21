@@ -332,9 +332,8 @@ fn saved_bounds(geometry: Option<store::WindowGeometry>, cx: &App) -> Option<Win
     let bounds = Bounds::new(gpui::point(px(geometry.x), px(geometry.y)), size(px(geometry.width), px(geometry.height)));
     // La barre d'onglets doit rester attrapable sur un écran présent.
     let grab = gpui::point(px(geometry.x + 60.), px(geometry.y + 16.));
-    cx.displays().iter().any(|display| display.bounds().contains(&grab)).then(|| {
-        if geometry.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }
-    })
+    let bounds = if geometry.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) };
+    cx.displays().iter().any(|display| display.bounds().contains(&grab)).then_some(bounds)
 }
 
 /// Place de la fenêtre que la fenêtre principale va reprendre au lancement.
