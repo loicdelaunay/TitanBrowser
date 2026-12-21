@@ -49,6 +49,7 @@ icons! {
     CalendarToday => "calendar_today",
     Check => "check",
     CheckCircle => "check_circle",
+    ChevronLeft => "chevron_left",
     ChevronRight => "chevron_right",
     Close => "close",
     Cloud => "cloud",

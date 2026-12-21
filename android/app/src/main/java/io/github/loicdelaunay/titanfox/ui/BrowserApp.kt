@@ -28,7 +28,7 @@ fun BrowserApp(model: AppModel, posture: Posture, onExit: () -> Unit, ui: UiStat
     // Nouvel onglet : le clavier va directement à la barre d'adresse (réglable).
     LaunchedEffect(Unit) {
         browser.newTabOpened.collect {
-            if (model.settings.current.focusAddressOnNewTab) {
+            if (model.settings.current.forTab(browser.active?.incognito == true).focusAddressOnNewTab) {
                 ui.screen = null
                 ui.menuOpen = false
                 ui.startEditing(browser.active)

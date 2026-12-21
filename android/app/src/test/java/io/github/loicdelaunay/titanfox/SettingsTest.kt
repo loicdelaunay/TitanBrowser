@@ -23,6 +23,29 @@ class SettingsTest {
     }
 
     @Test
+    fun private_tabs_with_own_layout_follow_it() {
+        val classic = AppSettings(narrow = LayoutPrefs(bar = BarPosition.TOP), swipeTabs = true, bookTrigger = BookTrigger.HALF_OPENED)
+        // Activation : la disposition privée part d'une copie de la classique.
+        val copied = classic.copy(privateOwnLayout = true)
+        assertEquals(classic.layoutSettings(), copied.forTab(incognito = true).layoutSettings())
+        // Puis elle a ses propres valeurs ; les onglets classiques gardent les leurs.
+        val own = copied.copy(
+            privateLayout = copied.privateLayoutOrCopy().copy(narrow = LayoutPrefs(bar = BarPosition.BOTTOM), swipeTabs = false, bookTrigger = BookTrigger.NEVER),
+        )
+        val p = own.forTab(incognito = true)
+        assertEquals(BarPosition.BOTTOM, p.layout(wide = false).bar)
+        assertFalse(p.swipeTabs)
+        assertEquals(BookTrigger.NEVER, p.bookTrigger)
+        assertEquals(BarPosition.TOP, own.forTab(incognito = false).layout(wide = false).bar)
+        // Sans réglages propres pour le reste, un onglet privé n'envoie toujours rien au moteur.
+        assertFalse(own.copy(searchSuggestions = true).forTab(incognito = true).searchSuggestions)
+        // Interrupteur coupé : la disposition privée gardée ne s'applique plus.
+        assertEquals(BarPosition.TOP, own.copy(privateOwnLayout = false).forTab(incognito = true).layout(wide = false).bar)
+        // Aller-retour complet.
+        assertEquals(own.privateLayout, own.withLayout(own.privateLayoutOrCopy()).layoutSettings())
+    }
+
+    @Test
     fun private_tabs_with_own_settings_follow_them() {
         val s = AppSettings(
             searchEngine = "google",

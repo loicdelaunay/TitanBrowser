@@ -296,7 +296,7 @@ fun TabsCountButton(count: Int, modifier: Modifier = Modifier, onClick: () -> Un
  */
 @Composable
 private fun Modifier.swipeUpToClose(model: AppModel, tab: Tab?): Modifier {
-    val settings by model.settings.settings.collectAsState()
+    val settings = activeTabSettings(model)
     if (!settings.swipeUpCloseTab || tab == null) return this
     val browser = model.browser
     val offset = remember { Animatable(0f) }
@@ -344,7 +344,7 @@ private fun Modifier.swipeUpToClose(model: AppModel, tab: Tab?): Modifier {
  */
 @Composable
 private fun Modifier.swipeBetweenTabs(model: AppModel, ui: UiState, tab: Tab?): Modifier {
-    val settings by model.settings.settings.collectAsState()
+    val settings = activeTabSettings(model)
     if (!settings.swipeTabs || tab == null || ui.editing) return this
     val browser = model.browser
     val offset = remember { Animatable(0f) }

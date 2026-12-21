@@ -346,8 +346,49 @@ private fun LayoutPreview(prefs: LayoutPrefs, wide: Boolean) {
     }
 }
 
+/**
+ * « Disposition et pliables ». Avec des réglages propres à la navigation
+ * privée, deux onglets règlent la même page : l'un pour la navigation
+ * classique, l'autre pour les onglets privés.
+ */
 @Composable
 private fun LayoutSection(s: AppSettings, update: ((AppSettings) -> AppSettings) -> Unit) {
+    var privateTab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    Group(null) {
+        SwitchRow(
+            "Réglages différents en navigation privée",
+            if (s.privateOwnLayout) "Les onglets privés suivent l'onglet « Navigation privée » ci-dessous"
+            else "Les onglets privés suivent la même disposition",
+            s.privateOwnLayout,
+        ) { v ->
+            // Première activation : la disposition privée part de la classique.
+            update { it.copy(privateOwnLayout = v, privateLayout = it.privateLayout ?: it.layoutSettings()) }
+            if (!v) privateTab = false
+        }
+    }
+    val editingPrivate = s.privateOwnLayout && privateTab
+    if (s.privateOwnLayout) {
+        SecondaryTabRow(
+            selectedTabIndex = if (editingPrivate) 1 else 0,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).clip(RoundedCornerShape(16.dp)),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            Tab(selected = !editingPrivate, onClick = { privateTab = false }, text = { Text("Navigation classique") })
+            Tab(selected = editingPrivate, onClick = { privateTab = true }, text = { Text("Navigation privée") })
+        }
+    }
+    if (editingPrivate) {
+        // Même page, appliquée à la disposition des onglets privés.
+        LayoutPage(s.withLayout(s.privateLayoutOrCopy())) { change ->
+            update { it.copy(privateLayout = change(it.withLayout(it.privateLayoutOrCopy())).layoutSettings()) }
+        }
+    } else {
+        LayoutPage(s, update)
+    }
+}
+
+@Composable
+private fun LayoutPage(s: AppSettings, update: ((AppSettings) -> AppSettings) -> Unit) {
     Group("Écran étroit (téléphone, pliable replié)") {
         LayoutEditor(s.narrow, wide = false) { v -> update { it.copy(narrow = v) } }
     }

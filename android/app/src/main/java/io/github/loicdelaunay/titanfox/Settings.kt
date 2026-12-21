@@ -89,6 +89,32 @@ data class PrivatePrefs(
     val autoplay: Autoplay = Autoplay.MUTED,
 )
 
+/**
+ * Réglages de la page « Disposition et pliables ». La navigation privée peut
+ * avoir les siens (`AppSettings.privateOwnLayout`) ; mêmes valeurs par défaut
+ * que les champs de `AppSettings`.
+ */
+@Serializable
+data class LayoutSettings(
+    val narrow: LayoutPrefs = LayoutPrefs(),
+    val wideOwnLayout: Boolean = true,
+    val wide: LayoutPrefs = LayoutPrefs(tabs = TabsLayout.STRIP),
+    val tabletop: Boolean = true,
+    val tabletopStyle: TabletopStyle = TabletopStyle.REMOTE,
+    val tabletopMedia: Boolean = true,
+    val tabletopActions: Boolean = true,
+    val focusAddressOnNewTab: Boolean = true,
+    val splitView: Boolean = true,
+    val tabLongPress: Boolean = true,
+    val groupNewTabs: Boolean = true,
+    val swipeTabs: Boolean = true,
+    val linkMenuAtFinger: Boolean = true,
+    val bookTrigger: BookTrigger = BookTrigger.HALF_OPENED,
+    val bookStyle: BookStyle = BookStyle.TABS,
+    val swipeUpCloseTab: Boolean = true,
+    val hideBarsOnScroll: Boolean = true,
+)
+
 /** Disposition d'un type d'écran : barre d'adresse et onglets. */
 @Serializable
 data class LayoutPrefs(
@@ -245,6 +271,10 @@ data class AppSettings(
     /** Navigation privée : réglages propres (moteur, bloqueur, mode sombre, cookies, lecture automatique). */
     val privateOwnSettings: Boolean = false,
     val privateSettings: PrivatePrefs = PrivatePrefs(),
+    /** Navigation privée : disposition propre (page « Disposition et pliables »). */
+    val privateOwnLayout: Boolean = false,
+    /** Disposition des onglets privés ; absente : copie de la classique, prise à l'activation. */
+    val privateLayout: LayoutSettings? = null,
     /**
      * Onglets en arrière-plan gardés actifs (les autres dorment). Toutes les
      * pages d'Android partagent un même fil de rendu : moins il y en a,
@@ -282,20 +312,70 @@ data class AppSettings(
      * pour un onglet privé (s'ils sont activés). Sans réglages propres, un
      * onglet privé n'envoie pas sa saisie au moteur (pas de suggestions).
      */
-    fun forTab(incognito: Boolean): AppSettings = when {
-        !incognito -> this
-        privateOwnSettings -> privateSettings.let { p ->
-            copy(
-                searchEngine = p.searchEngine,
-                searchSuggestions = p.searchSuggestions,
-                adblockEnabled = p.adblockEnabled,
-                darkMode = darkMode.copy(enabled = p.darkPages),
-                thirdPartyCookies = p.thirdPartyCookies,
-                autoplay = p.autoplay,
-            )
+    fun forTab(incognito: Boolean): AppSettings {
+        if (!incognito) return this
+        // Disposition propre aux onglets privés, indépendante des autres réglages.
+        val base = if (privateOwnLayout) withLayout(privateLayoutOrCopy()) else this
+        return if (privateOwnSettings) {
+            privateSettings.let { p ->
+                base.copy(
+                    searchEngine = p.searchEngine,
+                    searchSuggestions = p.searchSuggestions,
+                    adblockEnabled = p.adblockEnabled,
+                    darkMode = darkMode.copy(enabled = p.darkPages),
+                    thirdPartyCookies = p.thirdPartyCookies,
+                    autoplay = p.autoplay,
+                )
+            }
+        } else {
+            base.copy(searchSuggestions = false)
         }
-        else -> copy(searchSuggestions = false)
     }
+
+    /** Réglages de la page « Disposition et pliables » (navigation classique). */
+    fun layoutSettings(): LayoutSettings = LayoutSettings(
+        narrow = narrow,
+        wideOwnLayout = wideOwnLayout,
+        wide = wide,
+        tabletop = tabletop,
+        tabletopStyle = tabletopStyle,
+        tabletopMedia = tabletopMedia,
+        tabletopActions = tabletopActions,
+        focusAddressOnNewTab = focusAddressOnNewTab,
+        splitView = splitView,
+        tabLongPress = tabLongPress,
+        groupNewTabs = groupNewTabs,
+        swipeTabs = swipeTabs,
+        linkMenuAtFinger = linkMenuAtFinger,
+        bookTrigger = bookTrigger,
+        bookStyle = bookStyle,
+        swipeUpCloseTab = swipeUpCloseTab,
+        hideBarsOnScroll = hideBarsOnScroll,
+    )
+
+    /** Mêmes réglages avec la disposition `l`. */
+    fun withLayout(l: LayoutSettings): AppSettings = copy(
+        narrow = l.narrow,
+        wideOwnLayout = l.wideOwnLayout,
+        wide = l.wide,
+        tabletop = l.tabletop,
+        tabletopStyle = l.tabletopStyle,
+        tabletopMedia = l.tabletopMedia,
+        tabletopActions = l.tabletopActions,
+        focusAddressOnNewTab = l.focusAddressOnNewTab,
+        splitView = l.splitView,
+        tabLongPress = l.tabLongPress,
+        groupNewTabs = l.groupNewTabs,
+        swipeTabs = l.swipeTabs,
+        linkMenuAtFinger = l.linkMenuAtFinger,
+        bookTrigger = l.bookTrigger,
+        bookStyle = l.bookStyle,
+        swipeUpCloseTab = l.swipeUpCloseTab,
+        hideBarsOnScroll = l.hideBarsOnScroll,
+    )
+
+    /** Disposition des onglets privés (copie de la classique tant qu'elle n'a pas été réglée). */
+    fun privateLayoutOrCopy(): LayoutSettings = privateLayout ?: layoutSettings()
 
     /** Le site `host` est-il bloqué par « Mes filtres » ? */
     fun isSiteBlocked(host: String): Boolean = siteBlockRule(host) in userFilters

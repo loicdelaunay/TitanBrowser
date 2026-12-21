@@ -47,14 +47,14 @@ fun Modifier.tabClicks(onClick: () -> Unit, onLongClick: (() -> Unit)?): Modifie
 /** L'écran est assez large pour deux onglets côte à côte, et le réglage le permet. */
 @Composable
 fun canShowBeside(model: AppModel): Boolean {
-    val settings by model.settings.settings.collectAsState()
+    val settings = activeTabSettings(model)
     return settings.splitView && LocalConfiguration.current.screenWidthDp >= WIDE_SCREEN.value
 }
 
 /** Appui long activé dans les réglages. */
 @Composable
 fun longPressEnabled(model: AppModel): Boolean {
-    val settings by model.settings.settings.collectAsState()
+    val settings = activeTabSettings(model)
     return settings.tabLongPress
 }
 

@@ -623,6 +623,8 @@ pub struct Browser {
     title_bar_pressed: Rc<Cell<bool>>,
     /// Défilement horizontal de la barre d'onglets quand ils n'y tiennent plus.
     tab_strip_scroll: gpui::ScrollHandle,
+    /// Défilement de la colonne d'onglets (onglets sur le côté).
+    tab_rail_scroll: gpui::ScrollHandle,
     /// Onglet amené dans la partie visible de la barre (on n'y revient qu'au
     /// changement d'onglet, pour laisser défiler librement).
     tab_strip_revealed: Cell<Option<TabId>>,
@@ -931,6 +933,7 @@ impl Browser {
             #[cfg(target_os = "macos")]
             title_bar_pressed: Rc::default(),
             tab_strip_scroll: gpui::ScrollHandle::new(),
+            tab_rail_scroll: gpui::ScrollHandle::new(),
             tab_strip_revealed: Cell::new(None),
             hover_cards: hover_card::HoverCards::default(),
             hover_card_rect: Rc::default(),

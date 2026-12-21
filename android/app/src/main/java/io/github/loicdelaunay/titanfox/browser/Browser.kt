@@ -162,7 +162,7 @@ class Browser(
     private fun insert(tab: Tab, select: Boolean) {
         val openerId = tab.openerId
         // Ouvert depuis un onglet groupé : il rejoint le groupe, comme Chrome.
-        if (settings().groupNewTabs) tab.groupId = openerId?.let { id -> tabs.firstOrNull { it.id == id }?.groupId }
+        if (settings().forTab(tab.incognito).groupNewTabs) tab.groupId = openerId?.let { id -> tabs.firstOrNull { it.id == id }?.groupId }
         val opener = openerId?.let { id -> tabs.indexOfFirst { it.id == id } } ?: -1
         val index = if (opener >= 0) {
             var i = opener + 1
@@ -777,7 +777,7 @@ class Browser(
     // --- Défilement : barres masquées comme dans Chrome --------------------------
 
     internal fun onScroll(view: WebView, dy: Int, y: Int) {
-        if (view !== active?.webView || !settings().hideBarsOnScroll) return
+        if (view !== active?.webView || !settings().forTab(active?.incognito == true).hideBarsOnScroll) return
         when {
             y < 24 || dy < -18 -> barsHidden = false
             dy > 18 -> barsHidden = true

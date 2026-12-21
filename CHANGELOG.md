@@ -3,6 +3,19 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.12 — 2026-12-21
+
+La barre d'onglets défile enfin à la molette même au-dessus des onglets,
+avec des flèches quand elle déborde. Sur téléphone, la navigation privée
+peut avoir sa propre disposition.
+
+### Nouveautés
+- Ordinateur : flèches ‹ › aux deux bouts de la barre d'onglets quand elle déborde.
+- Android : *Disposition et pliables* › « Réglages différents en navigation privée » : un onglet « Navigation privée » règle la même page pour les onglets privés (barre d'adresse, onglets, écran déplié, mode table, mode livre, gestes…). Elle part d'une copie de la disposition classique.
+
+### Corrections
+- Ordinateur : la molette ne faisait défiler la barre d'onglets qu'entre les onglets ; chaque onglet la fait maintenant défiler, comme la colonne d'onglets sur le côté.
+
 ## 0.5.11 — 2026-12-21
 
 Les connexions « Se connecter avec Google » (et Apple, Microsoft…)
