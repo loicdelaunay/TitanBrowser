@@ -18,6 +18,7 @@ mod vk {
     pub const F5: u32 = 0x74;
     pub const F6: u32 = 0x75;
     pub const F3: u32 = 0x72;
+    pub const F9: u32 = 0x78;
     pub const F11: u32 = 0x7A;
     pub const F12: u32 = 0x7B;
     pub const OEM_PLUS: u32 = 0xBB;
@@ -79,6 +80,7 @@ pub fn from_virtual_key(key: u32, ctrl: bool, shift: bool, alt: bool) -> Option<
         },
         (false, false, false) => match key {
             vk::F3 => Some(Shortcut::FindNext),
+            vk::F9 => Some(Shortcut::ReaderMode),
             vk::F11 => Some(Shortcut::Fullscreen),
             vk::F12 => Some(Shortcut::DevTools),
             vk::F5 => Some(Shortcut::Reload),
@@ -111,6 +113,7 @@ mod tests {
         assert_eq!(from_virtual_key('O' as u32, true, true, false), Some(Shortcut::ShowBookmarks));
         assert_eq!(from_virtual_key(vk::F3, false, true, false), Some(Shortcut::FindPrevious));
         assert_eq!(from_virtual_key(vk::F11, false, false, false), Some(Shortcut::Fullscreen));
+        assert_eq!(from_virtual_key(vk::F9, false, false, false), Some(Shortcut::ReaderMode));
         assert_eq!(from_virtual_key('N' as u32, true, true, false), Some(Shortcut::NewPrivateWindow));
     }
 

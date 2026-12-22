@@ -818,6 +818,8 @@ fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) 
                         anti_flash_triggered: af_s == "1",
                     });
                 }
+            } else if let Some(message) = body.strip_prefix(titanfox_pages::reader::MESSAGE_PREFIX) {
+                ipc_shared.send(&EngineMsg::ReaderMessage { id, body: message.to_owned() });
             }
         })
         .with_document_title_changed_handler(move |title| {

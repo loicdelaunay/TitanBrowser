@@ -648,6 +648,8 @@ pub enum Shortcut {
     DevTools,
     /// Échap quand la page ne l'utilise pas (fermeture de la recherche, du plein écran).
     Escape,
+    /// F9.
+    ReaderMode,
 }
 
 /// Messages du moteur vers le shell.
@@ -824,6 +826,8 @@ pub enum EngineMsg {
     /// rechargé) et champ de formulaire modifié (l'onglet n'est alors jamais
     /// déchargé automatiquement).
     PageState { id: TabId, scroll_x: i32, scroll_y: i32, form_dirty: bool },
+    /// Message de la vue de lecture affichée dans l'onglet (sans son préfixe).
+    ReaderMessage { id: TabId, body: String },
 }
 
 /// Écrit un message sur une ligne et vide le tampon.

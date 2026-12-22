@@ -23,6 +23,8 @@ pub(super) enum Pending {
     Inspector(super::inspector::Query),
     /// Recherche dans la page.
     Find,
+    /// Mode lecture.
+    Reader(super::reader::Query),
 }
 
 impl Browser {
@@ -81,6 +83,7 @@ impl Browser {
             Some(Pending::PageInfo) => self.on_page_info(result, window, cx),
             Some(Pending::Inspector(query)) => self.on_inspector_result(query, result, cx),
             Some(Pending::Find) => self.on_find_result(result, cx),
+            Some(Pending::Reader(query)) => self.on_reader_result(query, result, cx),
             None => {},
         }
     }
@@ -95,7 +98,7 @@ impl Browser {
                         dialog.fail(reason.to_owned());
                     }
                 },
-                Pending::Inspector(_) | Pending::Find => {},
+                Pending::Inspector(_) | Pending::Find | Pending::Reader(_) => {},
             }
         }
         cx.notify();

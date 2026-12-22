@@ -32,10 +32,12 @@ const FIND_SCRIPT: &str = r#"(function (q, cs, dir) {
   if (!st || st.q !== q || st.cs !== cs || dir === 0) {
     clear();
     st = W.__tfFind = { q: q, cs: cs, marks: [], current: -1 };
-    if (q && document.body) {
+    // Mode lecture : on cherche dans l'article affiché, pas dans la page derrière.
+    const root = (W.__tfReader && W.__tfReader.root && W.__tfReader.root()) || document.body;
+    if (q && root) {
       const needle = cs ? q : q.toLowerCase();
       const skip = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEXTAREA: 1, TEMPLATE: 1 };
-      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
         acceptNode: function (n) {
           const p = n.parentElement;
           if (!p || skip[p.tagName] || !n.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
