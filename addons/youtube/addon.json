@@ -1,0 +1,41 @@
+{
+  "id": "youtube",
+  "name": "YouTube",
+  "version": "1.0",
+  "min_titanfox": "0.5.17",
+  "description": "Sans Shorts, séquences sponsorisées passées, qualité et vitesse par défaut, pages allégées.",
+  "author": "TitanFox",
+  "homepage": "https://github.com/loicdelaunay/TitanBrowser/tree/main/addons/youtube",
+  "pages": [
+    { "matches": ["https://www.youtube.com/*", "https://m.youtube.com/*"], "js": ["page.js"], "css": ["style.css"], "run_at": "start" }
+  ],
+  "hosts": ["sponsor.ajay.app"],
+  "commands": [{ "id": "focus", "title": "Mode concentration", "shortcut": "Alt+J" }],
+  "settings": [
+    { "key": "hide_shorts", "type": "toggle", "group": "Shorts", "label": "Masquer les Shorts", "description": "Dans l'accueil, les abonnements, la recherche et le menu.", "default": true },
+    { "key": "shorts_as_video", "type": "toggle", "group": "Shorts", "label": "Ouvrir un Short comme une vidéo", "description": "Avec le lecteur habituel : avance, vitesse, commentaires.", "default": true },
+    { "key": "skip", "type": "toggle", "group": "Séquences à passer", "label": "Utiliser SponsorBlock", "description": "Base tenue par ses utilisateurs (sponsor.ajay.app). Elle ne reçoit qu'un morceau d'empreinte de la vidéo, pas son adresse.", "default": true },
+    { "key": "skip_sponsor", "type": "toggle", "group": "Séquences à passer", "label": "Sponsors", "default": true },
+    { "key": "skip_selfpromo", "type": "toggle", "group": "Séquences à passer", "label": "Autopromotion", "default": false },
+    { "key": "skip_interaction", "type": "toggle", "group": "Séquences à passer", "label": "Rappels « abonnez-vous »", "default": false },
+    { "key": "skip_intro", "type": "toggle", "group": "Séquences à passer", "label": "Intros", "default": false },
+    { "key": "skip_outro", "type": "toggle", "group": "Séquences à passer", "label": "Écrans de fin", "default": false },
+    { "key": "skip_music_offtopic", "type": "toggle", "group": "Séquences à passer", "label": "Passages sans musique des clips", "default": false },
+    { "key": "quality", "type": "choice", "group": "Lecteur", "label": "Qualité au démarrage", "default": "auto",
+      "options": [
+        { "value": "auto", "label": "Automatique" },
+        { "value": "hd2160", "label": "4K" },
+        { "value": "hd1440", "label": "1440p" },
+        { "value": "hd1080", "label": "1080p" },
+        { "value": "hd720", "label": "720p" },
+        { "value": "large", "label": "480p" }
+      ] },
+    { "key": "speed", "type": "number", "group": "Lecteur", "label": "Vitesse au démarrage", "default": 1, "min": 0.25, "max": 2, "step": 0.25, "unit": "×" },
+    { "key": "still_here", "type": "toggle", "group": "Lecteur", "label": "Ne pas s'interrompre", "description": "Évite la question « Voulez-vous continuer ? ».", "default": true },
+    { "key": "hide_end_cards", "type": "toggle", "group": "Lecteur", "label": "Masquer les vignettes de fin", "default": false },
+    { "key": "focus", "type": "toggle", "group": "Pages", "label": "Mode concentration", "description": "Sans suggestions, commentaires ni vignettes de fin (Alt+J).", "default": false },
+    { "key": "hide_home", "type": "toggle", "group": "Pages", "label": "Vider la page d'accueil", "description": "Il reste la recherche et vos abonnements.", "default": false },
+    { "key": "hide_related", "type": "toggle", "group": "Pages", "label": "Masquer les suggestions", "default": false },
+    { "key": "hide_comments", "type": "toggle", "group": "Pages", "label": "Masquer les commentaires", "default": false }
+  ]
+}

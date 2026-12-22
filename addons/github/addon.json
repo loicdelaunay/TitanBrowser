@@ -1,0 +1,22 @@
+{
+  "id": "github",
+  "name": "GitHub",
+  "version": "1.0",
+  "min_titanfox": "0.5.17",
+  "description": "État des compilations dans l'onglet, message quand elles finissent, gros fichiers repliés, pages larges.",
+  "author": "TitanFox",
+  "homepage": "https://github.com/loicdelaunay/TitanBrowser/tree/main/addons/github",
+  "pages": [
+    { "matches": ["https://github.com/*"], "js": ["page.js"], "css": ["style.css"], "run_at": "ready" }
+  ],
+  "sites": [{ "matches": ["https://github.com/*/*/actions/runs/*"], "keep_awake": true }],
+  "commands": [{ "id": "fold", "title": "Replier ou déplier tous les fichiers", "shortcut": "Alt+G" }],
+  "settings": [
+    { "key": "run_title", "type": "toggle", "group": "Compilations", "label": "État dans le titre de l'onglet", "description": "En cours avec sa durée, réussie ou en échec.", "default": true },
+    { "key": "run_toast", "type": "toggle", "group": "Compilations", "label": "Prévenir à la fin", "description": "Un message de TitanFox, même depuis un autre onglet.", "default": true },
+    { "key": "fold_files", "type": "text", "group": "Comparaisons", "label": "Fichiers à replier", "description": "Séparés par des virgules ; * remplace n'importe quoi.", "default": "*.lock, *-lock.json, *-lock.yaml, *.min.js, *.min.css, *.snap, *.map" },
+    { "key": "fold_lines", "type": "number", "group": "Comparaisons", "label": "Replier au-delà de", "description": "0 : jamais selon la taille.", "default": 800, "min": 0, "max": 5000, "step": 100, "unit": "lignes" },
+    { "key": "wide", "type": "toggle", "group": "Apparence", "label": "Pages sur toute la largeur", "default": true },
+    { "key": "exact_dates", "type": "toggle", "group": "Apparence", "label": "Dates exactes", "description": "« 22 déc. 2026, 14:05 » au lieu de « il y a 3 heures ».", "default": false }
+  ]
+}

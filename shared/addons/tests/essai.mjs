@@ -218,7 +218,121 @@ async function youtube() {
   host.close();
 }
 
-try { await Promise.all([runtime(), youtube()]); } catch (error) { check('essai mené au bout', false, error.stack); }
+const html = (body, headers = {}) => ({ body: `<!doctype html>${body}`, contentType: 'text/html; charset=utf-8', headers });
+const source = (id) => path.join(root, 'addons', id);
+
+async function twitch() {
+  const host = await bridge(source('twitch'));
+  // Emotes : fausses réponses, à la place des trois services.
+  const answers = { 'https://7tv.io/v3/users/twitch/42': { emote_set: { emotes: [{ id: 'A', name: 'renardJoie', flags: 0 }] } }, 'https://api.betterttv.net/3/cached/emotes/global': [{ id: 'B', code: 'cvHazmat' }] };
+  const line = (user, text) => `<div class="chat-line__message" data-a-target="chat-line-message" data-a-user="${user}"><div class="chat-line__username-container"><button data-a-target="chat-badge">B</button>${user}</div>: <span data-a-target="chat-line-message-body"><span class="text-fragment" data-a-target="chat-message-text">${text}</span></span></div>`;
+  const routes = (url) => {
+    if (url.host === 'gql.twitch.tv') return { json: [{ data: { user: { id: '42', login: 'renard', stream: null } } }], headers: { 'access-control-allow-origin': '*' } };
+    if (url.host === 'www.twitch.tv') return html(`<title>renard</title><div class="video-player" data-a-target="video-player"><video></video><div class="video-player__overlay"></div></div><div class="chat-scrollable-area__message-container">${line('ami', 'salut renardJoie et cvHazmat')}${line('robot', 'achetez des vues')}</div><div class="community-points-summary"><button id="coffre"><i class="claimable-bonus__icon"></i></button></div>`);
+    return /cdn/.test(url.host) ? { body: cover, contentType: 'image/png' } : null;
+  };
+  const { page, close } = await open(browser, { ...host, send: async (url, body) => {
+    const message = JSON.parse(body.slice('__tf_addon:'.length));
+    if (message.m !== 'fetch') return host.send(url, body);
+    const found = answers[message.url];
+    const door = /"door":"(\w+)"/.exec(host.scripts[0])[1];
+    return { script: `window[${JSON.stringify(door)}](${JSON.stringify({ n: message.n, value: { status: found ? 200 : 404, url: message.url, body: JSON.stringify(found || {}) } })})` };
+  } }, 'https://www.twitch.tv/renard', routes);
+  await page.evaluate(() => { window.clics = 0; document.querySelector('#coffre').addEventListener('click', (e) => { clics++; e.currentTarget.remove(); }); return fetch('https://gql.twitch.tv/gql', { method: 'POST' }).then((r) => r.json()); });
+  await page.waitForFunction(() => document.querySelectorAll('.tft-emote').length === 2, null, { timeout: 5000 }).catch(() => {});
+  const door = /"door":"(\w+)"/.exec(host.scripts[0])[1];
+  await page.evaluate(([door]) => window[door]({ settings: { claim_points: true, quality: 'chunked', stay_active: false, theatre: false, quiet_home: true, mute_ads: true, emotes: true, chat_size: 18, stripes: false, times: true, badges: false, highlights: true, mark_words: 'loic', hide_words: 'vues, départ' } }), [door]);
+  await page.evaluate((text) => { document.querySelector('.chat-scrollable-area__message-container').insertAdjacentHTML('beforeend', text); document.querySelector('.video-player').insertAdjacentHTML('beforeend', '<span data-a-target="video-ad-label">Pub</span>'); }, line('fan', 'coucou Loic') + line('art', 'des entrevues'));
+  await page.waitForTimeout(800);
+  const state = () => page.evaluate(() => ({ lines: [...document.querySelectorAll('.chat-line__message')].map((l) => l.className.replace('chat-line__message', '').trim()), emotes: [...document.querySelectorAll('.tft-emote')].map((i) => i.alt), size: getComputedStyle(document.querySelector('.chat-line__message')).fontSize, badge: getComputedStyle(document.querySelector('[data-a-target=chat-badge]')).display, time: document.querySelectorAll('.tft-time').length, muted: document.querySelector('video').muted, quality: localStorage.getItem('video-quality') }));
+  let now = await state();
+  check('Twitch : emotes à leur place', now.emotes.join() === 'renardJoie,cvHazmat', now);
+  check('Twitch : mots masqués et mis en avant, mots entiers seulement', JSON.stringify(now.lines) === '["","tft-hidden","tft-marked",""]', now.lines);
+  check('Twitch : taille, badges, heure des nouveaux messages', now.size === '18px' && now.badge === 'none' && now.time === 2, now);
+  check('Twitch : meilleure qualité demandée', now.quality === '{"default":"chunked"}', now.quality);
+  check('Twitch : son coupé pendant la publicité', now.muted === true);
+  await page.evaluate(() => document.querySelector('[data-a-target="video-ad-label"]').remove());
+  await page.waitForFunction(() => clics === 1, null, { timeout: 7000 }).catch(() => {});
+  now = await state();
+  check('Twitch : son rendu après, coffre ouvert une fois', !now.muted && (await page.evaluate(() => clics)) === 1, now);
+  await close();
+  host.close();
+}
+
+async function youtubeVideos() {
+  const host = await bridge(source('youtube'));
+  const id = 'abcdefghijk';
+  const watch = html(`<title>YouTube</title><ytd-guide-entry-renderer><a title="Shorts">Shorts</a></ytd-guide-entry-renderer><ytd-rich-item-renderer id="court"><a href="/shorts/zzzzzzzzzzz">c</a></ytd-rich-item-renderer><ytd-rich-item-renderer id="long"><a href="/watch?v=1">l</a></ytd-rich-item-renderer><div id="related">Suggestions</div>
+<div id="movie_player" style="position:relative;width:640px;height:360px"><video muted></video><div class="ytp-progress-bar" style="position:relative;height:6px"></div></div>
+<script>window._lact = 1; window.calls = []; const p = document.querySelector('#movie_player'); p.setPlaybackQualityRange = (q) => calls.push(q); p.getAvailableQualityLevels = () => ['hd720', 'large', 'auto']; p.setPlaybackRate = (r) => calls.push(r); document.querySelector('video').src = '/audio?s=60';</script>`);
+  const routes = (url, request) => (url.pathname === '/audio' ? music(new URL('https://music.youtube.com' + url.pathname + url.search), request) : url.host === 'www.youtube.com' ? watch : null);
+  let asked = '';
+  const door = /"door":"(\w+)"/.exec(host.scripts[0])[1];
+  const { page, close } = await open(browser, { ...host, send: async (url, body) => {
+    const message = JSON.parse(body.slice('__tf_addon:'.length));
+    if (message.m !== 'fetch') return host.send(url, body);
+    asked = message.url;
+    const list = [{ videoID: 'autre', segments: [{ category: 'sponsor', segment: [0, 50], videoDuration: 0 }] }, { videoID: id, segments: [{ category: 'sponsor', segment: [10, 30], videoDuration: 60 }] }];
+    return { script: `window["${door}"](${JSON.stringify({ n: message.n, value: { status: 200, url: message.url, body: JSON.stringify(list) } })})` };
+  } }, `https://www.youtube.com/shorts/${id}`, routes);
+  await page.waitForURL(`**/watch?v=${id}`, { timeout: 5000 }).catch(() => {});
+  check('YouTube : Short ouvert comme une vidéo', page.url().endsWith(`/watch?v=${id}`), page.url());
+  await page.waitForTimeout(700);
+  const settingsNow = { hide_shorts: true, shorts_as_video: true, skip: true, skip_sponsor: true, skip_selfpromo: false, skip_interaction: false, skip_intro: false, skip_outro: false, skip_music_offtopic: false, quality: 'hd1080', speed: 1.5, still_here: true, hide_end_cards: false, focus: false, hide_home: false, hide_related: false, hide_comments: false };
+  await page.evaluate(([door, all]) => window[door]({ settings: all }), [door, settingsNow]);
+  await page.evaluate(() => { calls.length = 0; const v = document.querySelector('video'); v.currentTime = 12; return v.play(); });
+  await page.waitForFunction(() => document.querySelector('video').currentTime >= 30, null, { timeout: 5000 }).catch(() => {});
+  const seen = await page.evaluate(() => ({ time: document.querySelector('video').currentTime, notice: document.querySelector('.tfy-notice')?.textContent, bar: document.querySelector('.tfy-sponsor')?.style.left, calls, short: getComputedStyle(document.querySelector('#court')).display, long: getComputedStyle(document.querySelector('#long')).display, guide: getComputedStyle(document.querySelector('ytd-guide-entry-renderer')).display }));
+  check('YouTube : séquence passée, avec « Revoir »', seen.time >= 30 && seen.time < 40 && /Sponsor passé \(1[78] s\)Revoir/.test(seen.notice), seen);
+  check('YouTube : séquence montrée sur la barre', parseFloat(seen.bar) > 16 && parseFloat(seen.bar) < 17, seen.bar);
+  check('YouTube : SponsorBlock ne reçoit pas l\'adresse de la vidéo', /skipSegments\/[0-9a-f]{4}\?/.test(asked) && !asked.includes(id), asked);
+  check('YouTube : qualité la plus proche et vitesse', seen.calls.includes('hd720') && seen.calls.includes(1.5), seen.calls);
+  check('YouTube : Shorts masqués, le reste non', seen.short === 'none' && seen.guide === 'none' && seen.long !== 'none', seen);
+  await page.click('.tfy-notice button');
+  await page.waitForTimeout(500);
+  const again = await page.evaluate(() => document.querySelector('video').currentTime);
+  check('YouTube : « Revoir » y ramène sans repasser', again > 11 && again < 16, again);
+  await page.keyboard.press('Alt+j');
+  await page.waitForTimeout(150);
+  check('YouTube : mode concentration', (await page.evaluate(() => getComputedStyle(document.querySelector('#related')).display)) === 'none');
+  await close();
+  host.close();
+}
+
+async function github() {
+  const host = await bridge(source('github'));
+  let status = 'In progress';
+  const stats = () => `<title>CI · moi/projet@abc · GitHub</title><div class="actions-workflow-stats"><div><span class="text-small">Triggered</span><relative-time datetime="${new Date(Date.now() - 65 * 60000).toISOString()}"></relative-time></div><div><span class="d-block text-small">Status</span><span class="h4">${status}</span></div><div><span class="d-block text-small">Total duration</span><a class="h4">1h 6m</a></div></div>`;
+  const old = (name, count) => `<div class="file js-details-container open Details--on" id="diff-${name}" data-tagsearch-path="${name}"><div class="file-header"><button class="js-details-target" aria-label="Toggle diff contents" onclick="this.closest('.file').classList.remove('open','Details--on')"></button><span class="sr-only">${count} changes: ${count} additions &amp; 0 deletions</span></div></div>`;
+  const fresh = (name, count) => `<div class="diff-file-header__X"><button data-telemetry-action="shared.file_header.collapse" onclick="this.dataset.telemetryAction='shared.file_header.expand'"></button><h3><a href="#diff-${name}"><code>\u200e${name}\u200e</code></a></h3><span class="sr-only">Lines changed: ${count} additions &amp; 1 deletion</span></div>`;
+  const routes = (url) => {
+    if (url.host !== 'github.com') return null;
+    const policy = { 'content-security-policy': "style-src 'unsafe-inline'; connect-src 'self'; require-trusted-types-for 'script'" };
+    if (url.pathname.includes('/actions/runs/')) return html(stats(), policy);
+    return html(`<title>Comparaison</title><div class="container-xl" style="max-width:1280px">x</div>${old('web/Cargo.lock', '12')}${old('src/a.rs', '40')}${old('src/enorme.rs', '1,204')}${fresh('package-lock.json', 3)}${fresh('src/b.ts', 9)}`, policy);
+  };
+  const files = await open(browser, host, 'https://github.com/moi/projet/compare/a...b#diff-src/enorme.rsR3', routes);
+  await files.page.waitForTimeout(500);
+  const folded = () => files.page.evaluate(() => [...document.querySelectorAll('.file')].map((f) => !f.classList.contains('open')).concat([...document.querySelectorAll('[data-telemetry-action]')].map((b) => b.dataset.telemetryAction.endsWith('expand'))).join());
+  check('GitHub : fichiers générés repliés, celui de l\'adresse ouvert', (await folded()) === 'true,false,false,true,false', await folded());
+  check('GitHub : toute la largeur', (await files.page.evaluate(() => getComputedStyle(document.querySelector('.container-xl')).maxWidth)) === 'none');
+  await files.page.keyboard.press('Alt+g');
+  await files.page.waitForTimeout(150);
+  check('GitHub : tout replier', (await folded()) === 'true,true,true,true,true', await folded());
+  await files.close();
+
+  const run = await open(browser, host, 'https://github.com/moi/projet/actions/runs/7', routes);
+  await run.page.waitForTimeout(400);
+  const title = await run.page.title();
+  check('GitHub : compilation en cours dans le titre', title === '⏳ 1 h 05 · CI · moi/projet@abc · GitHub', title);
+  await run.page.evaluate(() => { document.querySelectorAll('.h4')[0].textContent = 'Success'; });
+  await run.page.waitForFunction(() => document.title.startsWith('✓'), null, { timeout: 7000 }).catch(() => {});
+  check('GitHub : fin signalée une fois', (await run.page.title()) === '✓ 1h 6m · CI · moi/projet@abc · GitHub' && host.actions.filter((a) => a.action === 'toast').map((a) => a.text).join() === '✓ CI : réussie en 1h 6m', host.actions);
+  await run.close();
+  host.close();
+}
+
+try { await Promise.all([runtime(), youtube(), twitch(), youtubeVideos(), github()]); } catch (error) { check('essai mené au bout', false, error.stack); }
 await browser.close();
 fs.rmSync(temp, { recursive: true, force: true });
 console.log(failures ? `${failures} ÉCHEC(S)` : `Tout va bien (${((Date.now() - started) / 1000).toFixed(1)} s).`);

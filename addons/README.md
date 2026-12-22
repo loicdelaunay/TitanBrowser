@@ -39,11 +39,14 @@ les réglages.
 Un addon se partage aussi en archive `.zip` : *Installer un .zip…*. Sur ordinateur,
 on peut aussi choisir directement son dossier. Rechargez ensuite les pages concernées.
 
-### Livré avec TitanFox
+### Addons disponibles
 
-| Addon | Ce qu'il fait |
-|---|---|
-| [YouTube Music](youtube-music/README.md) | Sans publicité, grand lecteur, paroles synchronisées, couleurs de la pochette |
+| Addon | Ce qu'il fait | |
+|---|---|---|
+| [YouTube Music](youtube-music/README.md) | Sans publicité, grand lecteur, paroles synchronisées, couleurs de la pochette | livré avec TitanFox |
+| [Twitch](twitch/README.md) | Points récupérés, meilleure qualité, emotes 7TV, BTTV et FFZ, chat réglable, son des pubs coupé | catalogue |
+| [YouTube](youtube/README.md) | Sans Shorts, SponsorBlock, qualité et vitesse par défaut, mode concentration | catalogue |
+| [GitHub](github/README.md) | État des compilations dans l'onglet, gros fichiers repliés, pages larges | catalogue |
 
 ## Écrire son premier addon
 
