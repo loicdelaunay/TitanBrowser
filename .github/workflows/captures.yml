@@ -31,12 +31,38 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-      - name: Dernière version publiée
+      # `version.txt` : exécution de la CI à photographier (avec ses symboles) ;
+      # vide : la dernière version publiée.
+      - name: Version
         run: |
-          gh release download -p TitanFox-windows-x64.zip
-          7z x TitanFox-windows-x64.zip -oversion > /dev/null
+          run=$(tr -d '[:space:]' < tools/captures/version.txt)
+          if [ -n "$run" ]; then
+            gh run download "$run" -n TitanFox-windows-x64 -D version/TitanFox
+            gh run download "$run" -n symboles-windows -D version/TitanFox || true
+          else
+            gh release download -p TitanFox-windows-x64.zip
+            7z x TitanFox-windows-x64.zip -oversion > /dev/null
+          fi
+          find version -name "*.exe" -o -name "*.pdb"
+      # Un arrêt brutal laisse une image mémoire, lue plus bas.
+      - name: Images mémoire
+        shell: powershell
+        run: |
+          $key = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps'
+          New-Item -Path $key -Force | Out-Null
+          New-ItemProperty -Path $key -Name DumpFolder -Value 'C:\arrets' -PropertyType ExpandString -Force | Out-Null
+          New-ItemProperty -Path $key -Name DumpType -Value 1 -PropertyType DWord -Force | Out-Null
       - name: Captures
-        run: node tools/captures/captures.mjs version/TitanFox/titanfox.exe captures "${{ inputs.scenes }}"
+        run: node tools/captures/captures.mjs "$(find version -name titanfox.exe | head -1)" captures "$(tr -d '[:space:]' < tools/captures/scenes.txt)"
+      - name: Arrêts brutaux
+        if: always()
+        shell: powershell
+        run: |
+          $cdb = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'
+          Get-ChildItem C:\arrets -Filter *.dmp -ErrorAction SilentlyContinue | Where-Object Name -like 'titanfox*' | Select-Object -First 2 | ForEach-Object {
+            Write-Output "=== $($_.Name)"
+            & $cdb -z $_.FullName -y "$pwd\version\TitanFox" -c '.ecxr; kn 40; .exr -1; q' | Select-Object -Last 70
+          }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
