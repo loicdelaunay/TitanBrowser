@@ -87,7 +87,8 @@
     let suite = [];
     const finir = () => { if (suite.length) grouper(parent, suite); suite = []; };
     for (const enfant of [...parent.childNodes]) {
-      if (enfant.nodeType === 3) suite.push(enfant);
+      // Les commentaires, repères des cadres d'application (React, Vue, Lit), ne coupent pas une phrase.
+      if (enfant.nodeType === 3 || enfant.nodeType === 8) suite.push(enfant);
       else if (enfant.nodeType !== 1) finir();
       else if (opaque(enfant) || (!exclu(enfant) && enLigne(enfant))) suite.push(enfant);
       else { finir(); if (!vus.has(enfant)) parcourir(enfant); }
@@ -97,7 +98,7 @@
 
   function grouper(parent, suite) {
     // Ni espaces ni éléments opaques aux bords : rien à y traduire.
-    const vide = (noeud) => noeud.nodeType === 3 ? !noeud.nodeValue.trim() : opaque(noeud) && !mot(noeud);
+    const vide = (noeud) => noeud.nodeType === 8 || (noeud.nodeType === 3 ? !noeud.nodeValue.trim() : opaque(noeud) && !mot(noeud));
     while (suite.length && vide(suite[0])) suite.shift();
     while (suite.length && vide(suite[suite.length - 1])) suite.pop();
     if (!suite.length) return;
@@ -110,7 +111,7 @@
     if (connue && connue.noeuds.length === suite.length && connue.noeuds.every((noeud, i) => noeud === suite[i])) return;
     const unite = { parent, noeuds: suite, elements: [], origine: null, crees: [], posee: false };
     unite.source = serialiser(suite, unite).trim();
-    if (!LETTRE.test(unite.source) || ADRESSE.test(unite.source)) return;
+    if (!/\p{L}.*\p{L}/su.test(unite.source.replace(/<[^>]*>/g, '')) || ADRESSE.test(unite.source)) return;
     let deCeParent = deParent.get(parent);
     if (!deCeParent) deParent.set(parent, deCeParent = new Set());
     deCeParent.add(unite);
@@ -235,7 +236,7 @@
       if (!textes.length) break;
       premier = false;
       const lot = ++serie;
-      enVol.set(lot, textes);
+      enVol.set(lot, { textes, quand: Date.now() });
       envoyer({ type: 'lot', page: options.page, lot, textes });
     }
     etat();
@@ -243,7 +244,7 @@
 
   function resultat({ page, lot, textes, erreur }) {
     if (!options || page !== options.page || !enVol.has(lot)) return;
-    const sources = enVol.get(lot);
+    const sources = enVol.get(lot).textes;
     enVol.delete(lot);
     changements(observateur.takeRecords());
     sources.forEach((source, i) => {
@@ -260,9 +261,23 @@
     etat();
   }
 
+  /** Onglet de retour à l'écran : la réponse arrivée pendant qu'il dormait est perdue, on la redemande. */
+  function reveil() {
+    if (document.visibilityState !== 'visible') return;
+    for (const [lot, { textes, quand }] of enVol) {
+      if (Date.now() - quand < 4000) continue;
+      enVol.delete(lot);
+      for (const source of textes) {
+        for (const unite of attente.get(source) || []) urgentes.add(unite);
+        attente.delete(source);
+      }
+    }
+    planifier();
+  }
+
   let dernierEtat = '';
   function etat() {
-    const reste = urgentes.size + proches.size + [...enVol.values()].reduce((n, textes) => n + textes.length, 0);
+    const reste = urgentes.size + proches.size + [...enVol.values()].reduce((n, { textes }) => n + textes.length, 0);
     const message = { type: 'etat', page: options.page, faites, reste, repos: !reste };
     const cle = `${faites}/${reste}`;
     if (cle === dernierEtat) return;
@@ -399,7 +414,10 @@
       // Élément que la traduction n'a pas repris : vidé si son texte est ailleurs, gardé sinon.
       if (!opaque(noeud)) ranger(noeud, [...noeud.childNodes], [], unite, pris);
     }
-    aligner(parent, presents[0] || null, voulus.concat(presents.filter((noeud) => !voulus.includes(noeud))));
+    const places = voulus.concat(presents.filter((noeud) => noeud.nodeType !== 8 && !voulus.includes(noeud)));
+    // Un commentaire reste derrière le nœud qu'il suivait.
+    presents.forEach((noeud, i) => { if (noeud.nodeType === 8) places.splice(i ? places.indexOf(presents[i - 1]) + 1 : 0, 0, noeud); });
+    aligner(parent, presents[0] || null, places);
   }
 
   /** Met les nœuds dans l'ordre, sans toucher à ceux qui y sont déjà. */
@@ -519,6 +537,7 @@
     faites = 0; premier = true; dernierEtat = '';
     observateur = new MutationObserver((liste) => { if (actif) changements(liste); });
     vigie = new IntersectionObserver(enVue, { rootMargin: '50% 0px 100% 0px' });
+    document.addEventListener('visibilitychange', reveil);
     langue = document.documentElement.getAttribute('lang');
     racine(document.documentElement);
     titre();
@@ -533,6 +552,7 @@
     actif = false;
     observateur.disconnect();
     vigie.disconnect();
+    document.removeEventListener('visibilitychange', reveil);
     for (const unite of unites) restaurer(unite);
     for (const [element, valeur] of direction) valeur === null ? element.removeAttribute('dir') : element.setAttribute('dir', valeur);
     if (langue === null) document.documentElement.removeAttribute('lang'); else document.documentElement.setAttribute('lang', langue);

@@ -15,7 +15,7 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use gpui::{Anchor, ClickEvent, Context, Div, Stateful, Window, div, point, prelude::*, px, relative};
+use gpui::{Anchor, ClickEvent, Context, Div, Stateful, div, point, prelude::*, px, relative};
 use titanfox_ipc::{LoadState, ShellMsg, TabId};
 use titanfox_translate::{self as engine, LANGUAGES, Model, PageMessage, Store, TranslatorReply, capitalized};
 

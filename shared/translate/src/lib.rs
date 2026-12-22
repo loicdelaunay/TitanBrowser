@@ -124,6 +124,8 @@ mod tests {
     fn scripts_carry_json_only() {
         let reply = TranslatorReply { page: 1, lot: 2, textes: vec!["</script>\"'`".into()], ..Default::default() };
         assert!(result_script(&reply).contains(r#"["</script>\"'`"]"#));
-        assert!(start_script(7, "en", "fr").ends_with(r#"traduire({"de":"en","page":7,"vers":"fr"});"#));
+        let start = start_script(7, "en", "fr");
+        let options = start.rsplit_once("traduire(").and_then(|(_, call)| call.strip_suffix(");")).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(options).unwrap(), serde_json::json!({ "page": 7, "de": "en", "vers": "fr" }));
     }
 }

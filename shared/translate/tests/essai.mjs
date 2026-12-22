@@ -232,6 +232,7 @@ const report = (state) => console.log(`       ${state.words} mots ; premiers tex
 // --- Page vivante : ses scripts gardent leurs nœuds, comme React ou Vue ---
 {
   const state = await open(`<!doctype html><html lang="en"><body><main><p id="count">You have <span id="n">3</span> unread messages in your <a href="#">inbox</a>.</p><p id="gone">This <i>small</i> panel can be closed.</p>
+<p id="ssr">The train<!-- --> to <!-- -->Lyon<!-- --> leaves in<!-- --> five minutes.</p><p id="letter">A</p>
 <p id="note" style="white-space:pre-wrap">Bring your helmet.\nBring your bicycle.</p></main><nav id="menu" style="display: none;"><a href="#">Open the settings</a></nav><x-card></x-card>
 <script nonce="essai">
 const p = document.querySelector('#count'), nodes = [...p.childNodes], closing = [...document.querySelector('#gone').childNodes];
@@ -244,6 +245,7 @@ const root = document.querySelector('x-card').attachShadow({ mode: 'open' }); ro
   await state.start('en', 'fr');
   await state.rest();
   check('phrase coupée par un élément', /messages non lus/.test(await text(page, '#count')), await text(page, '#count'));
+  check('phrase coupée par des commentaires', /Le train .*Lyon part dans cinq minutes/.test(await text(page, '#ssr')) && await text(page, '#letter') === 'A', [await text(page, '#ssr'), await text(page, '#letter')]);
   check('retours à la ligne visibles gardés', (await page.evaluate(() => document.querySelector('#note').textContent)).split('\n').length === 2, await page.evaluate(() => document.querySelector('#note').textContent));
   check('composant (Shadow DOM) traduit', /phrase/i.test(await page.evaluate(() => document.querySelector('x-card').shadowRoot.textContent)));
   check('menu caché laissé pour plus tard', await page.evaluate(() => document.querySelector('#menu').textContent) === 'Open the settings');
@@ -258,6 +260,20 @@ const root = document.querySelector('x-card').attachShadow({ mode: 'open' }); ro
   await state.original();
   const after = await page.evaluate(() => document.documentElement.outerHTML);
   check('retour à l\'original identique', before === after, diff(before, after));
+  await state.close();
+}
+
+// --- Onglet endormi pendant la traduction : la réponse est perdue ---
+{
+  const state = await open('<!doctype html><html lang="en"><body><p>The train leaves at eight o\'clock.</p></body></html>', english.modeles);
+  const given = deliver;
+  deliver = async () => { deliver = given; };
+  await state.start('en', 'fr');
+  await state.page.waitForTimeout(4200);
+  const lost = await text(state.page, 'p');
+  await state.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await state.rest();
+  check('réponse perdue redemandée au retour sur l\'onglet', /leaves/.test(lost) && /huit heures/.test(await text(state.page, 'p')), [lost, await text(state.page, 'p')]);
   await state.close();
 }
 

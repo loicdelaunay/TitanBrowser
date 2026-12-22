@@ -9,7 +9,7 @@ use titanfox_ipc::EngineMsg;
 use titanfox_translate::{SCHEME, serve};
 use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::http::{Request, Response, StatusCode, header};
-use wry::{WebContext, WebViewBuilder};
+use wry::{WebContext, WebViewBuilder, WebViewBuilderExtWindows};
 
 use super::{Engine, browser_args};
 
