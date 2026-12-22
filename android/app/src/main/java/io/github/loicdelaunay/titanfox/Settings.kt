@@ -268,6 +268,10 @@ data class AppSettings(
     val userFilters: List<String> = emptyList(),
     /** Addons de TitanFox : actifs ou non, et leurs réglages (réglage `addons` de l'ordinateur). */
     val addons: kotlinx.serialization.json.JsonObject = kotlinx.serialization.json.JsonObject(emptyMap()),
+    /** Met à jour tout seul les addons livrés ou venus du catalogue. */
+    val addonsAutoUpdate: Boolean = true,
+    /** Adresse du catalogue des addons ; vide : celui de TitanFox, sur GitHub. */
+    val addonsCatalogue: String = "",
     /** Glisser vers le haut sur le bouton des onglets : ferme l'onglet affiché. */
     val swipeUpCloseTab: Boolean = true,
     /** Navigation privée : réglages propres (moteur, bloqueur, mode sombre, cookies, lecture automatique). */

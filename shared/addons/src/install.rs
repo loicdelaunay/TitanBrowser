@@ -1,10 +1,12 @@
 //! Installation d'un addon : un dossier, ou une archive .zip qui le contient.
 
 use std::fs;
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
+
+use sha2::{Digest, Sha256};
 
 use crate::{Addon, user_dir};
 
@@ -12,7 +14,63 @@ const MAX_FILES: usize = 500;
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Fichiers d'un addon : chemin relatif et contenu.
-type Files = Vec<(PathBuf, Vec<u8>)>;
+pub(crate) type Files = Vec<(PathBuf, Vec<u8>)>;
+
+/// Empreinte du contenu, posée à l'installation d'un addon du catalogue :
+/// tant qu'elle correspond, personne n'a modifié ses fichiers et il peut être
+/// mis à jour tout seul.
+const SEAL: &str = ".catalogue";
+
+fn seal(files: &Files) -> String {
+    let mut files: Vec<_> = files.iter().map(|(path, bytes)| (path.to_string_lossy().replace('\\', "/"), bytes)).collect();
+    files.sort();
+    let mut hash = Sha256::new();
+    for (path, bytes) in files {
+        hash.update(format!("{path}\0{}\0", bytes.len()));
+        hash.update(bytes);
+    }
+    hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// L'addon de `folder` vient-il du catalogue, tel quel ?
+pub(crate) fn is_sealed(folder: &Path) -> bool {
+    let Ok(expected) = fs::read_to_string(folder.join(SEAL)) else { return false };
+    let mut files = Files::new();
+    read_folder(folder, Path::new(""), &mut files).is_ok() && seal(&files) == expected.trim()
+}
+
+/// Archive .zip d'un addon, toujours identique pour les mêmes fichiers.
+pub(crate) fn pack(files: &[(PathBuf, Vec<u8>)]) -> Result<Vec<u8>> {
+    let mut files: Vec<_> = files.iter().map(|(path, bytes)| (path.to_string_lossy().replace('\\', "/"), bytes)).collect();
+    files.sort();
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Stored)
+        .last_modified_time(zip::DateTime::default())
+        .unix_permissions(0o644);
+    for (path, bytes) in files {
+        writer.start_file(path, options)?;
+        writer.write_all(bytes)?;
+    }
+    Ok(writer.finish()?.into_inner())
+}
+
+/// Archive du dossier d'un addon (voir [`pack`]).
+pub fn pack_folder(folder: &Path) -> Result<Vec<u8>> {
+    let mut files = Files::new();
+    read_folder(folder, Path::new(""), &mut files)?;
+    pack(&files)
+}
+
+/// Installe une archive du catalogue, qui doit bien contenir `id` en `version`.
+pub(crate) fn install_archive(data_dir: &Path, bytes: &[u8], id: &str, version: &str) -> Result<Addon> {
+    place(data_dir, read_zip(bytes)?, None, |addon| {
+        if addon.id() != id || addon.manifest.version != version {
+            bail!("l'archive contient {} {}, pas {id} {version}", addon.id(), addon.manifest.version);
+        }
+        Ok(())
+    })
+}
 
 /// Installe l'addon de `source` (dossier ou .zip) dans le profil, à la place
 /// de sa version précédente. Rien n'est changé s'il n'est pas valable.
@@ -24,6 +82,12 @@ pub fn install(data_dir: &Path, source: &Path) -> Result<Addon> {
     } else {
         read_zip(&fs::read(source).with_context(|| format!("{} illisible", source.display()))?)?
     };
+    place(data_dir, files, Some(source), |_| Ok(()))
+}
+
+/// Pose les fichiers dans le profil. `source` : d'où ils viennent, pour une
+/// installation à la main ; sinon, ils viennent du catalogue.
+fn place(data_dir: &Path, files: Files, source: Option<&Path>, check: impl FnOnce(&Addon) -> Result<()>) -> Result<Addon> {
     let root = files
         .iter()
         .filter(|(path, _)| path.file_name().is_some_and(|name| name == "addon.json"))
@@ -35,15 +99,20 @@ pub fn install(data_dir: &Path, source: &Path) -> Result<Addon> {
     let staging = dir.join(format!(".installation-{}", std::process::id()));
     let result = (|| {
         let _ = fs::remove_dir_all(&staging);
+        let files: Files =
+            files.into_iter().filter_map(|(path, bytes)| Some((path.strip_prefix(&root).ok()?.to_path_buf(), bytes))).collect();
         for (path, bytes) in &files {
-            let Ok(path) = path.strip_prefix(&root) else { continue };
             let target = staging.join(path);
             fs::create_dir_all(target.parent().unwrap_or(&staging))?;
             fs::write(target, bytes)?;
         }
+        if source.is_none() {
+            fs::write(staging.join(SEAL), seal(&files))?;
+        }
         let addon = Addon::read(&staging)?;
+        check(&addon)?;
         let target = dir.join(addon.id());
-        if source.canonicalize().ok().is_some_and(|source| target.canonicalize().is_ok_and(|target| source == target)) {
+        if source.and_then(|source| source.canonicalize().ok()).is_some_and(|source| target.canonicalize().is_ok_and(|target| source == target)) {
             bail!("cet addon est déjà dans le dossier des addons");
         }
         if target.exists() {
@@ -86,7 +155,7 @@ fn read_folder(root: &Path, relative: &Path, files: &mut Files) -> Result<()> {
     Ok(())
 }
 
-fn read_zip(bytes: &[u8]) -> Result<Files> {
+pub(crate) fn read_zip(bytes: &[u8]) -> Result<Files> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).context("archive .zip illisible")?;
     if archive.len() > MAX_FILES {
         bail!("trop de fichiers dans l'archive");
@@ -111,8 +180,6 @@ fn read_zip(bytes: &[u8]) -> Result<Files> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
-
     use super::*;
 
     const MANIFEST: &str = r#"{"id":"essai","name":"Essai","version":"1","pages":[{"matches":["https://a.fr/*"],"js":["src/a.js"]}]}"#;
@@ -135,7 +202,7 @@ mod tests {
         fs::write(&archive, zip(&[("essai-main/addon.json", MANIFEST), ("essai-main/src/a.js", "1")])).unwrap();
         let addon = install(&data, &archive).unwrap();
         assert_eq!(addon.id(), "essai");
-        assert!(crate::load(&data).0.iter().any(|addon| addon.id() == "essai" && !addon.builtin));
+        assert!(crate::load(&data).0.iter().any(|addon| addon.id() == "essai" && addon.origin == crate::Origin::User));
 
         // Nouvelle version depuis un dossier ; une version cassée ne remplace rien.
         let folder = data.join("source");

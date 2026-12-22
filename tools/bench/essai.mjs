@@ -19,7 +19,7 @@ const LIMITS = { processus: 60, memoire: 5000, libre: 2500 };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 function newProfile() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'titanfox-essai-'));
-  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ restore_session: false, check_updates: false, background_prompt_done: true, ...JSON.parse(settings) }));
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ restore_session: false, check_updates: false, addons_auto_update: false, background_prompt_done: true, ...JSON.parse(settings) }));
   return dir;
 }
 let pages = 0, requests = 0, firstPage = 0;

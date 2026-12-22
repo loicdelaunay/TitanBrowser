@@ -19,9 +19,24 @@ comme dans les applications web installées (PWA).
 Un addon installé peut lire et modifier les pages qu'il vise, y compris ce que
 vous y tapez. **N'installez que ceux en qui vous avez confiance.**
 
-### Installer
+### Catalogue et mises à jour
 
-Un addon se partage en archive `.zip` : *Installer un .zip…*. Sur ordinateur,
+TitanFox lit le [catalogue](catalogue/v1/index.json) de ce dépôt : *Réglages ›
+Addons* montre les addons à installer. Ceux qui en viennent, et ceux livrés
+avec TitanFox, se mettent à jour tout seuls (au démarrage, puis toutes les six
+heures) ; ça se coupe au même endroit. L'archive téléchargée est comparée à
+l'empreinte du catalogue avant d'être installée.
+
+Un addon installé à la main, ou que vous avez modifié, n'est jamais remplacé.
+
+Chaque version a son archive dans `catalogue/v1/<addon>/<version>.zip` et n'est
+plus modifiée ensuite : pour revenir en arrière, installez l'ancienne archive.
+Vous pouvez aussi héberger votre propre catalogue et donner son adresse dans
+les réglages.
+
+### Installer à la main
+
+Un addon se partage aussi en archive `.zip` : *Installer un .zip…*. Sur ordinateur,
 on peut aussi choisir directement son dossier. Rechargez ensuite les pages concernées.
 
 ### Livré avec TitanFox

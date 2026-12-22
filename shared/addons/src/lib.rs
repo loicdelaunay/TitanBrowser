@@ -8,6 +8,7 @@
 //! renvoyée.
 
 mod builtin;
+pub mod catalogue;
 mod host;
 mod install;
 pub mod manifest;
@@ -22,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 pub use host::{Action, FetchRequest, MESSAGE_PREFIX, Storage};
-pub use install::{install, remove};
+pub use install::{install, pack_folder, remove};
 pub use manifest::{Manifest, Setting, SettingKind};
 
 const RUNTIME: &str = include_str!("../assets/runtime.js");
@@ -42,17 +43,29 @@ pub struct State {
 
 pub type States = BTreeMap<String, State>;
 
+/// D'où vient un addon.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Origin {
+    /// Livré avec TitanFox.
+    Builtin,
+    /// Installé ou mis à jour depuis le catalogue, tel quel.
+    Catalogue,
+    /// Installé à la main, ou modifié : jamais mis à jour tout seul.
+    User,
+}
+
 #[derive(Clone, Debug)]
 pub struct Addon {
     pub manifest: Manifest,
-    /// Livré avec TitanFox (sinon, dans le profil).
-    pub builtin: bool,
+    pub origin: Origin,
+    /// Un addon du même identifiant est livré avec TitanFox.
+    pub bundled: bool,
     pub folder: Option<PathBuf>,
     files: HashMap<String, String>,
 }
 
 impl Addon {
-    fn new(manifest: &str, builtin: bool, folder: Option<PathBuf>, read: impl Fn(&str) -> Result<String>) -> Result<Self> {
+    fn new(manifest: &str, origin: Origin, folder: Option<PathBuf>, read: impl Fn(&str) -> Result<String>) -> Result<Self> {
         let manifest = Manifest::parse(manifest)?;
         let mut files = HashMap::new();
         for name in manifest.pages.iter().flat_map(|page| page.js.iter().chain(&page.css)) {
@@ -60,7 +73,7 @@ impl Addon {
                 files.insert(name.clone(), read(name).with_context(|| format!("fichier {name}"))?);
             }
         }
-        Ok(Self { manifest, builtin, folder, files })
+        Ok(Self { manifest, origin, bundled: origin == Origin::Builtin, folder, files })
     }
 
     /// Lit l'addon du dossier `folder`.
@@ -74,7 +87,13 @@ impl Addon {
             fs::read_to_string(&path).context("texte UTF-8 attendu")
         };
         let manifest = read("addon.json")?;
-        Self::new(&manifest, false, Some(folder.to_owned()), read)
+        let origin = if install::is_sealed(folder) { Origin::Catalogue } else { Origin::User };
+        Self::new(&manifest, origin, Some(folder.to_owned()), read)
+    }
+
+    /// Peut-il être retiré ? Un addon livré se coupe seulement.
+    pub fn removable(&self) -> bool {
+        self.origin == Origin::User || (self.origin == Origin::Catalogue && !self.bundled)
     }
 
     pub fn id(&self) -> &str {
@@ -112,8 +131,17 @@ pub fn load(data_dir: &Path) -> (Vec<Addon>, Vec<(String, String)>) {
     folders.sort();
     for folder in folders {
         match Addon::read(&folder) {
-            Ok(addon) => {
-                addons.retain(|other| other.id() != addon.id());
+            Ok(mut addon) => {
+                if let Some(at) = addons.iter().position(|other| other.id() == addon.id()) {
+                    // TitanFox mis à jour livre plus récent que la copie du catalogue.
+                    let stale = addon.origin == Origin::Catalogue
+                        && !catalogue::is_newer(&addon.manifest.version, &addons[at].manifest.version);
+                    if stale {
+                        continue;
+                    }
+                    addon.bundled = true;
+                    addons.remove(at);
+                }
                 addons.push(addon);
             },
             Err(error) => {
@@ -309,7 +337,7 @@ mod tests {
     use super::*;
 
     fn addon(json: Value, files: &[(&str, &str)]) -> Addon {
-        Addon::new(&json.to_string(), false, None, |name| {
+        Addon::new(&json.to_string(), Origin::User, None, |name| {
             files.iter().find(|(file, _)| *file == name).map(|(_, text)| (*text).to_owned()).context("absent")
         })
         .unwrap()
@@ -323,7 +351,7 @@ mod tests {
     fn builtin_addons_are_valid() {
         let (addons, errors) = load(Path::new("/dossier/absent"));
         assert!(errors.is_empty());
-        assert!(addons.iter().any(|addon| addon.id() == "youtube-music" && addon.builtin));
+        assert!(addons.iter().any(|addon| addon.id() == "youtube-music" && addon.origin == Origin::Builtin));
     }
 
     #[test]

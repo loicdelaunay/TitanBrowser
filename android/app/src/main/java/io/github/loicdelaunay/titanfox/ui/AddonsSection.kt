@@ -48,7 +48,7 @@ internal data class AddonInfo(
     val version: String,
     val description: String = "",
     val author: String = "",
-    val builtin: Boolean = false,
+    val removable: Boolean = false,
     val enabled: Boolean = true,
     val supported: Boolean = true,
     val settings: List<AddonSetting> = emptyList(),
@@ -71,6 +71,13 @@ internal data class AddonSetting(
     @Serializable
     data class Option(val value: String, val label: String)
 }
+
+/** Addon du catalogue. */
+@Serializable
+internal data class CatalogueEntry(val id: String, val name: String, val version: String, val description: String = "")
+
+@Serializable
+internal data class CatalogueView(val available: List<CatalogueEntry> = emptyList(), val updates: List<CatalogueEntry> = emptyList())
 
 /** Réglages › Addons : activer, régler, installer, retirer. */
 @Composable
@@ -96,6 +103,38 @@ internal fun AddonsSection(model: AppModel, s: AppSettings, update: ((AppSetting
             model.browser.updatePageScripts()
         }
     }
+
+    val titanfox = model.updater.currentVersion
+    var busy by remember { mutableStateOf(false) }
+    // Changé à chaque lecture du catalogue ou installation.
+    val catalogue = remember(version, busy) {
+        runCatching { JSON.decodeFromString<CatalogueView?>(addons?.catalogue(titanfox) ?: "null") }.getOrNull()
+    }
+
+    /** Fait `work` hors du fil de l'interface, puis montre son message. */
+    fun background(work: () -> String?) {
+        if (busy || addons == null) return
+        busy = true
+        scope.launch {
+            val message = withContext(Dispatchers.IO) {
+                try {
+                    work()
+                } catch (error: CoreException.Failed) {
+                    error.detail
+                }
+            }
+            busy = false
+            refresh()
+            message?.let { model.browser.messages.tryEmit(it) }
+        }
+    }
+
+    fun readCatalogue() = background {
+        val changed = addons?.readCatalogue(s.addonsCatalogue, titanfox, s.addonsAutoUpdate).orEmpty()
+        if (changed.isEmpty()) null else "Mis à jour : ${changed.joinToString()}."
+    }
+
+    fun install(entry: CatalogueEntry) = background { "« ${addons?.installFromCatalogue(entry.id)} » installé. Rechargez ses sites pour le voir." }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null || addons == null) return@rememberLauncherForActivityResult
@@ -126,7 +165,39 @@ internal fun AddonsSection(model: AppModel, s: AppSettings, update: ((AppSetting
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         ActionRow("Installer un addon", "Archive .zip", R.drawable.ic_add) { picker.launch("*/*") }
+        SwitchRow(
+            "Mettre à jour automatiquement",
+            "Les addons livrés ou venus du catalogue. Un addon installé à la main n'est jamais remplacé.",
+            s.addonsAutoUpdate,
+        ) { v -> update { it.copy(addonsAutoUpdate = v) } }
         list.errors.forEach { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+    }
+
+    Group("Catalogue") {
+        val status = when {
+            busy -> "Lecture en cours…"
+            catalogue == null -> "Addons publiés avec TitanFox, sur GitHub."
+            catalogue.available.isEmpty() && catalogue.updates.isEmpty() -> "Rien de nouveau : vous avez déjà tous les addons du catalogue."
+            else -> null
+        }
+        status?.let {
+            Text(it, Modifier.padding(horizontal = 16.dp, vertical = 12.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        catalogue?.updates?.forEach { entry -> ActionRow("Mettre à jour ${entry.name}", "Version ${entry.version}", R.drawable.ic_update) { install(entry) } }
+        catalogue?.available?.forEach { entry -> ActionRow("Installer ${entry.name} ${entry.version}", entry.description, R.drawable.ic_download) { install(entry) } }
+        ActionRow("Rechercher des addons", null, R.drawable.ic_refresh) { readCatalogue() }
+        var address by remember(s.addonsCatalogue) { mutableStateOf(s.addonsCatalogue) }
+        OutlinedTextField(
+            address,
+            { typed ->
+                address = typed.trim()
+                update { it.copy(addonsCatalogue = address) }
+            },
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            label = { Text("Autre catalogue") },
+            supportingText = { Text("Adresse d'un index.json ; vide : celui de TitanFox") },
+            singleLine = true,
+        )
     }
 
     list.addons.forEach { addon ->
@@ -153,7 +224,7 @@ internal fun AddonsSection(model: AppModel, s: AppSettings, update: ((AppSetting
                     }
                 }
             }
-            if (!addon.builtin) {
+            if (addon.removable) {
                 ActionRow("Retirer", null, R.drawable.ic_delete, MaterialTheme.colorScheme.error) {
                     val result = runCatching { addons?.remove(addon.id) }
                     update { it.copy(addons = kotlinx.serialization.json.JsonObject(it.addons - addon.id)) }

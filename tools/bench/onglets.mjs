@@ -18,7 +18,7 @@ const [exe, part = 'chargement', captures = 'essai-onglets'] = process.argv.slic
 const PORT = 47811;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'titanfox-onglets-'));
-fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ restore_session: false, check_updates: false, background_prompt_done: true, mcp_enabled: true, mcp_port: PORT,
+fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ restore_session: false, check_updates: false, addons_auto_update: false, background_prompt_done: true, mcp_enabled: true, mcp_port: PORT,
   // Les fenêtres de la partie « chargement » s'ouvrent sans geste.
   popup_level: part === 'chargement' ? 'ads' : 'suspicious',
   user_filters: ['||pub.localhost^$popup'],

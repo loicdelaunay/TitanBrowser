@@ -20,6 +20,7 @@ use crate::ui::{card, chip, divider, filled_button, icon, icon_button, segmented
 pub(super) const PRIVACY_CATEGORY: usize = 5;
 pub(super) const FEATURES_CATEGORY: usize = 6;
 pub(super) const BOOKMARKS_CATEGORY: usize = 7;
+const ADDONS_CATEGORY: usize = 11;
 pub(super) const SYNC_CATEGORY: usize = 14;
 
 /// Un réglage : libellé, description et commande.
@@ -2461,9 +2462,13 @@ impl Browser {
                 .rounded_full()
                 .label_large()
                 .text_color(content)
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     this.settings_category = index;
                     this.settings_search.update(cx, |input, cx| input.set_text("", cx));
+                    // Catalogue lu une première fois en ouvrant la page.
+                    if index == ADDONS_CATEGORY {
+                        this.first_catalogue_read(window, cx);
+                    }
                     if index == SYNC_CATEGORY
                         && let Some(hub) = crate::sync::hub::hub(cx)
                     {

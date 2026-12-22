@@ -4,10 +4,12 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use gpui::{ClickEvent, Context, Div, Window, div, prelude::*, px};
 use serde_json::Value;
-use titanfox_addons::{Action, Addon, Context as AddonContext, Registry, SettingKind, Storage};
+use titanfox_addons::catalogue::{Catalogue, DEFAULT_URL, Entry};
+use titanfox_addons::{Action, Addon, Context as AddonContext, Origin, Registry, SettingKind, Storage};
 use titanfox_ipc::{SiteDarkMode, SiteDarkRule, ShellMsg, TabId};
 
 use super::overlay::{MenuEntry, MenuItem};
@@ -57,7 +59,22 @@ pub(super) struct AddonsState {
     /// Réglages dépliés dans la page des réglages.
     expanded: Option<String>,
     message: Option<(bool, String)>,
+    /// Dernier catalogue lu.
+    catalogue: Option<Arc<Catalogue>>,
+    /// Lecture du catalogue ou installation en cours.
+    busy: bool,
+    _poll: Option<gpui::Task<()>>,
 }
+
+/// Version de TitanFox, pour les addons qui en demandent une.
+const TITANFOX: &str = env!("CARGO_PKG_VERSION");
+/// Dernière lecture du catalogue (base, table `kv`).
+const LAST_CHECK: &str = "addons.last_check";
+/// Entre deux recherches automatiques, en secondes.
+const CHECK_EVERY: i64 = 6 * 3600;
+/// La recherche n'alourdit pas le démarrage.
+const CHECK_DELAY: Duration = Duration::from_secs(30);
+const POLL: Duration = Duration::from_secs(20 * 60);
 
 /// Données des addons, communes à toutes les fenêtres.
 fn storage(data_dir: &Path) -> Arc<Storage> {
@@ -212,6 +229,164 @@ impl Browser {
             .collect()
     }
 
+    // --- Catalogue ---------------------------------------------------------
+
+    /// Fenêtre principale : cherche les nouvelles versions des addons un peu
+    /// après le démarrage, puis toutes les six heures.
+    pub(super) fn start_addon_checks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.addons._poll = Some(cx.spawn_in(window, async move |this, cx| {
+            let mut wait = CHECK_DELAY;
+            loop {
+                cx.background_executor().timer(wait).await;
+                wait = POLL;
+                let alive = this.update_in(cx, |this, window, cx| {
+                    let last = this
+                        .store
+                        .as_ref()
+                        .and_then(|store| store.get_value(LAST_CHECK).ok().flatten())
+                        .and_then(|value| value.parse::<i64>().ok())
+                        .unwrap_or(0);
+                    let now = super::now();
+                    if this.settings.settings.addons_auto_update && (now < last || now - last >= CHECK_EVERY) {
+                        this.read_catalogue(window, cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// Lit le catalogue (GitHub par défaut) et, si c'est réglé ainsi, met à
+    /// jour les addons qui en viennent.
+    pub(super) fn read_catalogue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = &self.settings.settings;
+        let (url, update) = (settings.addons_catalogue.clone(), settings.addons_auto_update);
+        let (installed, data_dir) = (self.addons.list.clone(), self.profile.data_dir.clone());
+        self.catalogue_task(window, cx, move || {
+            let catalogue = Catalogue::fetch(&url)?;
+            let changed =
+                if update { catalogue.update_all(&installed, &data_dir, std::env::consts::OS, TITANFOX) } else { Vec::new() };
+            Ok((Some(catalogue), changed))
+        });
+    }
+
+    /// Installe ou met à jour un addon du catalogue.
+    fn install_from_catalogue(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(catalogue) = self.addons.catalogue.clone() else { return };
+        let data_dir = self.profile.data_dir.clone();
+        self.catalogue_task(window, cx, move || Ok((None, vec![catalogue.install(&entry, &data_dir)])));
+    }
+
+    /// Fait `work` hors du fil d'interface : un catalogue lu, et les addons
+    /// installés ou mis à jour.
+    fn catalogue_task(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce() -> anyhow::Result<(Option<Catalogue>, Vec<anyhow::Result<Addon>>)> + Send + 'static,
+    ) {
+        if self.addons.busy {
+            return;
+        }
+        self.addons.busy = true;
+        self.addons.message = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { work() }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.addons.busy = false;
+                match result {
+                    Ok((catalogue, changed)) => {
+                        if let Some(catalogue) = catalogue {
+                            this.addons.catalogue = Some(Arc::new(catalogue));
+                            this.with_store(|store| store.set_value(LAST_CHECK, &super::now().to_string()));
+                        }
+                        let mut done = Vec::new();
+                        for addon in changed {
+                            match addon {
+                                Ok(addon) => done.push(format!("{} {}", addon.manifest.name, addon.manifest.version)),
+                                Err(error) => {
+                                    log::warn!("catalogue des addons : {error:#}");
+                                    this.addons.message = Some((false, format!("{error:#}")));
+                                },
+                            }
+                        }
+                        if !done.is_empty() {
+                            log::info!("addons installés : {}", done.join(", "));
+                            this.addons.message = Some((true, format!("Installé : {}. Rechargez les pages concernées.", done.join(", "))));
+                            this.addons_changed(window, cx);
+                        }
+                    },
+                    Err(error) => {
+                        log::warn!("catalogue des addons : {error:#}");
+                        this.addons.message = Some((false, format!("Catalogue indisponible : {error:#}")));
+                    },
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn first_catalogue_read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.addons.catalogue.is_none() {
+            self.read_catalogue(window, cx);
+        }
+    }
+
+    /// Adresse du catalogue saisie dans les réglages ; vide : celle de TitanFox.
+    pub(super) fn save_catalogue_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.addon_catalogue_input.read(cx).text().trim().to_owned();
+        let url = if typed.is_empty() { DEFAULT_URL.to_owned() } else { typed };
+        self.addon_catalogue_input.update(cx, |input, cx| input.set_text(url.clone(), cx));
+        self.update_settings(cx, |s| s.addons_catalogue = url);
+        self.addons.catalogue = None;
+        self.read_catalogue(window, cx);
+    }
+
+    /// Ligne « Catalogue » : les addons proposés, pas encore installés.
+    fn catalogue_row(&self, theme: &Theme, cx: &mut Context<Self>) -> Row {
+        let mut list = div().w_full().flex().flex_col().gap(px(8.));
+        let status = if self.addons.busy {
+            Some("Lecture du catalogue…")
+        } else if let Some(catalogue) = &self.addons.catalogue {
+            let available = catalogue.available(&self.addons.list, std::env::consts::OS, TITANFOX);
+            for (index, entry) in available.iter().enumerate() {
+                let chosen = (*entry).clone();
+                list = list.child(
+                    div()
+                        .p(px(14.))
+                        .rounded(shape::MEDIUM)
+                        .bg(theme.surface_container_high)
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().body_large().text_color(theme.on_surface).child(format!("{} {}", entry.name, entry.version)))
+                                .child(div().body_small().text_color(theme.on_surface_variant).child(entry.description.clone())),
+                        )
+                        .child(filled_button(("addon-get", index), "Installer", theme).on_click(cx.listener(
+                            move |this, _: &ClickEvent, window, cx| this.install_from_catalogue(chosen.clone(), window, cx),
+                        ))),
+                );
+            }
+            available.is_empty().then_some("Rien de nouveau : vous avez déjà tous les addons du catalogue.")
+        } else {
+            Some("Pas encore lu.")
+        };
+        let refresh = text_button("addon-catalogue-refresh", "Rechercher des addons et des mises à jour", theme.primary)
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.read_catalogue(window, cx)));
+        let list = list
+            .children(status.map(|text| div().body_medium().text_color(theme.on_surface_variant).child(text)))
+            .child(div().flex().child(refresh));
+        Row::new("Catalogue", "Addons publiés avec TitanFox, sur GitHub.").keywords("telecharger decouvrir addon github catalogue").wide(list)
+    }
+
     // --- Réglages › Addons -------------------------------------------------
 
     /// Choisit un addon à installer : son archive .zip, ou son dossier.
@@ -291,6 +466,15 @@ impl Browser {
                 )
                 .keywords("addon module extension script style site personnaliser youtube music paroles")
                 .wide(list),
+                self.catalogue_row(theme, cx),
+                Row::new(
+                    "Mettre à jour les addons automatiquement",
+                    "Au démarrage, puis toutes les six heures. Un addon installé à la main, ou que vous avez modifié, n'est jamais remplacé.",
+                )
+                .keywords("mise a jour addon automatique")
+                .control(switch("addons-auto-update", self.settings.settings.addons_auto_update, theme).on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| this.update_settings(cx, |s| s.addons_auto_update = !s.addons_auto_update),
+                ))),
                 Row::new(
                     "Ajouter un addon",
                     "Un addon peut lire et modifier les pages qu'il vise : n'installez que ceux de confiance. Pour en écrire \
@@ -299,7 +483,34 @@ impl Browser {
                 .keywords("installer zip dossier creer developper")
                 .wide(actions),
             ],
-            advanced: vec![],
+            advanced: vec![
+                Row::new(
+                    "Adresse du catalogue",
+                    "Fichier index.json lu par TitanFox. Laissez vide pour revenir au catalogue de TitanFox.",
+                )
+                .keywords("catalogue addon source url depot")
+                .wide(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .h(px(36.))
+                                .px(px(12.))
+                                .flex()
+                                .items_center()
+                                .rounded_full()
+                                .bg(theme.surface_container_highest)
+                                .child(self.addon_catalogue_input.clone()),
+                        )
+                        .child(filled_button("addon-catalogue-save", "Enregistrer", theme).on_click(
+                            cx.listener(|this, _: &ClickEvent, window, cx| this.save_catalogue_url(window, cx)),
+                        )),
+                ),
+            ],
         }
     }
 
@@ -310,11 +521,14 @@ impl Browser {
         let (id, enabled) = (addon.id().to_owned(), addon.enabled(states));
         let expanded = self.addons.expanded.as_deref() == Some(addon.id());
         let supported = manifest.supports(std::env::consts::OS);
-        let origin = if addon.builtin { "livré avec TitanFox".to_owned() } else { manifest.author.clone() };
+        let origin = match addon.origin {
+            Origin::Builtin => "livré avec TitanFox".to_owned(),
+            Origin::Catalogue => "du catalogue".to_owned(),
+            Origin::User if manifest.author.is_empty() => "installé à la main".to_owned(),
+            Origin::User => format!("installé à la main · {}", manifest.author),
+        };
         let mut detail = vec![format!("Version {}", manifest.version)];
-        if !origin.is_empty() {
-            detail.push(origin);
-        }
+        detail.push(origin);
         if !supported {
             detail.push("pas prévu pour cet ordinateur".into());
         }
@@ -348,7 +562,16 @@ impl Browser {
                 },
             )));
         }
-        if !addon.builtin {
+        // Mise à jour connue mais pas faite : automatique coupée, ou échec.
+        let update = self.addons.catalogue.as_ref().filter(|_| !self.addons.busy).and_then(|catalogue| {
+            catalogue.updates(std::slice::from_ref(addon), std::env::consts::OS, TITANFOX).first().map(|entry| (*entry).clone())
+        });
+        if let Some(entry) = update {
+            head = head.child(text_button(("addon-update", index), format!("Mettre à jour ({})", entry.version), theme.primary).on_click(
+                cx.listener(move |this, _: &ClickEvent, window, cx| this.install_from_catalogue(entry.clone(), window, cx)),
+            ));
+        }
+        if addon.removable() {
             let removed = addon.clone();
             head = head.child(icon_button(("addon-remove", index), Icon::Delete, theme).tooltip(crate::ui::tooltip("Retirer")).on_click(
                 cx.listener(move |this, _: &ClickEvent, window, cx| {

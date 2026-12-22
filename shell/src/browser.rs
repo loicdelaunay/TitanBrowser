@@ -564,6 +564,7 @@ pub struct Browser {
     settings_search: Entity<TextInput>,
     /// Adresse d'une liste de filtres à ajouter (réglages du bloqueur).
     filter_list_input: Entity<TextInput>,
+    addon_catalogue_input: Entity<TextInput>,
     /// Nouvelle règle de « Mes filtres ».
     user_filter_input: Entity<TextInput>,
     page_data: PageData,
@@ -810,6 +811,12 @@ impl Browser {
         let new_tab_search =
             cx.new(|cx| TextInput::new("Rechercher sur le Web ou saisir une adresse", window, cx));
         let settings_search = cx.new(|cx| TextInput::new("Rechercher un réglage", window, cx));
+        let catalogue_url = settings.settings.addons_catalogue.clone();
+        let addon_catalogue_input = cx.new(|cx| {
+            let mut input = TextInput::new("https://… index.json d'un catalogue", window, cx);
+            input.set_text(catalogue_url, cx);
+            input
+        });
         let filter_list_input = cx.new(|cx| TextInput::new("https://… adresse d'une liste de filtres", window, cx));
         let user_filter_input =
             cx.new(|cx| TextInput::new("||pub.exemple.fr^   ·   exemple.fr##.bandeau   ·   ||site.fr^$document", window, cx));
@@ -847,6 +854,11 @@ impl Browser {
             cx.subscribe_in(&download_input, window, |this, _, event, window, cx| {
                 if let TextInputEvent::Submit(_) = event {
                     this.add_download_from_input(window, cx);
+                }
+            }),
+            cx.subscribe_in(&addon_catalogue_input, window, |this, _, event, window, cx| {
+                if matches!(event, TextInputEvent::Submit(_)) {
+                    this.save_catalogue_url(window, cx);
                 }
             }),
             cx.subscribe_in(&filter_list_input, window, |this, _, event, _, cx| {
@@ -939,6 +951,7 @@ impl Browser {
             web_apps: Vec::new(),
             settings_search,
             filter_list_input,
+            addon_catalogue_input,
             user_filter_input,
             page_data: PageData::default(),
             confirm_clear_history: false,
@@ -1068,6 +1081,7 @@ impl Browser {
                     this.start_mcp(window, cx);
                     this.show_whats_new();
                     this.start_update_checks(window, cx);
+                this.start_addon_checks(window, cx);
                     this.refresh_launch_at_login();
                     platform::refresh_default_browser_registration();
                 },

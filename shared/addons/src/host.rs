@@ -248,7 +248,7 @@ mod tests {
         let manifest = json!({ "id": "essai", "name": "E", "version": "1", "private": true, "hosts": ["api.a.fr"],
             "pages": [{ "matches": ["https://a.fr/*"] }],
             "settings": [{ "key": "force", "type": "number", "label": "F", "default": 1, "max": 5 }] });
-        let addon = Addon::new(&manifest.to_string(), false, None, |_| bail!("absent")).unwrap();
+        let addon = Addon::new(&manifest.to_string(), crate::Origin::User, None, |_| bail!("absent")).unwrap();
         let context = Context { platform: "windows".into(), app: false, private };
         let dir = std::env::temp_dir().join(format!("titanfox-addons-{}", crate::secret()));
         (Registry::new(&[addon], &States::new(), context, None), Storage::new(&dir), dir)

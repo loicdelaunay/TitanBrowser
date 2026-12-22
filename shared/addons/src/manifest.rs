@@ -23,6 +23,9 @@ pub struct Manifest {
     /// Plateformes visées (`windows`, `macos`, `android`, `linux`) ; vide : toutes.
     #[serde(default)]
     pub platforms: Vec<String>,
+    /// Version de TitanFox nécessaire ; vide : toutes.
+    #[serde(default)]
+    pub min_titanfox: String,
     /// Actif aussi en navigation privée.
     #[serde(default)]
     pub private: bool,
@@ -232,6 +235,9 @@ impl Manifest {
         }
         if self.name.trim().is_empty() || self.version.trim().is_empty() {
             bail!("« name » et « version » sont obligatoires");
+        }
+        if !self.version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-')) {
+            bail!("« version » : chiffres et points, par exemple \"1.2\"");
         }
         let patterns = self.pages.iter().flat_map(|page| page.matches.iter().chain(&page.exclude));
         for text in patterns.chain(self.sites.iter().flat_map(|site| &site.matches)) {

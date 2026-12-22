@@ -20,8 +20,9 @@ JSON strict (ni commentaires, ni virgule finale).
 |---|---|---|---|
 | `id` | texte | oui | 2 à 64 caractères : `a-z`, `0-9`, `-`, commence par une lettre. Change d'`id` = autre addon |
 | `name` | texte | oui | Nom affiché |
-| `version` | texte | oui | Par exemple `"1.0"` |
+| `version` | texte | oui | Chiffres et points : `"1.0"`, `"1.10"` (plus récent que `"1.9"`) |
 | `description`, `author`, `homepage` | texte | non | Affichés |
+| `min_titanfox` | texte | non | Version de TitanFox nécessaire, par exemple `"0.6.0"` : le catalogue ne propose pas l'addon aux versions plus anciennes |
 | `platforms` | liste | non | Parmi `windows`, `macos`, `android`, `linux`. Absente : toutes |
 | `private` | booléen | non | Agit aussi en navigation privée. Défaut `false` |
 | `pages` | liste | non | Code et styles par adresse (voir plus bas) |
@@ -236,6 +237,14 @@ body { background: #f6f3ec !important; color: #2b2a28 !important; }
 
 Pour livrer un addon avec TitanFox : son dossier dans `addons/<id>/`, ses fichiers
 dans la liste `ADDONS` de `shared/addons/src/builtin.rs`, et son code en français.
+
+Pour le publier dans le catalogue (avec ou sans l'inclure dans TitanFox) :
+`cargo run -p titanfox-addons --example catalogue`. La commande crée
+`addons/catalogue/v1/<id>/<version>.zip` et réécrit `index.json` ; une version déjà
+publiée ne change plus, augmente `version` à chaque modification. Le catalogue est lu
+sur la branche `main` du dépôt. Un addon qui utilise une nouveauté de TitanFox doit
+le dire avec `min_titanfox`.
+
 Essai automatique, avec le vrai côté navigateur :
 `cargo build -p titanfox-addons --example pont && node shared/addons/tests/essai.mjs`.
 
@@ -244,5 +253,6 @@ Essai automatique, avec le vrai côté navigateur :
 | `shared/addons/src/manifest.rs` | Lecture et contrôle d'`addon.json` |
 | `shared/addons/assets/runtime.js` | L'objet `titan` |
 | `shared/addons/src/host.rs` | Stockage, requêtes, messages des pages |
+| `shared/addons/src/catalogue.rs` | Catalogue : lecture, vérification, mises à jour |
 | `shell/src/browser/addons.rs` | Ordinateur : réglages, menus, `browser` |
 | `shared/core-ffi/src/addons.rs`, `android/…/AddonsSection.kt` | Android |

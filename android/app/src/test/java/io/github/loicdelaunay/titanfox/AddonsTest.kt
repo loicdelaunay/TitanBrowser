@@ -64,6 +64,9 @@ class AddonsTest {
         }
         assertEquals("Essai 2", addons.install(zip.path))
         assertTrue(addons.filters().contains("||pub.test^"))
+        // Catalogue injoignable : une erreur lisible, rien ne change.
+        assertTrue(runCatching { addons.readCatalogue("http://127.0.0.1:9/index.json", "0.5.17", true) }.isFailure)
+        assertEquals("null", addons.catalogue("0.5.17"))
         addons.remove("essai")
         assertFalse(addons.list().contains("essai"))
         dir.deleteRecursively()

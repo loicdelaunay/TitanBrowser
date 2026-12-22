@@ -89,6 +89,7 @@ Pour que les éléments flottants du shell GPUI (menus contextuels, panneau Bouc
 Un addon = `addon.json` et des fichiers JS/CSS, livré (`addons/`, inclus dans le programme) ou installé dans `<données>/addons/<id>/`. Référence : `addons/README-IA.md`.
 - `titanfox-addons` fait tout ce qui est commun : lecture et contrôle, script de chaque document (`assets/runtime.js`, un script par addon), stockage (`<données>/addons-data/<id>.json`), requêtes, installation. Android l'utilise par `shared/core-ffi/src/addons.rs`.
 - Shell → moteur : `ShellMsg::SetAddons { scripts, live }`. Page → shell : `EngineMsg::AddonMessage`, vérifié par `Registry::handle` (secret propre à l'addon, adresse de la page) ; réponse par `EvalJs`.
+- Catalogue (`shared/addons/src/catalogue.rs`) : `addons/catalogue/v1/index.json` sur `main`, empreinte SHA-256 de chaque archive. `v1` est la version du format. Un addon du catalogue est scellé (`.catalogue`, empreinte de ses fichiers) : modifié, il n'est plus mis à jour. Un addon livré plus récent que sa copie du catalogue la remplace.
 - Choix de l'utilisateur : `settings.json`, clé `addons`, partagée entre les fenêtres et synchronisée.
 - Clé `browser` : superposée aux réglages (`effective_settings`), jamais enregistrée, limitée à la liste `OVERRIDABLE` de `shell/src/browser/addons.rs`.
 - Essai : `shared/addons/tests/essai.mjs` (Chromium, vrai côté Rust, fausse page YouTube Music), lancé par la CI.

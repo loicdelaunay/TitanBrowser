@@ -1,0 +1,14 @@
+{
+  "addons": [
+    {
+      "author": "TitanFox",
+      "description": "Sans publicité, avec un grand lecteur : pochette, paroles synchronisées et fond aux couleurs du morceau.",
+      "file": "youtube-music/1.0.zip",
+      "id": "youtube-music",
+      "name": "YouTube Music",
+      "sha256": "df0ea825a53e0235bf1836e818672a9f8aae54d1076d5823cd1d0a57ca94bb79",
+      "version": "1.0"
+    }
+  ],
+  "format": 1
+}

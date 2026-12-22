@@ -1,6 +1,6 @@
 //! Addons livrés avec TitanFox, inclus dans le programme.
 
-use crate::Addon;
+use crate::{Addon, Origin};
 
 macro_rules! files {
     ($folder:literal: $($name:literal),+ $(,)?) => {
@@ -17,7 +17,7 @@ pub fn all() -> Vec<Addon> {
             let read = |name: &str| {
                 files.iter().find(|(file, _)| *file == name).map(|(_, text)| (*text).to_owned()).ok_or_else(|| anyhow::anyhow!("absent"))
             };
-            read("addon.json").and_then(|manifest| Addon::new(&manifest, true, None, read)).ok()
+            read("addon.json").and_then(|manifest| Addon::new(&manifest, Origin::Builtin, None, read)).ok()
         })
         .collect()
 }

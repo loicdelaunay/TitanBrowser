@@ -442,6 +442,10 @@ pub struct Settings {
     pub user_filters: Vec<String>,
     /// Addons de TitanFox : actifs ou non, et leurs réglages.
     pub addons: titanfox_addons::States,
+    /// Met à jour tout seul les addons livrés ou venus du catalogue.
+    pub addons_auto_update: bool,
+    /// Adresse du catalogue des addons (par défaut, celui de TitanFox sur GitHub).
+    pub addons_catalogue: String,
     /// Fenêtres et onglets que les pages peuvent ouvrir.
     pub popup_level: titanfox_ipc::PopupLevel,
     /// Sites autorisés à ouvrir toutes leurs fenêtres.
@@ -534,6 +538,8 @@ impl Default for Settings {
             web_payments: false,
             user_filters: Vec::new(),
             addons: titanfox_addons::States::new(),
+            addons_auto_update: true,
+            addons_catalogue: titanfox_addons::catalogue::DEFAULT_URL.to_owned(),
             popup_level: titanfox_ipc::PopupLevel::default(),
             popup_sites: Vec::new(),
             download_segments: 8,

@@ -77,6 +77,23 @@ class TitanFoxApp : Application() {
                 if (withContext(Dispatchers.Default) { content.apply(s) }) browser.updatePageScripts()
             }
         }
+        // Addons : nouvelles versions cherchées un peu après le démarrage, puis toutes les six heures.
+        scope.launch {
+            delay(30_000)
+            while (true) {
+                val s = settings.current
+                if (s.addonsAutoUpdate) {
+                    val changed = withContext(Dispatchers.IO) {
+                        runCatching { content.addons?.readCatalogue(s.addonsCatalogue, updater.currentVersion, true) }.getOrNull().orEmpty()
+                    }
+                    if (changed.isNotEmpty()) {
+                        withContext(Dispatchers.Default) { content.apply(settings.current) }
+                        browser.updatePageScripts()
+                    }
+                }
+                delay(6 * 3_600_000L)
+            }
+        }
         // Plage horaire du mode sombre : vérifiée chaque minute.
         scope.launch {
             while (true) {
