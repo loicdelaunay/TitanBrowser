@@ -115,6 +115,16 @@ La couleur du site actif teinte légèrement, d'une couleur unie, le cadre de la
 
 ---
 
+### Mots de passe (`shell/src/passwords/`, ordinateur)
+
+- Coffre : `<données>/passwords.db`, à part de `titanfox.db`. Chaque enregistrement est scellé seul et en entier (AES-256-GCM, nonce aléatoire, taille arrondie) ; les données authentifiées portent version, coffre, genre et numéro. Clé de 32 octets protégée par DPAPI (Windows) ou rangée dans le Trousseau (macOS) ; ailleurs, le coffre refuse de s'ouvrir. Un profil copié sur un autre ordinateur donne donc un coffre illisible : l'interface propose de le mettre de côté, sans l'effacer.
+- Pages : script `shared/pages/assets/passwords.js` (cadre principal et cadres de même origine), messages `__tf_pw:` lus par `titanfox_pages::passwords::parse` (hostiles : taille et champs vérifiés). L'origine est l'adresse que le moteur joint au message ; elle doit être celle de l'onglet (`browser/passwords_ui.rs`).
+- Remplissage : seulement au clic dans la liste dessinée par TitanFox (ignoré pendant 500 ms après son apparition), avec l'origine revérifiée trois fois : interface, moteur (`FillPassword`), page (`location.origin`, que la page ne peut pas redéfinir). `site.rs` : même schéma, hôte et port ; autres hôtes du même domaine enregistrable (liste des suffixes publics) à part, en https seulement.
+- Le script tourne dans le monde de la page : la page peut l'imiter ou le lire, mais il ne reçoit rien avant un clic. Une page piratée (XSS) sur le bon site lit, comme dans tout navigateur, ce qu'on y remplit.
+- Confirmation (afficher, copier, exporter) : Windows Hello, Touch ID ou mot de passe du Mac. Sans Windows Hello configuré, rien n'est demandé et la page le dit. Elle protège un ordinateur laissé ouvert, pas d'un programme lancé par l'utilisateur, qui peut demander la clé au système comme TitanFox.
+- Une extension de mots de passe active (`managers.rs`) met TitanFox en retrait. Pas couverts : Servo, panneaux latéraux et fenêtres popup des pages (connexions OAuth).
+- Essais : `cargo test -p titanfox passwords`, `cargo test -p titanfox-core password`, et `cargo build -p titanfox-pages --example pont_passwords && node shared/pages/tests/essai-mots-de-passe.mjs` (Chromium, faux sites).
+
 ### Synchronisation (`shell/src/sync/`, `server/`)
 - Protocole et chiffrement : [server/PROTOCOLE.md](server/PROTOCOLE.md). Le serveur C# (`server/`, .NET 10, exécutable unique élagué) ne stocke que des enregistrements chiffrés par collection, avec une révision par compte ; il prévient les appareils par WebSocket.
 - Navigateur : `crypto` (aws-lc-rs : PBKDF2, HKDF, AES-256-GCM, HMAC), `api` (ureq), `account` (compte, connexion conservée chiffrée par DPAPI dans `sync-account.bin`), `live` (WebSocket tungstenite sur rustls), `engine` (un cycle relire / appliquer / envoyer, bloquant, en arrière-plan sur sa propre connexion SQLite), `hub` (service GPUI unique : déclenchement, temps réel, compte, effets pour les fenêtres).

@@ -503,6 +503,8 @@ pub struct Settings {
     pub reader: ReaderSettings,
     /// Traduction des pages, faite sur l'ordinateur.
     pub translate: TranslateSettings,
+    /// Gestionnaire de mots de passe (le coffre est à part, chiffré).
+    pub passwords: crate::passwords::PasswordSettings,
 }
 
 /// Traduction des pages (voir `browser/translate.rs`). Langues : codes des modèles (`en`, `zh-Hans`).
@@ -605,6 +607,7 @@ impl Default for Settings {
             history_retention_days: crate::store::DEFAULT_HISTORY_RETENTION_DAYS,
             reader: ReaderSettings::default(),
             translate: TranslateSettings::default(),
+            passwords: crate::passwords::PasswordSettings::default(),
         }
     }
 }

@@ -177,6 +177,12 @@ impl TextInput {
         self
     }
 
+    /// Masque ou montre le texte (bouton « Afficher » d'un mot de passe).
+    pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
+        self.masked = masked;
+        cx.notify();
+    }
+
     /// Texte tel qu'il est dessiné (masqué pour un mot de passe).
     fn shown(&self) -> SharedString {
         if self.masked { MASK.to_string().repeat(self.content.chars().count()).into() } else { self.content.clone() }

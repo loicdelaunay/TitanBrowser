@@ -318,6 +318,7 @@ impl Core {
             shared_settings: self.shared_settings.clone(),
             // Pas d'extensions sur Android.
             extensions: None,
+            passwords: None,
             credentials,
             settings: request.settings,
             device_name: request.device_name,
@@ -475,6 +476,8 @@ impl From<Effect> for EffectDto {
             Effect::AppsChanged => Self::AppsChanged,
             // Pas d'extensions sur Android : sans effet.
             Effect::ExtensionsChanged => Self::DataChanged,
+            // Pas de coffre de mots de passe sur Android : jamais émis.
+            Effect::PasswordsChanged => Self::DataChanged,
             Effect::Open(url) => Self::Open { url },
             Effect::Close(url) => Self::Close { url },
             Effect::MirrorOpen { key, url } => Self::MirrorOpen { key, url },

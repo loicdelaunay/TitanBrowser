@@ -299,6 +299,7 @@ impl Browser {
         layers.extend(self.render_install_dialog(window, cx).map(IntoElement::into_any_element));
         layers.extend(self.render_update_toast(window, cx));
         layers.extend(self.render_popup_notice(window, cx));
+        layers.extend(self.render_password_layers(window, cx));
 
         let mut root = root.id("window-root").on_drag_move::<DraggedTab>(cx.listener(|this, _, _, cx| {
             if this.tab_drop.is_none() {
@@ -443,6 +444,7 @@ impl Browser {
             TabContent::Page(InternalPage::Downloads) => Icon::Download,
             TabContent::Page(InternalPage::Extensions) => Icon::Extension,
             TabContent::Page(InternalPage::SyncedTabs) => Icon::Cloud,
+            TabContent::Page(InternalPage::Passwords) => Icon::Key,
             TabContent::Web if tab.crashed.is_some() => Icon::Error,
             TabContent::Web if tab.hibernated => Icon::Bedtime,
             TabContent::Web => Icon::Public,

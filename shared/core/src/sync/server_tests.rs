@@ -85,7 +85,7 @@ mod devices {
 
     use crate::store::Store;
     use crate::sync::account::Credentials;
-    use crate::sync::data::{self, SharedSettings, TabEntry, TabSet};
+    use crate::sync::data::{self, PasswordItem, SharedSettings, TabEntry, TabSet};
     use crate::sync::{SyncSettings, TabsSync};
 
     /// Réglages partagés d'un appareil simulé.
@@ -114,6 +114,7 @@ mod devices {
         tabs: Option<TabSet>,
         mirror_tabs: Option<Vec<LocalTab>>,
         extensions: Option<Arc<Extensions>>,
+        passwords: Option<Arc<Passwords>>,
     }
 
     /// Extensions simulées d'un ordinateur.
@@ -143,6 +144,36 @@ mod devices {
         }
     }
 
+    /// Coffre de mots de passe simulé : identifiants et dates de suppression.
+    #[derive(Default)]
+    struct Passwords(Mutex<Vec<PasswordItem>>, Mutex<Vec<(String, i64)>>, String);
+
+    impl crate::sync::data::PasswordHost for Passwords {
+        fn name(&self) -> String {
+            format!("coffre {}", self.2)
+        }
+
+        fn list(&self) -> anyhow::Result<Vec<PasswordItem>> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+
+        fn apply(&self, item: &PasswordItem) -> anyhow::Result<()> {
+            let mut list = self.0.lock().unwrap();
+            let local = list.iter().find(|p| p.natural() == item.natural()).map(|p| p.modified);
+            let deleted = self.1.lock().unwrap().iter().find(|(natural, _)| *natural == item.natural()).map(|(_, at)| *at);
+            if data::takes_incoming(item.modified, local, deleted) {
+                list.retain(|p| p.natural() != item.natural());
+                list.push(item.clone());
+            }
+            Ok(())
+        }
+
+        fn remove(&self, item: &PasswordItem) -> anyhow::Result<()> {
+            self.0.lock().unwrap().retain(|p| p.natural() != item.natural());
+            Ok(())
+        }
+    }
+
     impl Device {
         fn new(name: &str, credentials: Credentials) -> Self {
             let dir = std::env::temp_dir().join(format!("titanfox-sync-device-{name}-{}", super::unique_login()));
@@ -156,6 +187,7 @@ mod devices {
                 tabs: None,
                 mirror_tabs: None,
                 extensions: None,
+                passwords: None,
             }
         }
 
@@ -168,6 +200,7 @@ mod devices {
                 database: self.dir.join("titanfox.db"),
                 shared_settings: self.shared.clone(),
                 extensions: self.extensions.clone().map(|e| e as Arc<dyn crate::sync::data::ExtensionHost>),
+                passwords: self.passwords.clone().map(|p| p as Arc<dyn crate::sync::data::PasswordHost>),
                 credentials: self.credentials.clone(),
                 settings: self.settings.clone(),
                 device_name: "Essai".into(),
@@ -334,5 +367,81 @@ mod devices {
         a.sync(vec![]);
         b.sync(vec![]);
         assert!(b.extensions.as_ref().unwrap().list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn passwords_travel_only_when_asked() {
+        let Some(server) = server() else {
+            eprintln!("TITANFOX_SYNC_TEST_SERVER absent : essai ignoré");
+            return;
+        };
+        let login = unique_login();
+        let (first, _) = account::register(&server, &login, "mot de passe solide", None, "A").unwrap();
+        let second = account::login(&server, &login, "mot de passe solide", "B", None).unwrap();
+        let mut a = Device::new("mdp-a", first);
+        let mut b = Device::new("mdp-b", second);
+        a.passwords = Some(Arc::new(Passwords::default()));
+        b.passwords = Some(Arc::new(Passwords::default()));
+        let vault = |device: &Device| device.passwords.as_ref().unwrap().0.lock().unwrap().clone();
+        let item = |password: &str, modified: i64| PasswordItem {
+            origin: "https://exemple.fr".into(),
+            username: "camille".into(),
+            password: password.into(),
+            created: 1,
+            modified,
+            ..PasswordItem::default()
+        };
+        a.passwords.as_ref().unwrap().0.lock().unwrap().push(item("un", 10));
+
+        // Désactivée par défaut : rien ne part.
+        a.sync(vec![]);
+        let on_server = |device: &Device| {
+            let page = device.credentials.api().unwrap().records(0, 500).unwrap();
+            page.records.into_iter().filter(|r| r.collection == data::PASSWORDS).collect::<Vec<_>>()
+        };
+        assert!(on_server(&a).is_empty());
+
+        // Activée sur A : le serveur n'en voit que du chiffré. B, qui ne l'a
+        // pas activée, ne reçoit rien (comme Android).
+        a.settings.passwords = true;
+        assert!(a.sync(vec![]).pushed >= 1);
+        let records = on_server(&a);
+        assert_eq!(records.len(), 1);
+        let sealed = String::from_utf8_lossy(records[0].payload.as_deref().unwrap()).into_owned();
+        assert!(!sealed.contains("camille") && !sealed.contains("exemple.fr"));
+        assert_eq!(a.sync(vec![]).pushed, 0, "rien de neuf");
+        b.sync(vec![]);
+        assert!(vault(&b).is_empty());
+
+        // Activée sur B : tout est relu.
+        b.settings.passwords = true;
+        let output = b.sync(vec![]);
+        assert!(output.effects.contains(&Effect::PasswordsChanged), "{:?}", output.effects);
+        assert_eq!(vault(&b), vec![item("un", 10)]);
+
+        // Changé des deux côtés : le plus récent gagne partout.
+        *a.passwords.as_ref().unwrap().0.lock().unwrap() = vec![item("ancien", 20)];
+        *b.passwords.as_ref().unwrap().0.lock().unwrap() = vec![item("récent", 30)];
+        a.sync(vec![]);
+        b.sync(vec![]);
+        a.sync(vec![]);
+        assert_eq!((vault(&a), vault(&b)), (vec![item("récent", 30)], vec![item("récent", 30)]));
+
+        // Supprimé sur B : supprimé sur A.
+        b.passwords.as_ref().unwrap().0.lock().unwrap().clear();
+        b.sync(vec![]);
+        a.sync(vec![]);
+        assert!(vault(&a).is_empty());
+        assert_eq!(a.sync(vec![]).pushed, 0);
+
+        // Coffre de B recréé vide : A garde les siens, et B les retrouve.
+        a.passwords.as_ref().unwrap().0.lock().unwrap().push(item("gardé", 40));
+        a.sync(vec![]);
+        b.sync(vec![]);
+        assert_eq!(vault(&b), vec![item("gardé", 40)]);
+        b.passwords = Some(Arc::new(Passwords(Mutex::default(), Mutex::default(), "neuf".into())));
+        b.sync(vec![]);
+        a.sync(vec![]);
+        assert_eq!((vault(&a), vault(&b)), (vec![item("gardé", 40)], vec![item("gardé", 40)]));
     }
 }

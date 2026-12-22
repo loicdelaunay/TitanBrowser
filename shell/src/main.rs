@@ -18,6 +18,7 @@ mod keys;
 mod logging;
 mod mcp;
 mod omnibox;
+mod passwords;
 mod platform;
 mod profile;
 mod settings;
@@ -139,6 +140,7 @@ fn main() {
         .detach();
         cx.on_app_quit(|cx| {
             cx.global::<Downloads>().0.shutdown();
+            passwords::clipboard::clear_now();
             instance::release(&cx.global::<AppProfile>().0.data_dir);
             async {}
         })

@@ -20,6 +20,7 @@ pub const APPS: &str = "apps";
 pub const SNAPSHOTS: &str = "snapshots";
 pub const SESSIONS: &str = "sessions";
 pub const EXTENSIONS: &str = "extensions";
+pub const PASSWORDS: &str = "passwords";
 
 /// Réglages partagés entre appareils (thème, recherche, confidentialité…),
 /// sous forme d'objet JSON. Chaque application décide lesquels : ceux
@@ -233,6 +234,50 @@ pub trait ExtensionHost: Send + Sync {
     fn apply(&self, item: &ExtensionItem) -> Result<ExtensionItem>;
     /// Désinstalle une extension supprimée sur un autre appareil.
     fn remove(&self, id: &str) -> Result<()>;
+}
+
+/// Identifiant enregistré par le gestionnaire de mots de passe (ordinateur).
+/// `Debug` ne montre ni le mot de passe ni la note.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PasswordItem {
+    /// Origine du site (« https://exemple.fr »).
+    pub origin: String,
+    pub username: String,
+    pub password: titanfox_ipc::Secret,
+    #[serde(skip_serializing_if = "titanfox_ipc::Secret::is_empty")]
+    pub note: titanfox_ipc::Secret,
+    /// Dates (ms) ; `modified` départage deux versions.
+    pub created: i64,
+    pub modified: i64,
+}
+
+impl PasswordItem {
+    /// Clé naturelle : un identifiant par site et par nom.
+    pub fn natural(&self) -> String {
+        format!("{}\n{}", self.origin, self.username)
+    }
+}
+
+/// Faut-il reprendre l'identifiant reçu (modifié à `incoming`, en ms) ? Le
+/// plus récent gagne, entre la version d'ici (`local`) et sa suppression ici
+/// (`deleted`) ; à égalité, celui du serveur, pour que tous s'accordent.
+pub fn takes_incoming(incoming: i64, local: Option<i64>, deleted: Option<i64>) -> bool {
+    incoming >= local.or(deleted).unwrap_or(i64::MIN)
+}
+
+/// Coffre des mots de passe, pour la synchronisation (ordinateur ; absent
+/// sur Android). Appelé hors du fil principal.
+pub trait PasswordHost: Send + Sync {
+    /// Identifiant du coffre. Un autre coffre (recréé, vidé, fichier supprimé)
+    /// repart de ce qu'a le serveur : son vide n'est pas une suppression.
+    fn name(&self) -> String;
+    /// Tous les identifiants d'ici ; une erreur si l'un d'eux est illisible.
+    fn list(&self) -> Result<Vec<PasswordItem>>;
+    /// Reprend un identifiant reçu, si [`takes_incoming`] le dit.
+    fn apply(&self, item: &PasswordItem) -> Result<()>;
+    /// Supprime un identifiant supprimé sur un autre appareil.
+    fn remove(&self, item: &PasswordItem) -> Result<()>;
 }
 
 /// Les collections à état que gère [`local_items`] et [`apply`].

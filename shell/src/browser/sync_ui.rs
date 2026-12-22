@@ -162,6 +162,7 @@ impl Browser {
                     }
                 }
             },
+            Effect::PasswordsChanged => self.refresh_passwords_page(),
             Effect::SettingsChanged => {
                 self.settings = SettingsFile::load(&self.profile.data_dir);
                 self.apply_addons(window, cx);
@@ -751,6 +752,7 @@ impl Browser {
                     |this, _: &ClickEvent, window, cx| this.show_page(InternalPage::SyncedTabs, window, cx),
                 ))),
         );
+        rows.push(self.passwords_sync_row(theme, cx));
         Block { id: "sync-data", title: "Ce qui est synchronisé", rows, advanced: vec![] }
     }
 

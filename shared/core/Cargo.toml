@@ -21,3 +21,6 @@ aws-lc-rs = "1"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
 webpki-roots = "1"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+# Mots de passe : type masqué dans les journaux, effacé de la mémoire.
+titanfox-ipc = { path = "../ipc" }
+zeroize = "1"

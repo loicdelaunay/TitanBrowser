@@ -246,6 +246,17 @@ impl Browser {
     }
 
     /// Découpe de la séparation dans la fenêtre du moteur (deux pages web).
+    /// Place, dans la fenêtre, de la page de l'onglet actif (seule ou à côté d'une autre).
+    pub(super) fn active_page_rect(&self) -> Rect {
+        let [left, right] = self.pane_rects.get();
+        match self.shown_split() {
+            Some(split) if is_measured(left) && is_measured(right) => {
+                if self.tabs[self.active].id == split.left { left } else { right }
+            },
+            _ => self.content_rect.get(),
+        }
+    }
+
     pub(super) fn split_gap(&self) -> Option<Rect> {
         self.engine_view().beside.as_ref()?;
         let [left, right] = self.pane_rects.get();

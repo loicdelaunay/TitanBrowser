@@ -1,6 +1,6 @@
 // Essai des onglets d'une version de TitanFox, sous Windows.
 //
-//   node onglets.mjs <titanfox.exe> chargement|publicites|survol|cote-a-cote|lecture|traduction [dossier des captures]
+//   node onglets.mjs <titanfox.exe> chargement|publicites|survol|cote-a-cote|lecture|traduction|mots-de-passe [dossier des captures]
 //
 // « chargement » : aucun onglet ne doit rester en « Chargement… ».
 // « publicites » : de vrais clics dans une page ; les onglets publicitaires
@@ -54,6 +54,9 @@ const server = http.createServer(async (req, res) => {
   }
   if (url.pathname.startsWith('/image')) { res.setHeader('Content-Type', 'image/svg+xml'); return res.end('<svg xmlns="http://www.w3.org/2000/svg"/>'); }
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  if (url.pathname === '/connexion/form') {
+    return res.end('<!doctype html><html lang="fr"><title>Connexion</title><style>input{display:block;width:320px;height:36px;margin:0 0 150px 200px;font-size:18px}</style><h1>Connexion</h1><form action="/bienvenue" method="post"><input name="identifiant" autocomplete="username"><input name="secret" type="password" autocomplete="current-password"><button>Se connecter</button></form>');
+  }
   if (url.pathname === '/article/anglais') {
     res.setHeader('Content-Security-Policy', "default-src 'none'; require-trusted-types-for 'script'");
     return res.end('<!doctype html><html lang="en"><title>City news</title><h1>New bike lanes for the city</h1><p>The city council voted on Tuesday to build forty kilometres of new bike lanes over the next three years, despite strong opposition from several shopkeepers.</p><p>Work will begin in the spring, and the first section should open before the end of the year.</p>');
@@ -292,6 +295,64 @@ try {
     await tool('translate_page');
     while (Date.now() - again < 60000 && !/conseil/i.test(await text())) await sleep(200);
     check(`la seconde fois, sans rien télécharger (${Date.now() - again} ms)`, Date.now() - again < 30000);
+    check('moteur toujours là', (await tool('get_state')).engine === 'ready');
+  } else if (part === 'mots-de-passe') {
+    const check = (what, ok, detail = '') => { console.log(`${ok ? 'ok    ' : 'ÉCHEC '} ${what}${ok ? '' : ` : ${JSON.stringify(detail)}`}`); if (!ok) failures.push(what); };
+    const js = (script) => tool('eval_js', { script }).then((v) => { try { return typeof v === 'string' ? JSON.parse(v) : v; } catch { return v; } });
+    const type = (keys) => execFileSync('powershell', ['-NoProfile', '-Command', `Add-Type -AssemblyName System.Windows.Forms;[System.Windows.Forms.SendKeys]::SendWait('${keys}')`], { timeout: 30000 });
+    /** Clic à `dy` pixels sous un champ : la page est centrée dans la fenêtre, avec la même marge en bas. */
+    const clickField = async (name, dy) => {
+      const box = await js(`(() => { const b = document.querySelector('[name=${name}]').getBoundingClientRect(); return { x: b.left + 60, y: ${dy === undefined ? 'b.top + b.height / 2' : `b.bottom + ${dy}`}, w: innerWidth, h: innerHeight }; })()`);
+      return click(`([int]($r.L+($r.R-$r.L-${box.w})/2+${Math.round(box.x)})),([int]($r.B-($r.R-$r.L-${box.w})/2-${box.h}+${Math.round(box.y)}))`);
+    };
+    /** Bouton plein d'une proposition : la plus longue bande d'une même couleur vive, sous la barre d'adresse. */
+    const clickFilled = () => execFileSync('powershell', ['-NoProfile', '-Command', `Add-Type -AssemblyName System.Drawing;Add-Type -Namespace W -Name U -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);[DllImport("user32.dll")] public static extern void mouse_event(int f,int x,int y,int d,int e);[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out RECT r);public struct RECT{public int L,T,R,B;}';$h=(Get-Process -Id ${child.pid}).MainWindowHandle;$r=New-Object W.U+RECT;[void][W.U]::GetWindowRect($h,[ref]$r);$w=640;$t=260;$i=New-Object System.Drawing.Bitmap $w,$t;$x0=$r.L+100;$y0=$r.T+95;[System.Drawing.Graphics]::FromImage($i).CopyFromScreen($x0,$y0,0,0,$i.Size);$best=0;$bx=0;$by=0;for($y=0;$y -lt $t;$y+=4){$run=0;$last=0;for($x=0;$x -lt $w;$x++){$p=$i.GetPixel($x,$y);$c=$p.ToArgb();$vif=([Math]::Max($p.R,[Math]::Max($p.G,$p.B))-[Math]::Min($p.R,[Math]::Min($p.G,$p.B))) -gt 60;if($vif -and $c -eq $last){$run++}else{$run=0};$last=$c;if($run -gt $best){$best=$run;$bx=$x-[int]($run/2);$by=$y}}};if($best -gt 50){[void][W.U]::SetCursorPos($x0+$bx,$y0+$by+4);Start-Sleep -Milliseconds 250;[W.U]::mouse_event(2,0,0,0,0);Start-Sleep -Milliseconds 40;[W.U]::mouse_event(4,0,0,0,0)};"$best,$bx,$by"`], { timeout: 60000 }).toString().trim();
+    const values = () => js('({ u: document.querySelector("[name=identifiant]").value, p: document.querySelector("[name=secret]").value })');
+    const vaultFiles = () => fs.readdirSync(dir, { recursive: true }).map(String).filter((file) => path.basename(file).startsWith('passwords'));
+    await tool('navigate', { url: `${BASE}/connexion/form` });
+    await sleep(2000);
+    await clickField('identifiant');
+    await sleep(600);
+    type('alice');
+    type('{TAB}');
+    type('Lavande-4821');
+    await sleep(400);
+    const typed = await values();
+    check('saisie dans le formulaire', typed.u === 'alice' && typed.p === 'Lavande-4821', typed);
+    type('{ENTER}');
+    await sleep(5000);
+    screenshot('mots-de-passe-proposition');
+    check('rien n\'est enregistré avant l\'accord', vaultFiles().length === 0, vaultFiles());
+    console.log(`       bouton (${clickFilled()})`);
+    await sleep(1500);
+    screenshot('mots-de-passe-enregistre');
+    const files = vaultFiles();
+    check('« Enregistrer » crée le coffre', files.length > 0, files);
+    const clear = files.filter((file) => { const bytes = fs.readFileSync(path.join(dir, file)); return bytes.includes('Lavande-4821') || bytes.includes('alice'); });
+    check('rien en clair dans le coffre', files.length > 0 && clear.length === 0, clear);
+    await tool('navigate', { url: `${BASE}/connexion/form` });
+    await sleep(2500);
+    const before = await values();
+    await clickField('identifiant');
+    await sleep(1300);
+    screenshot('mots-de-passe-liste');
+    const listed = await values();
+    check('rien n\'est rempli sans clic', !before.u && !before.p && !listed.u && !listed.p, { before, listed });
+    await clickField('identifiant', 62);
+    await sleep(1200);
+    screenshot('mots-de-passe-rempli');
+    const filled = await values();
+    check('un clic dans la liste remplit le formulaire', filled.u === 'alice' && filled.p === 'Lavande-4821', filled);
+    // Une autre origine (même ordinateur, autre nom) n'a droit à rien.
+    await tool('navigate', { url: `${BASE.replace('127.0.0.1', 'autre.localhost')}/connexion/form` });
+    await sleep(2500);
+    await clickField('identifiant');
+    await sleep(1300);
+    screenshot('mots-de-passe-autre-site');
+    await clickField('identifiant', 62);
+    await sleep(900);
+    const other = await values();
+    check('un autre site n\'obtient rien', !other.u && !other.p, other);
     check('moteur toujours là', (await tool('get_state')).engine === 'ready');
   } else if (part === 'publicites') {
     // Règles du bloqueur installées.

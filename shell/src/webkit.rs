@@ -414,6 +414,8 @@ struct State {
     addon_scripts: Vec<String>,
     /// Page invisible du traducteur (voir `translator`).
     translator: Option<WebView>,
+    /// Script du gestionnaire de mots de passe (vide : désactivé).
+    password_script: String,
 }
 
 /// Moteur WebKit d'une fenêtre ; le détruire ferme ses pages.
@@ -479,6 +481,7 @@ impl WebKitEngine {
             beside: None,
             addon_scripts: Vec::new(),
             translator: None,
+            password_script: String::new(),
         }));
         ENGINES.with(|engines| engines.borrow_mut().insert(key, Rc::downgrade(&state)));
         // Extensions : WKWebExtension (macOS 15.4), jamais en navigation privée.
@@ -754,6 +757,10 @@ impl State {
                 self.update_scripts();
             },
             ShellMsg::SetAddons { scripts, live } => self.set_addons(scripts, &live),
+            ShellMsg::SetPasswordManager { enabled, capture } => self.set_password_manager(enabled, capture),
+            ShellMsg::FillPassword { id, origin, field, username, password } => {
+                self.fill_password(id, &origin, field, username.as_deref(), password.as_ref());
+            },
             ShellMsg::SetDarkMode(dark) => {
                 self.dark = dark;
                 self.update_scripts();
@@ -972,37 +979,77 @@ impl State {
     }
 
     fn addon_user_scripts(&self, mtm: MainThreadMarker) -> Vec<Retained<WKUserScript>> {
-        self.addon_scripts.iter().map(|source| user_script(&NSString::from_str(source), false, mtm)).collect()
+        let passwords = Some(&self.password_script).filter(|script| !script.is_empty());
+        passwords.into_iter().chain(&self.addon_scripts).map(|source| user_script(&NSString::from_str(source), false, mtm)).collect()
     }
 
     /// Addons changés : leurs scripts sont remplacés pour les prochains
     /// documents, et `live` est lancé dans les pages ouvertes.
     fn set_addons(&mut self, scripts: Vec<String>, live: &str) {
-        let Some(mtm) = MainThreadMarker::new() else { return };
         if self.addon_scripts != scripts {
             self.addon_scripts = scripts;
-            let new = self.addon_user_scripts(mtm);
-            for page in self.pages.values_mut() {
-                let controller = page.view.manager();
-                // SAFETY: contrôleur et scripts vivants, sur le fil principal.
-                unsafe {
-                    let all = controller.userScripts();
-                    controller.removeAllUserScripts();
-                    for script in all.iter().filter(|script| !page.addon_scripts.iter().any(|old| std::ptr::eq(&**script, &**old))) {
-                        controller.addUserScript(&script);
-                    }
-                    for script in &new {
-                        controller.addUserScript(script);
-                    }
-                }
-                page.addon_scripts = new.clone();
-            }
+            self.replace_addon_scripts();
         }
         if !live.is_empty() {
             for page in self.pages.values() {
                 let _ = page.view.evaluate_script(live);
             }
         }
+    }
+
+    /// Place dans chaque page les scripts des addons et des mots de passe, à
+    /// la place des précédents.
+    fn replace_addon_scripts(&mut self) {
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        let new = self.addon_user_scripts(mtm);
+        for page in self.pages.values_mut() {
+            let controller = page.view.manager();
+            // SAFETY: contrôleur et scripts vivants, sur le fil principal.
+            unsafe {
+                let all = controller.userScripts();
+                controller.removeAllUserScripts();
+                for script in all.iter().filter(|script| !page.addon_scripts.iter().any(|old| std::ptr::eq(&**script, &**old))) {
+                    controller.addUserScript(&script);
+                }
+                for script in &new {
+                    controller.addUserScript(script);
+                }
+            }
+            page.addon_scripts = new.clone();
+        }
+    }
+
+    /// Gestionnaire de mots de passe activé, changé ou arrêté : dans les
+    /// prochains documents et dans les pages ouvertes.
+    fn set_password_manager(&mut self, enabled: bool, capture: bool) {
+        let script = if enabled { titanfox_pages::passwords::document_script(capture) } else { String::new() };
+        if self.password_script == script {
+            return;
+        }
+        let live = if enabled { script.clone() } else { titanfox_pages::passwords::STOP_SCRIPT.to_owned() };
+        self.password_script = script;
+        self.replace_addon_scripts();
+        for page in self.pages.values() {
+            let _ = page.view.evaluate_script(&live);
+        }
+    }
+
+    /// Remplit un formulaire de connexion. L'origine est comparée à l'adresse
+    /// que WebKit donne maintenant, puis revérifiée dans la page par le script.
+    fn fill_password(
+        &self,
+        id: TabId,
+        origin: &str,
+        field: u32,
+        username: Option<&str>,
+        password: Option<&titanfox_ipc::Secret>,
+    ) {
+        let Some(page) = self.pages.get(&id).filter(|page| page.extension.is_none()) else { return };
+        if titanfox_pages::passwords::web_origin(&page_url(&page.view.webview())).as_deref() != Some(origin) {
+            return;
+        }
+        let script = titanfox_pages::passwords::fill_script(origin, field, username, password);
+        let _ = page.view.evaluate_script(script.expose());
     }
 
     fn create(&mut self, id: TabId, url: &str) {
@@ -1082,7 +1129,16 @@ impl State {
                 title_shared.emit(EngineMsg::TitleChanged { id, title: (!title.is_empty()).then_some(title) });
                 title_shared.ext_tab_changed(id, WKWebExtensionTabChangedProperties::Title);
             })
-            .with_ipc_handler(move |request| on_page_message(&ipc_emit, id, request.body()))
+            .with_ipc_handler(move |request| {
+                // Mots de passe : avec l'adresse du cadre, donnée par WebKit.
+                if let Some(message) = request.body().strip_prefix(titanfox_pages::passwords::MESSAGE_PREFIX) {
+                    if message.len() <= titanfox_pages::passwords::MAX_MESSAGE {
+                        ipc_emit(EngineMsg::PasswordMessage { id, source: request.uri().to_string(), body: message.into() });
+                    }
+                    return;
+                }
+                on_page_message(&ipc_emit, id, request.body())
+            })
             .with_new_window_req_handler(move |url, features| {
                 // Fenêtre publicitaire (domaine des listes, site bloqué) :
                 // refusée avant d'ouvrir quoi que ce soit.
