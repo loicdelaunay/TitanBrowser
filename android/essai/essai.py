@@ -51,6 +51,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 def nodes():
     """Textes à l'écran (interface et page) et leur milieu."""
+    # Effacé d'abord : si l'écran bouge sans cesse, la copie échoue et l'ancienne tromperait.
+    adb("shell", "rm", "-f", "/sdcard/ecran.xml", check=False)
     adb("shell", "uiautomator", "dump", "/sdcard/ecran.xml", check=False)
     raw = adb("exec-out", "cat", "/sdcard/ecran.xml", check=False).stdout.decode("utf-8", "replace")
     try:
@@ -208,6 +210,30 @@ def page_after_an_error():
     absent("Site introuvable")
 
 
+def report(name):
+    """Où en est l'application : fenêtres, journal, et ce que fait son fil principal."""
+    def shell(command):
+        return adb("shell", command, check=False).stdout.decode("utf-8", "replace")
+
+    adb("root", check=False)
+    adb("wait-for-device", check=False)
+    pid = shell(f"pidof {PACKAGE}").strip()
+    shell(f"kill -3 {pid}")
+    time.sleep(3)
+    trace = shell("cat $(ls -t /data/anr/* | head -1)")
+    main_thread = trace[trace.find('"main"') :][:5000]
+    parts = {
+        "processeur": shell("top -b -n 1 -m 12"),
+        "fil principal": main_thread,
+        "activités": "\n".join(line for line in shell("dumpsys activity activities").splitlines() if re.search(r"ResumedActivity|\* Task|Hist|topResumed", line)),
+        "journal": shell(f"logcat -d --pid={pid} -t 200"),
+    }
+    OUT.mkdir(parents=True, exist_ok=True)
+    text = "\n\n".join(f"===== {title}\n{body}" for title, body in parts.items())
+    (OUT / f"echec-{name}.txt").write_text(text)
+    print(text[:9000], flush=True)
+
+
 def shot(name):
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / f"{name}.png").write_bytes(adb("exec-out", "screencap", "-p").stdout)
@@ -220,7 +246,7 @@ def main():
     install_addon()
     adb("logcat", "-c", check=False)
     failures = 0
-    for step in (local_network, insecure_site, accepted_site_opens_again, redirect_to_http, bad_certificate, unknown_site, page_after_an_error, addon_changes_the_page, back_after_a_link, back_after_a_link_with_result):
+    for step in (local_network, back_after_a_link, back_after_a_link_with_result, insecure_site, accepted_site_opens_again, redirect_to_http, bad_certificate, unknown_site, page_after_an_error, addon_changes_the_page):
         start = time.time()
         try:
             step()
@@ -229,6 +255,7 @@ def main():
             failures += 1
             print(f"ÉCHEC  {step.__name__} : {error}", flush=True)
             shot(f"echec-{step.__name__}")
+            report(step.__name__)
     crashes = adb("logcat", "-d", "-b", "crash", check=False).stdout.decode("utf-8", "replace")
     if PACKAGE in crashes:
         failures += 1
