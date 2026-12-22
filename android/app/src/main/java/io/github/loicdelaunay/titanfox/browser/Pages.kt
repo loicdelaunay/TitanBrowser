@@ -389,11 +389,15 @@ private class PageClient(private val tab: Tab, private val browser: Browser) : W
                 return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
             }
             // Site bloqué en entier (« Bloquer ce site », sites dangereux) : la page de TitanFox.
-            val content = browser.content ?: return null
-            if (request.method.equals("GET", ignoreCase = true) && content.blocksDocument(url, tab.incognito)) {
+            val content = browser.content
+            if (content != null && request.method.equals("GET", ignoreCase = true) && content.blocksDocument(url, tab.incognito)) {
                 return WebResourceResponse("text/html", "utf-8", ByteArrayInputStream(content.blockedPage(url).toByteArray()))
             }
-            return null
+            // Site public en http : rien n'est envoyé avant l'accord de l'utilisateur.
+            val problem = PageProblem.insecure(url, browser.exceptions, tab.incognito) ?: return null
+            tab.pendingProblem = problem
+            view.post { if (tab.pendingProblem === problem) browser.onProblem(tab, problem) }
+            return WebResourceResponse("text/html", "utf-8", ByteArrayInputStream("<!doctype html><title></title>".toByteArray()))
         }
         if (!url.startsWith("http")) return null
         val content = browser.content ?: return null
@@ -410,6 +414,15 @@ private class PageClient(private val tab: Tab, private val browser: Browser) : W
         val uri = request.url
         when (uri.scheme?.lowercase()) {
             "http", "https" -> {
+                if (request.isForMainFrame) {
+                    page = uri.toString()
+                    // Redirection vers un site en http : elle ne passe pas par shouldInterceptRequest,
+                    // la page est donc demandée à part pour que l'avertissement s'affiche.
+                    if (request.isRedirect && PageProblem.insecure(page, browser.exceptions, tab.incognito) != null) {
+                        view.loadUrl(page)
+                        return true
+                    }
+                }
                 // Paramètres de pistage (utm_…, fbclid…) retirés des liens suivis, comme sur ordinateur.
                 val cleaned = if (request.isForMainFrame && !request.isRedirect) browser.content?.clean(uri.toString()) else null
                 if (cleaned != null && cleaned != uri.toString()) {
@@ -462,9 +475,12 @@ private class PageClient(private val tab: Tab, private val browser: Browser) : W
         }
         tab.url = url
         tab.loading = true
-        tab.error = null
+        val pending = tab.pendingProblem?.takeIf { it.url == url }
+        tab.pendingProblem = pending
+        tab.problem = pending
+        tab.certificateAccepted = url.startsWith("https://") && browser.exceptions.hasCertificate(Uri.parse(url).host.orEmpty(), tab.incognito)
         tab.themeColor = null
-        tab.favicon = favicon
+        tab.favicon = if (pending == null) favicon else null
         if (view === browser.active?.webView) browser.barsHidden = false
         browser.changed()
     }
@@ -475,6 +491,11 @@ private class PageClient(private val tab: Tab, private val browser: Browser) : W
         tab.loading = false
         tab.canGoBack = view.canGoBack()
         tab.canGoForward = view.canGoForward()
+        // Page d'avertissement ou d'erreur : ni couleur, ni historique.
+        if (tab.problem != null) {
+            browser.changed()
+            return
+        }
         view.evaluateJavascript(Pages.THEME_COLOR_JS) { value ->
             val color = value?.let(Pages::parseCssColor)
             tab.themeColor = color ?: tab.favicon?.let(Pages::faviconColor)
@@ -495,8 +516,29 @@ private class PageClient(private val tab: Tab, private val browser: Browser) : W
 
     @SuppressLint("WebViewClientOnReceivedSslError")
     override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+        val problem = PageProblem.certificate(error)
+        // Seulement si l'utilisateur a accepté ce certificat précis pour ce site.
+        if (problem.exception != null && browser.exceptions.allows(problem.exception, tab.incognito)) {
+            handler.proceed()
+            return
+        }
         handler.cancel()
-        tab.error = "Connexion non sécurisée : le certificat de ${Uri.parse(error.url).host ?: "ce site"} n'est pas valable."
+        // Image ou script d'un autre site : refusé sans remplacer la page.
+        if (error.url == page) {
+            tab.pendingProblem = problem
+            browser.onProblem(tab, problem)
+        }
+    }
+
+    override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
+        val description = error.description?.toString().orEmpty()
+        if (!request.isForMainFrame || description == "net::ERR_ABORTED") return
+        val url = request.url.toString()
+        // Déjà expliqué (certificat refusé, site en http).
+        if (tab.pendingProblem?.url == url && tab.pendingProblem?.exception != null) return
+        val problem = PageProblem.network(url, description)
+        tab.pendingProblem = problem
+        browser.onProblem(tab, problem)
     }
 
     override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {

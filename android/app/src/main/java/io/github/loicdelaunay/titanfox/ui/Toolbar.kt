@@ -194,11 +194,12 @@ private fun AddressField(model: AppModel, ui: UiState, tab: Tab?, colors: FrameC
             val secure = tab?.isSecure == true
             val icon = when {
                 tab == null || tab.isNewTab -> R.drawable.ic_search
-                tab.error != null -> R.drawable.ic_error
+                tab.problem?.exception != null || tab.certificateAccepted -> R.drawable.ic_gpp_maybe
+                tab.problem != null -> R.drawable.ic_error
                 secure -> R.drawable.ic_lock
                 else -> R.drawable.ic_info
             }
-            TfIcon(icon, if (secure) "Connexion sécurisée" else null, tint = if (tab?.error != null) MaterialTheme.colorScheme.error else colors.onFrameVariant, size = 18.dp)
+            TfIcon(icon, if (secure) "Connexion sécurisée" else null, tint = if (tab?.problem?.exception != null || tab?.certificateAccepted == true) MaterialTheme.colorScheme.error else colors.onFrameVariant, size = 18.dp)
             Spacer(Modifier.width(10.dp))
             val terms = tab?.let { Address.searchTerms(it.url, settings.forTab(it.incognito).searchPrefix()) }
             val text = when {

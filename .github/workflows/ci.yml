@@ -201,6 +201,29 @@ jobs:
             android/app/src/test/snapshots/*.png
           if-no-files-found: error
 
+      # Les tests ne font pas tourner la vraie WebView : l'application est
+      # installée sur un téléphone émulé et ouvre de vraies pages.
+      - name: Accélération de l'émulateur
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Essai sur un téléphone émulé
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          disable-animations: true
+          script: python3 android/essai/essai.py "$(ls android/app/build/outputs/apk/debug/*.apk | head -1)" essai-android
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: essai-android
+          path: essai-android
+          if-no-files-found: ignore
+
   # macOS : seulement sur demande ([macos] dans le message du commit, ou
   # l'option du lancement manuel). Compile l'interface avec le moteur WebKit
   # et fournit TitanFox.app à essayer (artefact), sans rien publier.

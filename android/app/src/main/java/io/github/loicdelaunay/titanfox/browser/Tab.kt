@@ -37,8 +37,12 @@ class Tab internal constructor(
     var desktopMode by mutableStateOf(false)
     /** Le moteur de la page s'est arrêté : rechargée à la prochaine visite. */
     var crashed by mutableStateOf(false)
-    /** Avertissement de sécurité (certificat refusé…). */
-    var error by mutableStateOf<String?>(null)
+    /** La page ne s'est pas affichée (http, certificat, réseau) : TitanFox montre la sienne. */
+    var problem by mutableStateOf<PageProblem?>(null)
+    /** Le même, vu des fils réseau : la page qui commence est celle qui a échoué. */
+    @Volatile internal var pendingProblem: PageProblem? = null
+    /** L'utilisateur a accepté le certificat non valable de ce site. */
+    var certificateAccepted by mutableStateOf(false)
     /** La page ressemble à un article : le mode lecture est proposé. */
     var readerable by mutableStateOf(false)
     /** L'article est affiché en mode lecture. */
@@ -74,7 +78,7 @@ class Tab internal constructor(
     internal var savedState: Bundle? = null
 
     val isNewTab: Boolean get() = url == NEW_TAB_URL
-    val isSecure: Boolean get() = url.startsWith("https://")
+    val isSecure: Boolean get() = url.startsWith("https://") && !certificateAccepted && problem == null
 
     val host: String
         get() = runCatching { Uri.parse(url).host }.getOrNull()?.removePrefix("www.").orEmpty().ifEmpty { url }
@@ -82,6 +86,7 @@ class Tab internal constructor(
     val displayTitle: String
         get() = when {
             isNewTab -> "Nouvel onglet"
+            problem != null -> host
             title.isNotBlank() -> title
             else -> host
         }

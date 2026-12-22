@@ -61,16 +61,8 @@ fun PageArea(model: AppModel, ui: UiState, tab: Tab?, modifier: Modifier = Modif
                 }
             }
         }
-        tab?.error?.let { error ->
-            Surface(Modifier.align(Alignment.TopCenter).padding(12.dp), shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.errorContainer) {
-                Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TfIcon(R.drawable.ic_shield, null, tint = MaterialTheme.colorScheme.onErrorContainer, size = 20.dp)
-                    Spacer(Modifier.width(12.dp))
-                    Text(error, Modifier.weight(1f), color = MaterialTheme.colorScheme.onErrorContainer, style = MaterialTheme.typography.bodyMedium)
-                    TfIconButton(R.drawable.ic_close, "Fermer", { tab.error = null }, tint = MaterialTheme.colorScheme.onErrorContainer)
-                }
-            }
-        }
+        // Site en http, certificat refusé, erreur réseau : par-dessus la page de la WebView.
+        if (tab != null && !tab.isNewTab && !tab.crashed) tab.problem?.let { ProblemPage(browser, tab, it) }
         // Mode lecture : thème, taille et police de l'article.
         if (tab != null && tab.readerMode && tab.id == browser.activeId) {
             SmallFloatingActionButton(onClick = { ui.readerSheet = true }, Modifier.align(Alignment.BottomEnd).padding(16.dp)) {

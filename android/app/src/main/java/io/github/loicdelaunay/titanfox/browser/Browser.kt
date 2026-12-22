@@ -110,6 +110,9 @@ class Browser(
         }
     }
 
+    /** Avertissements de sécurité passés par l'utilisateur (sites en http, certificats). */
+    var exceptions = SecurityExceptions()
+
     /** Bloqueur et script des pages (absent dans les tests). */
     var content: ContentFilter? = null
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
@@ -425,7 +428,11 @@ class Browser(
     }
 
     fun load(tab: Tab, url: String) {
-        tab.error = null
+        // Accueil depuis une page qui a échoué : rien d'utile à retrouver derrière.
+        if (url == NEW_TAB_URL && tab.problem != null) destroyPage(tab)
+        tab.problem = null
+        tab.pendingProblem = null
+        tab.certificateAccepted = false
         tab.url = url
         tab.blocked = 0
         if (url == NEW_TAB_URL) {
@@ -445,6 +452,10 @@ class Browser(
         val tab = active ?: return false
         if (find != null) {
             closeFind()
+            return true
+        }
+        if (tab.problem != null) {
+            leaveProblem(tab)
             return true
         }
         val view = tab.webView
@@ -475,7 +486,71 @@ class Browser(
 
     fun reload() {
         val tab = active ?: return
-        if (tab.crashed) reloadCrashed(tab) else tab.webView?.reload()
+        when {
+            tab.crashed -> reloadCrashed(tab)
+            tab.problem != null -> retry(tab)
+            else -> tab.webView?.reload()
+        }
+    }
+
+    // --- Pages qui ne s'affichent pas -------------------------------------------
+
+    internal fun onProblem(tab: Tab, problem: PageProblem) {
+        tab.problem = problem
+        tab.url = problem.url
+        tab.loading = false
+        tab.favicon = null
+        tab.themeColor = null
+        barsHidden = false
+        changed()
+    }
+
+    fun retry(tab: Tab) {
+        val problem = tab.problem ?: return
+        load(tab, problem.url)
+    }
+
+    /** « Continuer quand même » : l'accord est gardé pour ce site, et la page demandée. */
+    fun continueAnyway(tab: Tab) {
+        val key = tab.problem?.exception ?: return
+        exceptions.allow(key, tab.incognito)
+        retry(tab)
+    }
+
+    /** Même adresse en https (un port précisé est propre au http : rien à proposer). */
+    fun httpsVersion(problem: PageProblem): String? {
+        val uri = android.net.Uri.parse(problem.url)
+        if (problem.kind != ProblemKind.INSECURE || (uri.port != -1 && uri.port != 80)) return null
+        return uri.buildUpon().scheme("https").encodedAuthority(uri.host).build().toString()
+    }
+
+    /** « Retour » depuis une page qui ne s'est pas affichée. */
+    fun leaveProblem(tab: Tab) {
+        val problem = tab.problem ?: return
+        val view = tab.webView
+        val shown = view?.url
+        when {
+            // La page d'avant est toujours là, sous l'avertissement.
+            view != null && !shown.isNullOrEmpty() && shown != "about:blank" && shown != problem.url -> {
+                tab.problem = null
+                tab.pendingProblem = null
+                tab.url = shown
+                tab.title = view.title.orEmpty()
+                tab.favicon = view.favicon
+                changed()
+            }
+            view != null && view.canGoBack() -> view.goBack()
+            tab.openerId != null && tabs.any { it.id == tab.openerId } -> close(tab, remember = false)
+            else -> load(tab, NEW_TAB_URL)
+        }
+    }
+
+    /** Retire les accords donnés pour le site affiché : l'avertissement revient. */
+    fun forgetExceptions(tab: Tab) {
+        exceptions.forget(android.net.Uri.parse(tab.url).host.orEmpty(), tab.incognito)
+        // La WebView retient aussi les certificats acceptés.
+        tab.webView?.clearSslPreferences()
+        load(tab, tab.url)
     }
 
     fun stop() {
@@ -766,6 +841,7 @@ class Browser(
     }
 
     private fun forgetIncognito() {
+        exceptions.forgetPrivate()
         if (!incognitoSupported) return
         try {
             ProfileStore.getInstance().deleteProfile(INCOGNITO_PROFILE)
@@ -883,7 +959,7 @@ class Browser(
     }
 
     internal fun onTitle(tab: Tab) {
-        if (tab.incognito || !tab.url.startsWith("http")) return
+        if (tab.incognito || tab.problem != null || !tab.url.startsWith("http")) return
         storage.setTitle(tab.url, tab.title)
         changed()
     }

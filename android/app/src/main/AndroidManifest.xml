@@ -65,7 +65,8 @@
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.TitanFox">
+        android:theme="@style/Theme.TitanFox"
+        android:usesCleartextTraffic="true">
 
         <!-- Une seule activité : les changements de taille (pliage, rotation,
              multifenêtre) ne la recréent pas, les pages restent ouvertes. -->

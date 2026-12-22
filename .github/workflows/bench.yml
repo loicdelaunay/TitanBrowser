@@ -28,6 +28,8 @@ jobs:
     if: inputs.ci_run
     runs-on: windows-latest
     timeout-minutes: 20
+    # La version publiée sert de repère : ses pannes n'empêchent pas la mesure.
+    continue-on-error: ${{ matrix.essai.dossier == 'publiee' }}
     strategy:
       fail-fast: false
       matrix:
