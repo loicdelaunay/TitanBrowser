@@ -61,9 +61,12 @@
     return passwords.has(el);
   };
   const isText = (el) => !isPassword(el) && /^(text|email|tel|)$/.test(el.type);
+  // Attribut `autocomplete` d'origine des champs où il est mis de côté.
+  const aside = new WeakMap();
+  const attribute = (el, name) => (name === 'autocomplete' && aside.has(el) ? aside.get(el) : el.getAttribute(name)) || '';
   const words = (el) => ['name', 'id', 'placeholder', 'aria-label', 'autocomplete', 'title']
-    .map((name) => el.getAttribute(name) || '').join(' ').toLowerCase();
-  const tokens = (el) => (el.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/);
+    .map((name) => attribute(el, name)).join(' ').toLowerCase();
+  const tokens = (el) => attribute(el, 'autocomplete').toLowerCase().split(/\s+/);
   const has = (el, token) => tokens(el).includes(token);
 
   const visible = (el) => {
@@ -201,9 +204,26 @@
   const target = (event) => (event.composedPath ? event.composedPath()[0] : event.target);
   const isField = (el) => el && el.tagName === 'INPUT' && (isPassword(el) || isText(el));
 
+  // Tant qu'un champ d'identifiant a le focus, la liste des saisies passées de
+  // Chromium se tait : elle recouvrirait celle de TitanFox.
+  const quieten = (el) => {
+    if (!on || !isField(el) || aside.has(el) || analyse(el).kind !== 'user') return;
+    aside.set(el, el.getAttribute('autocomplete'));
+    el.setAttribute('autocomplete', 'off');
+  };
+  const restore = (el) => {
+    if (!el || !aside.has(el)) return;
+    const before = aside.get(el);
+    aside.delete(el);
+    if (before === null) el.removeAttribute('autocomplete'); else el.setAttribute('autocomplete', before);
+  };
+  // Avant le focus : Chromium décide de sa liste au clic.
+  D.addEventListener('pointerdown', (event) => quieten(target(event)), true);
+
   D.addEventListener('focusin', (event) => {
     const el = target(event);
     if (!isField(el)) return;
+    quieten(el);
     touched = true;
     show(el);
   }, true);
@@ -211,7 +231,7 @@
     const el = target(event);
     if (event.isTrusted && isField(el)) show(el);
   }, true);
-  D.addEventListener('focusout', hide, true);
+  D.addEventListener('focusout', (event) => { restore(target(event)); hide(); }, true);
   D.addEventListener('input', (event) => {
     const el = target(event);
     if (!isField(el)) return;

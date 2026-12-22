@@ -62,9 +62,7 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   if (url.pathname.startsWith('/espace')) {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    // Remèdes à la liste de saisie de Windows, qui recouvrirait celle de TitanFox.
-    const remedy = { 2: `for (const e of ['pointerdown', 'focusin']) document.addEventListener(e, (v) => { if (v.target.tagName === 'INPUT') v.target.setAttribute('autocomplete', 'off'); }, true)`, 3: `for (const i of document.querySelectorAll('input')) i.setAttribute('autocomplete', 'off')` }[url.searchParams.get('v')] || '';
-    return res.end(url.pathname === '/espace/membre' ? '<!doctype html><title>Mon espace</title><body style="font:20px system-ui;margin:60px"><h1>Bienvenue Camille</h1>' : `<!doctype html><html lang="fr"><title>Mon espace</title><style>body{margin:0;font:17px system-ui;background:#eef2f1;color:#1d2b27}main{width:380px;margin:70px auto;background:#fff;border-radius:16px;padding:32px 36px;box-shadow:0 6px 30px #0002}h1{font-size:26px;margin:0 0 22px}label{display:block;margin-top:16px;font-size:14px}input{box-sizing:border-box;width:100%;height:44px;margin-top:6px;padding:0 12px;border:1px solid #9bb0a9;border-radius:8px;font-size:16px}button{width:100%;height:46px;margin-top:150px;border:0;border-radius:8px;background:#1f6f54;color:#fff;font-size:16px}</style><main><h1>Mon espace</h1><form action="/espace/membre" method="post"><label>Adresse e-mail<input name="identifiant" autocomplete="username"></label><label>Mot de passe<input name="secret" type="password" autocomplete="current-password"></label><button>Se connecter</button></form></main><script>${remedy}</script>`);
+    return res.end(url.pathname === '/espace/membre' ? '<!doctype html><title>Mon espace</title><body style="font:20px system-ui;margin:60px"><h1>Bienvenue Camille</h1>' : `<!doctype html><html lang="fr"><title>Mon espace</title><style>body{margin:0;font:17px system-ui;background:#eef2f1;color:#1d2b27}main{width:380px;margin:70px auto;background:#fff;border-radius:16px;padding:32px 36px;box-shadow:0 6px 30px #0002}h1{font-size:26px;margin:0 0 22px}label{display:block;margin-top:16px;font-size:14px}input{box-sizing:border-box;width:100%;height:44px;margin-top:6px;padding:0 12px;border:1px solid #9bb0a9;border-radius:8px;font-size:16px}button{width:100%;height:46px;margin-top:150px;border:0;border-radius:8px;background:#1f6f54;color:#fff;font-size:16px}</style><main><h1>Mon espace</h1><form action="/espace/membre" method="post"><label>Adresse e-mail<input name="identifiant" autocomplete="username"></label><label>Mot de passe<input name="secret" type="password" autocomplete="current-password"></label><button>Se connecter</button></form></main>`);
   }
   if (!url.pathname.startsWith('/fichiers/')) { res.setHeader('Content-Type', 'text/html; charset=utf-8'); return res.end(article); }
   // Fichier servi lentement, en plusieurs morceaux : la barre montre les segments.
@@ -360,13 +358,11 @@ const scenes = {
     await click(601, 254);
     await sleep(1200);
     await shot('mots-de-passe-enregistre');
-    for (const variant of [1, 2, 3]) {
-      await go(`${LOCAL}/espace?v=${variant}`);
-      await sleep(2500);
-      await field('identifiant');
-      await sleep(1500);
-      await shot(`mots-de-passe-liste-${variant}`);
-    }
+    await go(`${LOCAL}/espace`);
+    await sleep(2500);
+    await field('identifiant');
+    await sleep(1500);
+    await shot('mots-de-passe-liste');
     await go('titanfox://passwords');
     await sleep(1500);
     await shot('mots-de-passe-page');

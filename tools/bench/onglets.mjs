@@ -337,6 +337,8 @@ try {
     await sleep(1300);
     screenshot('mots-de-passe-liste');
     const listed = await values();
+    const quiet = await js('document.querySelector("[name=identifiant]").getAttribute("autocomplete")');
+    check('la liste de Windows ne recouvre pas celle de TitanFox', quiet === 'off', quiet);
     check('rien n\'est rempli sans clic', !before.u && !before.p && !listed.u && !listed.p, { before, listed });
     await clickField('identifiant', 62);
     await sleep(1200);

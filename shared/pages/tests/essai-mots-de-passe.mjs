@@ -113,8 +113,15 @@ async function twoSteps() {
     'exemple.test/suite': '<form action="/fin"><input type="hidden" name="x"><input name="Passwd" type="password" autocomplete="current-password"><button>Suivant</button></form>',
     'exemple.test/fin': 'Bienvenue',
   });
+  const attribute = () => t.page.getAttribute('[name=identifier]', 'autocomplete');
   await t.page.click('[name=identifier]');
   const first = await t.wait('focus');
+  check('liste de Chromium écartée pendant le focus', (await attribute()) === 'off', await attribute());
+  await t.page.evaluate(() => document.activeElement.blur());
+  check('attribut du site rendu ensuite', (await attribute()) === 'username', await attribute());
+  await t.page.click('[name=identifier]');
+  await t.page.waitForTimeout(150);
+  first.field = t.messages.filter((m) => m.kind === 'focus').pop().field;
   check('deux étapes : identifiant seul, sans mot de passe à donner', first?.role === 'User' && first.password === false, first);
   await t.fill('https://exemple.test', first.field, 'camille@exemple.test', null);
   await t.page.click('button');
