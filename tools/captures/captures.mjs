@@ -44,7 +44,7 @@ public static class W{
 public delegate bool E(IntPtr h,IntPtr l);[DllImport("user32.dll")]public static extern bool EnumWindows(E e,IntPtr l);[DllImport("user32.dll")]public static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);[DllImport("user32.dll")]public static extern bool IsWindowVisible(IntPtr h);[DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern int GetWindowText(IntPtr h,StringBuilder s,int n);
 public static string Screen(int w,int h){D d=new D();d.sz=(short)Marshal.SizeOf(typeof(D));string all="";D best=d;bool ok=false;for(int i=0;EnumDisplaySettings(null,i,ref d)!=0;i++){if(d.w>=w&&d.h>=h&&(!ok||d.w<best.w)){best=d;ok=true;}if(all.IndexOf(d.w+"x"+d.h)<0)all+=" "+d.w+"x"+d.h;}int r=ok?ChangeDisplaySettings(ref best,0):-9;return "choix "+(ok?best.w+"x"+best.h:"aucun")+" resultat "+r+" ; possibles"+all;}
 public static string List(uint pid){string s="";EnumWindows((h,l)=>{uint p;GetWindowThreadProcessId(h,out p);if(p==pid&&IsWindowVisible(h)){var t=new StringBuilder(200);GetWindowText(h,t,200);R r;GetWindowRect(h,out r);if(r.Ri-r.L>400)s+=h+"|"+t+"\\n";}return true;},IntPtr.Zero);return s;}
-public static void Fit(IntPtr h,int w,int t){R r,c;GetWindowRect(h,out r);GetClientRect(h,out c);int bw=(r.Ri-r.L)-c.Ri,bh=(r.B-r.T)-c.B;SetWindowPos(h,(IntPtr)(-1),40,30,w+bw,t+bh,0x40);SetForegroundWindow(h);}
+public static void Fit(IntPtr h,int w,int t){R r,c;GetWindowRect(h,out r);GetClientRect(h,out c);int bw=(r.Ri-r.L)-c.Ri,bh=(r.B-r.T)-c.B;SetForegroundWindow(h);SetWindowPos(h,IntPtr.Zero,40,30,w+bw,t+bh,0x44);}
 public static P At(IntPtr h,int x,int y){P p=new P();p.X=x;p.Y=y;ClientToScreen(h,ref p);return p;}
 }`);
 console.log(await ps(`Add-Type -Path '${path.join(os.tmpdir(), 'w.cs')}'; Add-Type -AssemblyName System.Windows.Forms,System.Drawing; [void][W]::SetProcessDPIAware(); [W]::Screen(1600,1000)`));
@@ -56,12 +56,15 @@ const article = `<!doctype html><html lang="fr"><title>Le Journal d'essai</title
 <header>Le Journal d'essai</header><main><section><h1>Le sentier des crêtes rouvre après deux ans de travaux</h1><p>Les randonneurs retrouvent ce matin les douze kilomètres du sentier, refait à neuf par une équipe de bénévoles.</p><div class="photo"></div><p>Trois passerelles en bois remplacent les anciennes, et un refuge accueille désormais les marcheurs surpris par l'orage.</p><p>La traversée complète demande environ cinq heures, sans difficulté particulière en été.</p></section><aside><div id="encart">Abonnez-vous à notre lettre !</div></aside></main>
 <script>for (const u of ['https://securepubads.g.doubleclick.net/tag/js/gpt.js','https://www.googletagmanager.com/gtag/js?id=G-0','https://connect.facebook.net/en_US/fbevents.js','https://static.criteo.net/js/ld/publishertag.js','https://cdn.taboola.com/libtrc/essai/loader.js','https://www.google-analytics.com/analytics.js']) { const s = document.createElement('script'); s.src = u; document.head.append(s); }
 document.addEventListener('click', () => window.open('http://autre.localhost:' + location.port + '/gagnez'));</script>`;
+/** Taille en Mo, vitesse de chaque connexion en Ko/s. */
+const files = { 'photos-vacances.zip': [24, 9000], 'film-de-famille.mkv': [700, 2600], 'sauvegarde-projet.7z': [160, 700] };
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   if (!url.pathname.startsWith('/fichiers/')) { res.setHeader('Content-Type', 'text/html; charset=utf-8'); return res.end(article); }
   // Fichier servi lentement, en plusieurs morceaux : la barre montre les segments.
-  const size = Number(url.searchParams.get('mo')) * 1024 * 1024;
-  const speed = Number(url.searchParams.get('vitesse')) * 1024;
+  const [megabytes, speedKb] = files[path.basename(url.pathname)] || [1, 1000];
+  const size = megabytes * 1024 * 1024;
+  const speed = speedKb * 1024;
   const range = /bytes=(\d+)-(\d*)/.exec(req.headers.range || '');
   const start = range ? Number(range[1]) : 0;
   const end = range && range[2] ? Number(range[2]) : size - 1;
@@ -93,8 +96,16 @@ async function tool(name, args = {}) {
   try { return JSON.parse(text); } catch { return text; }
 }
 const go = (url) => tool('navigate', { url });
+/** Journaux de la scène en cours, à côté des captures. */
+let current = 'depart';
+function keepLogs() {
+  for (const file of ['webview.log', 'shell.log']) {
+    try { fs.mkdirSync(path.join(out, 'journaux'), { recursive: true }); fs.appendFileSync(path.join(out, 'journaux', `${current}-${file}`), `\n===== ${path.basename(dir)}\n${fs.readFileSync(path.join(dir, 'logs', file), 'utf8')}`); } catch {}
+  }
+}
 async function stop() {
   if (!child) return;
+  keepLogs();
   try { execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch {}
   child = null;
   await sleep(900);
@@ -175,6 +186,9 @@ const section = async (y) => { await go('titanfox://settings'); await sleep(900)
 const scenes = {
   async accueil() {
     await open({ apps, settings: { home: { clock_note: 'Train à 18 h 12', custom_shortcuts: [['Wikipédia', 'https://fr.wikipedia.org/'], ['GitHub', 'https://github.com/'], ['Cartes', 'https://www.openstreetmap.org/'], ['MDN', 'https://developer.mozilla.org/fr/'], ['Rust', 'https://www.rust-lang.org/fr'], ['Météo', 'https://meteofrance.com/']].map(([title, url]) => ({ title, url })), tasks: [['Réserver le refuge', false], ['Envoyer les photos', false], ['Mettre à jour le site', true]].map(([text, done], id) => ({ id: id + 1, text, done })) } } }, 9000);
+    await click(369, 600);
+    await move(1250, 880);
+    await sleep(9000);
     await shot('accueil');
   },
   async 'barre-unique'() {
@@ -192,6 +206,10 @@ const scenes = {
     await move(300, 21);
     await sleep(2500);
     await shot('onglets-carte');
+    // Le moteur doit survivre au survol de chaque onglet, plusieurs fois.
+    for (let turn = 0; turn < 3; turn++) for (const x of [150, 390, 540, 780, 1000]) { await move(x, 21); await sleep(900); }
+    console.log('  moteur :', (await tool('get_state')).engine);
+    await shot('onglets-survol-repete');
   },
   async 'onglets-cote'() {
     await open({ tabs: sites, groups, settings: { tab_layout: 'vertical' } });
@@ -231,9 +249,10 @@ const scenes = {
     await shot('menu-du-site');
   },
   async telechargements() {
-    fs.mkdirSync(path.join(os.tmpdir(), 'dl'), { recursive: true });
-    await open({ settings: { download_dir: path.join(os.tmpdir(), 'dl') } }, 2500);
-    for (const file of ['photos-vacances.zip?mo=24&vitesse=9000', 'film-de-famille.mkv?mo=700&vitesse=2600', 'sauvegarde-projet.7z?mo=160&vitesse=700']) {
+    const folder = 'C:\\Users\\Public\\Downloads\\TitanFox';
+    fs.mkdirSync(folder, { recursive: true });
+    await open({ settings: { download_dir: folder } }, 2500);
+    for (const file of Object.keys(files)) {
       await tool('open_tab', { url: `${LOCAL}/fichiers/${file}` });
       await sleep(1800);
     }
@@ -264,22 +283,30 @@ const scenes = {
     await go('titanfox://settings');
     await sleep(900);
     await shot('reglages-apparence');
-    await section(515);
+    await section(640);
     await sleep(3500);
     await shot('reglages-addons');
-    await section(598);
+    await section(753);
     await shot('reglages-synchronisation');
-    await section(351);
+    await section(415);
     await shot('reglages-confidentialite');
-    await section(570);
+    await section(715);
     await shot('reglages-performance');
+    await section(265);
+    await shot('reglages-onglets');
+    await go('titanfox://updates');
+    await sleep(4000);
+    await shot('mises-a-jour');
+    await go('titanfox://extensions');
+    await sleep(1500);
+    await shot('extensions');
   },
   async prive() {
     await open({}, 1500);
     await tool('open_private_window', { url: WIKI });
     await sleep(6000);
     console.log(JSON.stringify(await windows()));
-    await front('panda');
+    await front('privée');
     await shot('prive');
   },
 };
@@ -295,6 +322,8 @@ try {
   const wanted = only ? only.split(',') : Object.keys(scenes);
   for (const name of wanted) {
     console.log(name);
+    await stop();
+    current = name;
     try { await scenes[name](); } catch (error) { failures.push(name); console.log(`  ÉCHEC : ${error.message}`); await shot(`echec-${name}`).catch(() => {}); }
   }
 } finally {
