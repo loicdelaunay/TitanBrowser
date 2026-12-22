@@ -507,7 +507,10 @@ fn renderer_tabs(
                 continue;
             }
             let mut tabs = Vec::new();
-            if let Ok(iterator) = info.AssociatedFrameInfos().and_then(|frames| frames.GetIterator()) {
+            // La collection doit vivre autant que son itérateur : WebView2 ne
+            // la retient pas, et la lire ensuite arrête tout le moteur.
+            let associated = info.AssociatedFrameInfos();
+            if let Ok(iterator) = associated.as_ref().map_err(Clone::clone).and_then(|frames| frames.GetIterator()) {
                 let mut has = BOOL::default();
                 let _ = iterator.HasCurrent(&mut has);
                 while has.as_bool() {
@@ -527,6 +530,7 @@ fn renderer_tabs(
                     }
                 }
             }
+            drop(associated);
             if !tabs.is_empty() {
                 processes.push((pid as u32, tabs));
             }

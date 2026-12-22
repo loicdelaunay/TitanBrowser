@@ -1,10 +1,12 @@
 // Essai des onglets d'une version de TitanFox, sous Windows.
 //
-//   node onglets.mjs <titanfox.exe> chargement|publicites [dossier des captures]
+//   node onglets.mjs <titanfox.exe> chargement|publicites|survol [dossier des captures]
 //
 // « chargement » : aucun onglet ne doit rester en « Chargement… ».
 // « publicites » : de vrais clics dans une page ; les onglets publicitaires
 // ne doivent jamais apparaître, les autres doivent s'ouvrir.
+// « survol » : la carte de chaque onglet (aperçu, mémoire, processeur) s'affiche
+// sans arrêter le moteur.
 //
 // Le navigateur est piloté par son interface d'automatisation (MCP), avec un
 // profil neuf. Les pages viennent d'un serveur local volontairement lent.
@@ -185,7 +187,18 @@ try {
     await tool('navigate', { url: `${BASE}/accueil` });
     await sleep(800);
   }
-  if (part === 'publicites') {
+  if (part === 'survol') {
+    for (let i = 0; i < 5; i++) { await tool('open_tab', { url: `${BASE}/survol/${i}?ms=50` }); await sleep(1200); }
+    for (const tab of await tabs()) { await tool('activate_tab', { id: tab.id }); await sleep(900); }
+    const place = `Add-Type -Namespace W -Name U -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out RECT r);public struct RECT{public int L,T,R,B;}';$h=(Get-Process -Id ${child.pid}).MainWindowHandle;$r=New-Object W.U+RECT;[void][W.U]::GetWindowRect($h,[ref]$r);`;
+    // Quatre tours sur les six onglets, assez longs pour les mesures (toutes les 2 s).
+    const tour = `for($n=0;$n -lt 4;$n++){foreach($x in 90,215,340,465,590,715){[void][W.U]::SetCursorPos($r.L+$x,$r.T+26);Start-Sleep -Milliseconds 1100;[void][W.U]::SetCursorPos($r.L+$x+4,$r.T+27);Start-Sleep -Milliseconds 1300}}`;
+    await new Promise((resolve) => { const run = spawn('powershell', ['-NoProfile', '-Command', place + tour], { stdio: 'inherit' }); run.on('exit', resolve); });
+    screenshot('survol');
+    const { engine } = await tool('get_state');
+    console.log(`${engine === 'ready' ? 'ok    ' : 'ÉCHEC '} moteur après le survol des onglets : ${engine}`);
+    if (engine !== 'ready') failures.push('moteur arrêté par le survol');
+  } else if (part === 'publicites') {
     // Règles du bloqueur installées.
     await sleep(6000);
     for (const name of ['clic-page', 'clic-liste', 'lien-detourne', 'vide-puis-pub', 'redirection', 'seule']) await scene(name, false);

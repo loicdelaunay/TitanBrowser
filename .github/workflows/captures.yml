@@ -52,6 +52,9 @@ jobs:
           New-Item -Path $key -Force | Out-Null
           New-ItemProperty -Path $key -Name DumpFolder -Value 'C:\arrets' -PropertyType ExpandString -Force | Out-Null
           New-ItemProperty -Path $key -Name DumpType -Value 1 -PropertyType DWord -Force | Out-Null
+      - name: Survol (doit échouer sur 0.5.18)
+        continue-on-error: true
+        run: node tools/bench/onglets.mjs "$(find version -name titanfox.exe | head -1)" survol captures/survol
       - name: Captures
         run: node tools/captures/captures.mjs "$(find version -name titanfox.exe | head -1)" captures "$(tr -d '[:space:]' < tools/captures/scenes.txt)"
       - name: Arrêts brutaux
