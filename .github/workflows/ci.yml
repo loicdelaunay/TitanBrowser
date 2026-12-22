@@ -117,10 +117,10 @@ jobs:
             target/release/titanfox_webview.pdb
           if-no-files-found: warn
 
-      # Les tests ne lancent pas le navigateur : ici il s'ouvre vraiment, deux
-      # fois, et doit afficher une page.
+      # Les tests ne lancent pas le navigateur : ici il s'ouvre vraiment,
+      # plusieurs fois, et doit afficher une page à chaque fois.
       - name: Essai du navigateur
-        timeout-minutes: 10
+        timeout-minutes: 15
         run: node tools/bench/essai.mjs dist/TitanFox/titanfox.exe 90
 
   server:

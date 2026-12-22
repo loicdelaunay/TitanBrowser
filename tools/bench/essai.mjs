@@ -3,8 +3,9 @@
 //
 //   node essai.mjs <titanfox.exe> [secondes] [réglages JSON] [dossier des captures]
 //
-// Lance TitanFox deux fois avec un profil neuf, vérifie qu'il charge une page,
-// et note sa mémoire, son processeur et ses processus. Une version qui
+// Lance TitanFox huit fois, avec des profils neufs ou déjà utilisés, vérifie
+// qu'il affiche une page à chaque fois (certaines pannes dépendent de la
+// vitesse de la machine), et note sa mémoire, son processeur et ses processus. Une version qui
 // s'emballe est arrêtée avant de saturer la machine (seul l'arbre lancé ici
 // l'est), et l'essai échoue.
 import { spawn, execFileSync } from 'node:child_process';
@@ -16,13 +17,16 @@ import os from 'node:os';
 const [exe, seconds = '90', settings = '{}', captures = 'essai'] = process.argv.slice(2);
 const LIMITS = { processus: 60, memoire: 5000, libre: 2500 };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'titanfox-essai-'));
-fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ restore_session: false, check_updates: false, background_prompt_done: true, ...JSON.parse(settings) }));
-let pages = 0, requests = 0;
+function newProfile() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'titanfox-essai-'));
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ restore_session: false, check_updates: false, background_prompt_done: true, ...JSON.parse(settings) }));
+  return dir;
+}
+let pages = 0, requests = 0, firstPage = 0;
 // Une page ne compte qu'une fois peinte : son script le signale.
 const server = http.createServer((req, res) => {
   requests++;
-  if (req.url === '/peinte') pages++;
+  if (req.url === '/peinte') { pages++; firstPage ||= Date.now(); }
   res.setHeader('Content-Type', 'text/html');
   res.end('<!doctype html><title>Essai</title><h1>Essai</h1><script>requestAnimationFrame(() => setTimeout(() => fetch("/peinte")))</script>');
 });
@@ -53,17 +57,15 @@ function diagnose(processes) {
   }
 }
 
-// Deux lancements : le premier installe le bloqueur dans un profil neuf, le
-// second retrouve tout en place. La page doit s'afficher à chaque fois.
 let failure = '';
-async function launch(name) {
+async function launch(name, dir, watch) {
   console.log(`=== ${name}`);
-  pages = requests = 0;
+  pages = requests = firstPage = 0;
   const child = spawn(exe, [`http://127.0.0.1:${server.address().port}/`], { stdio: 'ignore', env: { ...process.env, TITANFOX_PROFILE_DIR: dir, TITANFOX_CHRONO: '1' } });
   const start = Date.now();
   let known = [], loaded = 0;
   while (Date.now() - start < Number(seconds) * 1000 && !failure) {
-    await sleep(4000);
+    await sleep(3000);
     const { found, total } = tree(child.pid);
     if (found.length) known = found;
     const memory = Math.round(found.reduce((sum, p) => sum + p.ws, 0) / 1048576), free = Math.round(os.freemem() / 1048576);
@@ -72,22 +74,31 @@ async function launch(name) {
     if (found.length > LIMITS.processus || memory > LIMITS.memoire || free < LIMITS.libre) failure = 'TitanFox s\'emballe';
     // Page affichée : encore un peu de surveillance, puis c'est bon.
     if (pages && !loaded) loaded = Date.now();
-    if (loaded && Date.now() - loaded > 25000) break;
+    if (loaded && Date.now() - loaded > watch) break;
   }
   if (!pages) failure ||= `aucune page affichée en ${seconds} s`;
   if (failure) diagnose(known);
+  else console.log(`page affichée après ${((firstPage - start) / 1000).toFixed(1)} s`);
   try { execFileSync('taskkill', ['/PID', String(child.pid)], { stdio: 'ignore' }); } catch {}
   await sleep(4000);
   for (const p of known) try { process.kill(p.pid); } catch {}
   await sleep(1000);
-  for (const file of ['shell.log', 'webview.log']) {
+  for (const file of failure ? ['shell.log', 'webview.log'] : []) {
     console.log(`--- ${file}`);
     try { console.log(fs.readFileSync(path.join(dir, 'logs', file), 'utf8').slice(-6000)); } catch (error) { console.log(error.message); }
   }
   if (failure) failure = `${name} : ${failure}`;
 }
-await launch('premier lancement');
-if (!failure) await launch('second lancement');
+// Le premier lancement installe le bloqueur sur une machine « froide » ; les
+// profils neufs suivants l'installent alors que Windows a déjà tout en mémoire.
+const first = newProfile();
+await launch('1. profil neuf', first, 25000);
+if (!failure) await launch('2. même profil', first, 5000);
+for (let round = 3; round <= 8 && !failure; round += 2) {
+  const dir = newProfile();
+  await launch(`${round}. autre profil neuf`, dir, 5000);
+  if (!failure) await launch(`${round + 1}. même profil`, dir, 1000);
+}
 server.close();
 if (failure) { console.log(`ÉCHEC : ${failure}`); process.exit(1); }
 process.exit(0);

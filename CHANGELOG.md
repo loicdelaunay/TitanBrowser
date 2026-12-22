@@ -15,6 +15,7 @@ démarrage et à chaque requête.
 - Windows : bouton « Forcer (administrateur) » quand une mise à jour ne peut pas s'installer. TitanFox demande les droits à Windows, arrête ses anciens processus, installe, puis se relance sans ces droits.
 
 ### Corrections
+- Windows : au lancement, le moteur pouvait ne jamais démarrer (roue qui tourne sans fin) quand il se déclarait prêt trop vite, surtout sur un PC rapide.
 - Windows : « Accès refusé » à l'installation d'une mise à jour quand un moteur de la version précédente tournait encore.
 - Une installation qui échoue garde le téléchargement : elle est retentée au lancement suivant.
 
