@@ -7706,10 +7706,12 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "titanfox-ipc",
  "tungstenite",
  "ureq",
  "url",
  "webpki-roots",
+ "zeroize",
 ]
 
 [[package]]
@@ -7763,6 +7765,7 @@ version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]

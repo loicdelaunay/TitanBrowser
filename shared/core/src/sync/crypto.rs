@@ -6,6 +6,7 @@ use std::num::NonZeroU32;
 
 use anyhow::{Context, Result, anyhow, bail};
 use aws_lc_rs::{aead, hkdf, hmac, pbkdf2, rand};
+use zeroize::Zeroizing;
 
 /// Algorithme de dérivation annoncé au serveur.
 pub const KDF_ALGORITHM: &str = "pbkdf2-sha256";
@@ -70,7 +71,10 @@ fn derive_password_unchecked(password: &str, salt: &[u8], iterations: u32) -> Pa
 pub fn seal(key: &Key, plaintext: &[u8], aad: &[u8]) -> Vec<u8> {
     let sealing = aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_256_GCM, key).expect("clé AES-256 de 32 octets"));
     let nonce: [u8; NONCE_LEN] = random();
-    let mut buffer = plaintext.to_vec();
+    // Place de l'étiquette prévue d'avance : agrandi, le tampon laisserait en
+    // mémoire une copie en clair.
+    let mut buffer = Vec::with_capacity(plaintext.len() + aead::AES_256_GCM.tag_len());
+    buffer.extend_from_slice(plaintext);
     sealing
         .seal_in_place_append_tag(aead::Nonce::assume_unique_for_key(nonce), aead::Aad::from(aad), &mut buffer)
         .expect("chiffrement AES-GCM");
@@ -88,7 +92,7 @@ pub fn open(key: &Key, sealed: &[u8], aad: &[u8]) -> Result<Vec<u8>> {
     let opening = aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_256_GCM, key).map_err(|_| anyhow!("clé AES invalide"))?);
     let (nonce, body) = sealed.split_at(NONCE_LEN);
     let nonce = aead::Nonce::try_assume_unique_for_key(nonce).map_err(|_| anyhow!("nonce invalide"))?;
-    let mut buffer = body.to_vec();
+    let mut buffer = Zeroizing::new(body.to_vec());
     let plain = opening
         .open_in_place(nonce, aead::Aad::from(aad), &mut buffer)
         .map_err(|_| anyhow!("déchiffrement impossible : clé différente ou contenu altéré"))?;

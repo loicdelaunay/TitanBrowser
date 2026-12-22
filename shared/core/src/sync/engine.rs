@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use zeroize::{Zeroize, Zeroizing};
 use serde::{Deserialize, Serialize};
 
 use super::account::Credentials;
@@ -28,13 +29,28 @@ const KV_SNAPSHOT_HASH: &str = "sync.snapshot_hash";
 const KV_MIRROR: &str = "sync.mirror";
 
 /// Écriture demandée explicitement (session nommée, action à distance…).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Outgoing {
     pub collection: String,
     pub id: String,
     pub natural: String,
     /// Contenu en clair ; `None` : suppression.
     pub json: Option<String>,
+}
+
+/// Sans le contenu : il peut porter un mot de passe.
+impl std::fmt::Debug for Outgoing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Outgoing({}/{}, {})", self.collection, self.id, if self.json.is_some() { "écriture" } else { "suppression" })
+    }
+}
+
+impl Drop for Outgoing {
+    fn drop(&mut self) {
+        if self.collection == data::PASSWORDS {
+            self.json.zeroize();
+        }
+    }
 }
 
 /// Onglet de la fenêtre principale, pour le mode miroir.
@@ -107,6 +123,8 @@ pub enum Effect {
     AppsChanged,
     /// Des extensions ont été installées, retirées ou réglées : le moteur doit les recharger.
     ExtensionsChanged,
+    /// Des mots de passe ont été ajoutés, changés ou supprimés.
+    PasswordsChanged,
     /// Ouvrir un onglet (envoyé depuis un autre appareil).
     Open(String),
     /// Fermer l'onglet ouvert sur cette adresse (demandé à distance).
@@ -123,6 +141,8 @@ pub struct Input {
     pub shared_settings: Arc<dyn SharedSettings>,
     /// Extensions du navigateur (absentes sur Android).
     pub extensions: Option<Arc<dyn data::ExtensionHost>>,
+    /// Coffre des mots de passe (absent sur Android).
+    pub passwords: Option<Arc<dyn data::PasswordHost>>,
     pub credentials: Credentials,
     pub settings: SyncSettings,
     pub device_name: String,
@@ -332,10 +352,89 @@ fn apply(
             }
             push_once(&mut output.effects, Effect::ExtensionsChanged);
         },
+        data::PASSWORDS => {
+            let Some(host) = input.passwords.as_ref().filter(|_| input.settings.passwords) else { return Ok(()) };
+            apply_password(store, host.as_ref(), keys, record, plain.map(Zeroizing::new))?;
+            push_once(&mut output.effects, Effect::PasswordsChanged);
+        },
         // Collection désactivée ici, ou inconnue de cette version.
         _ => {},
     }
     Ok(())
+}
+
+/// Empreinte d'un identifiant, gardée dans la base (en clair) pour savoir s'il
+/// a changé : calculée avec une clé du compte, car celle de [`data::hash`]
+/// permettrait à qui lit la base d'essayer des mots de passe.
+fn password_fingerprint(keys: &RecordKeys, json: &str) -> String {
+    keys.record_id("passwords-state", json)
+}
+
+fn password_json(item: &data::PasswordItem) -> Result<Zeroizing<String>> {
+    // L'erreur de `serde` pourrait citer la valeur : elle n'est pas rapportée.
+    serde_json::to_string(item).map(Zeroizing::new).map_err(|_| anyhow::anyhow!("identifiant illisible"))
+}
+
+/// Identifiant reçu : la version la plus récente gagne, suppressions comprises.
+/// L'état retenu est toujours celui du serveur : si la version d'ici reste,
+/// elle en diffère et repart au même cycle. La clé naturelle (site et nom)
+/// n'est jamais écrite dans la base.
+fn apply_password(
+    store: &Store,
+    host: &dyn data::PasswordHost,
+    keys: &RecordKeys,
+    record: &Record,
+    json: Option<Zeroizing<String>>,
+) -> Result<()> {
+    let state = |json: &str| store.set_sync_state(data::PASSWORDS, &record.id, "", &password_fingerprint(keys, json));
+    match json {
+        Some(json) => {
+            let item: data::PasswordItem = serde_json::from_str(&json).map_err(|_| anyhow::anyhow!("identifiant illisible"))?;
+            anyhow::ensure!(keys.record_id(data::PASSWORDS, &item.natural()) == record.id, "identifiant rangé à la mauvaise place");
+            host.apply(&item)?;
+            state(&password_json(&item)?)
+        },
+        None => {
+            let known = store.sync_state(data::PASSWORDS, &record.id)?;
+            for local in host.list()? {
+                if keys.record_id(data::PASSWORDS, &local.natural()) != record.id {
+                    continue;
+                }
+                let unchanged = known.as_ref().is_some_and(|(_, hash)| {
+                    password_json(&local).is_ok_and(|json| password_fingerprint(keys, &json) == *hash)
+                });
+                // Changé ici après la suppression : gardé, et renvoyé.
+                if unchanged || local.modified <= record.modified {
+                    host.remove(&local)?;
+                }
+            }
+            store.remove_sync_state(data::PASSWORDS, &record.id)
+        },
+    }
+}
+
+/// Mots de passe ajoutés, changés ou supprimés ici depuis le dernier envoi.
+fn collect_passwords(store: &Store, host: &dyn data::PasswordHost, keys: &RecordKeys) -> Result<Vec<Outgoing>> {
+    let mut writes = Vec::new();
+    let states = store.sync_states(data::PASSWORDS)?;
+    let mut present = HashSet::new();
+    for item in host.list()? {
+        let id = keys.record_id(data::PASSWORDS, &item.natural());
+        let mut json = password_json(&item)?;
+        if states.get(&id).is_none_or(|(_, known)| *known != password_fingerprint(keys, &json)) {
+            writes.push(Outgoing {
+                collection: data::PASSWORDS.into(),
+                id: id.clone(),
+                natural: String::new(),
+                json: Some(std::mem::take(&mut *json)),
+            });
+        }
+        present.insert(id);
+    }
+    for id in states.into_keys().filter(|id| !present.contains(id)) {
+        writes.push(Outgoing { collection: data::PASSWORDS.into(), id, natural: String::new(), json: None });
+    }
+    Ok(writes)
 }
 
 /// Extension telle qu'envoyée : sans ses réglages s'ils ne sont pas synchronisés.
@@ -424,6 +523,12 @@ fn collect(store: &Store, input: &Input, keys: &RecordKeys, output: &mut Output)
                 writes.push(Outgoing { collection: data::EXTENSIONS.into(), id, natural, json: None });
             }
         }
+    }
+
+    if settings.passwords
+        && let Some(host) = &input.passwords
+    {
+        writes.extend(collect_passwords(store, host.as_ref(), keys)?);
     }
 
     if settings.history {
@@ -563,6 +668,9 @@ fn push(store: &Store, api: &Api, keys: &RecordKeys, writes: &[Outgoing], output
                 },
                 // Pour les onglets, `natural` porte l'empreinte sans la date.
                 (Some(_), data::TABS) => store.set_sync_state(data::TABS, &write.id, "", &write.natural)?,
+                (Some(json), data::PASSWORDS) => {
+                    store.set_sync_state(data::PASSWORDS, &write.id, "", &password_fingerprint(keys, json))?
+                },
                 (Some(json), collection) => store.set_sync_state(collection, &write.id, &write.natural, &data::hash(json))?,
                 (None, collection) => store.remove_sync_state(collection, &write.id)?,
             }
@@ -579,3 +687,7 @@ fn push(store: &Store, api: &Api, keys: &RecordKeys, writes: &[Outgoing], output
     }
     Ok(sent)
 }
+
+#[cfg(test)]
+#[path = "password_tests.rs"]
+mod password_tests;

@@ -9,5 +9,6 @@ pub mod catalog;
 pub mod content_rules;
 pub mod dark;
 pub mod dnr;
+pub mod passwords;
 pub mod scripts;
 pub mod user_agent;
