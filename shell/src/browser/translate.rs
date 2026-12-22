@@ -96,11 +96,21 @@ fn store(data_dir: &Path) -> Arc<Store> {
     STORE.get_or_init(|| Arc::new(Store::new(data_dir))).clone()
 }
 
+/// Le nom s'élide-t-il (« l'anglais », « l'hébreu », mais « le hongrois ») ?
+fn elided(name: &str) -> bool {
+    name.starts_with(['a', 'e', 'é', 'i', 'o', 'u']) || name == "hébreu"
+}
+
 /// « de l'anglais », « du français ».
 fn from_language(code: &str) -> String {
     let name = engine::name(code);
-    let vowel = name.starts_with(['a', 'e', 'é', 'i', 'o', 'u']) || name == "hébreu";
-    if vowel { format!("de l'{name}") } else { format!("du {name}") }
+    if elided(name) { format!("de l'{name}") } else { format!("du {name}") }
+}
+
+/// « vers l'anglais », « vers le français ».
+fn to_language(code: &str) -> String {
+    let name = engine::name(code);
+    if elided(name) { format!("vers l'{name}") } else { format!("vers le {name}") }
 }
 
 fn toggle(list: &mut Vec<String>, value: &str) {
@@ -391,7 +401,7 @@ impl Browser {
             Phase::Running { .. } => (format!("Traduction {from}…"), true),
             Phase::Downloading => ("Téléchargement des modèles de traduction…".to_owned(), true),
             Phase::Failed(_) => ("La traduction n'a pas abouti".to_owned(), false),
-            Phase::Idle => (format!("Traduire {from} vers {}", engine::name(to)), false),
+            Phase::Idle => (format!("Traduire {from} {}", to_language(to)), false),
         };
         let (bg, color) = if active { (theme.primary_container, theme.on_primary_container) } else { (gpui::transparent_black(), theme.primary) };
         let hover = if active { theme.hovered(bg, color) } else { theme.hover(color) };
@@ -519,6 +529,7 @@ impl Browser {
             (Phase::Failed(reason), _) => reason.clone(),
             (Phase::Downloading, _) => "Téléchargement des modèles…".to_owned(),
             (Phase::Running { left: 0, .. }, Some(from)) => format!("Traduite {} sur cet ordinateur", from_language(from)),
+            (Phase::Running { left: 0..=1, .. }, _) => "Traduction en cours…".to_owned(),
             (Phase::Running { left, .. }, _) => format!("Traduction en cours ({left} textes)…"),
             (Phase::Idle, _) => match page.language {
                 Some(code) => format!("Page en {}", engine::name(code)),
@@ -797,6 +808,8 @@ mod tests {
         assert_eq!(from_language("he"), "de l'hébreu");
         assert_eq!(from_language("hu"), "du hongrois");
         assert_eq!(from_language("fr"), "du français");
+        assert_eq!(to_language("fr"), "vers le français");
+        assert_eq!(to_language("en"), "vers l'anglais");
     }
 
     #[test]
