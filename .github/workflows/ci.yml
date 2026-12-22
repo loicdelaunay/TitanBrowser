@@ -102,17 +102,26 @@ jobs:
           Copy-Item target/release/titanfox.exe, target/release/titanfox-engine.exe, target/release/titanfox-webview.exe dist/TitanFox/
           Copy-Item README.md, CHANGELOG.md dist/TitanFox/
 
-      # Les tests ne lancent pas le navigateur : ici il s'ouvre vraiment, deux
-      # fois, et doit afficher une page.
-      - name: Essai du navigateur
-        timeout-minutes: 10
-        run: node tools/bench/essai.mjs dist/TitanFox/titanfox.exe 90
-
       - uses: actions/upload-artifact@v4
         with:
           name: TitanFox-windows-x64
           path: dist/TitanFox
           if-no-files-found: error
+
+      # Pour lire une pile d'appels (voir `tools/bench/essai.mjs`).
+      - uses: actions/upload-artifact@v4
+        with:
+          name: symboles-windows
+          path: |
+            target/release/titanfox.pdb
+            target/release/titanfox_webview.pdb
+          if-no-files-found: warn
+
+      # Les tests ne lancent pas le navigateur : ici il s'ouvre vraiment, deux
+      # fois, et doit afficher une page.
+      - name: Essai du navigateur
+        timeout-minutes: 10
+        run: node tools/bench/essai.mjs dist/TitanFox/titanfox.exe 90
 
   server:
     name: Serveur de synchronisation

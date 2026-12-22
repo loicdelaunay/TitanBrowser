@@ -1,7 +1,7 @@
 // Essai surveillé d'une version de TitanFox : avant une publication (CI,
 // Release) et avant de la mesurer.
 //
-//   node essai.mjs <titanfox.exe> [secondes]
+//   node essai.mjs <titanfox.exe> [secondes] [réglages JSON] [dossier des captures]
 //
 // Lance TitanFox deux fois avec un profil neuf, vérifie qu'il charge une page,
 // et note sa mémoire, son processeur et ses processus. Une version qui
@@ -13,14 +13,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 
-const [exe, seconds = '90'] = process.argv.slice(2);
+const [exe, seconds = '90', settings = '{}', captures = 'essai'] = process.argv.slice(2);
 const LIMITS = { processus: 60, memoire: 5000, libre: 2500 };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'titanfox-essai-'));
-fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ restore_session: false, check_updates: false, background_prompt_done: true }));
-let pages = 0;
+fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ restore_session: false, check_updates: false, background_prompt_done: true, ...JSON.parse(settings) }));
+let pages = 0, requests = 0;
 // Une page ne compte qu'une fois peinte : son script le signale.
 const server = http.createServer((req, res) => {
+  requests++;
   if (req.url === '/peinte') pages++;
   res.setHeader('Content-Type', 'text/html');
   res.end('<!doctype html><title>Essai</title><h1>Essai</h1><script>requestAnimationFrame(() => setTimeout(() => fetch("/peinte")))</script>');
@@ -36,12 +37,28 @@ function tree(root) {
   return { found, total: all.length };
 }
 
+// Blocage : capture de l'écran et piles d'appels de TitanFox (débogueur du SDK
+// de Windows, présent sur les machines de GitHub).
+function diagnose(processes) {
+  fs.mkdirSync(captures, { recursive: true });
+  try {
+    execFileSync('powershell', ['-NoProfile', '-Command', `Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $i=New-Object System.Drawing.Bitmap $b.Width,$b.Height; [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0,0,0,0,$i.Size); $i.Save('${path.resolve(captures, 'ecran.png')}')`], { timeout: 30000 });
+  } catch (error) { console.log('capture impossible :', error.message); }
+  const cdb = 'C:\\Program Files (x86)\\Windows Kits\\10\\Debuggers\\x64\\cdb.exe';
+  for (const p of processes) {
+    console.log(`processus ${p.pid} ${p.name}, processeur ${p.cpu.toFixed(1)} s`);
+    if (!p.name.startsWith('titanfox') || !fs.existsSync(cdb)) continue;
+    try { console.log(execFileSync(cdb, ['-pv', '-p', String(p.pid), '-y', path.dirname(path.resolve(exe)), '-c', '~*k 25; qd'], { timeout: 90000, maxBuffer: 1 << 26 }).toString().slice(-14000)); }
+    catch (error) { console.log('pile indisponible :', error.message.slice(0, 300)); }
+  }
+}
+
 // Deux lancements : le premier installe le bloqueur dans un profil neuf, le
 // second retrouve tout en place. La page doit s'afficher à chaque fois.
 let failure = '';
 async function launch(name) {
   console.log(`=== ${name}`);
-  pages = 0;
+  pages = requests = 0;
   const child = spawn(exe, [`http://127.0.0.1:${server.address().port}/`], { stdio: 'ignore', env: { ...process.env, TITANFOX_PROFILE_DIR: dir, TITANFOX_CHRONO: '1' } });
   const start = Date.now();
   let known = [], loaded = 0;
@@ -50,7 +67,7 @@ async function launch(name) {
     const { found, total } = tree(child.pid);
     if (found.length) known = found;
     const memory = Math.round(found.reduce((sum, p) => sum + p.ws, 0) / 1048576), free = Math.round(os.freemem() / 1048576);
-    console.log(`${Math.round((Date.now() - start) / 1000)} s : ${found.length} processus (${total} en tout), ${memory} Mo, ${free} Mo libres, processeur ${found.reduce((sum, p) => sum + p.cpu, 0).toFixed(1)} s, pages affichées ${pages}`);
+    console.log(`${Math.round((Date.now() - start) / 1000)} s : ${found.length} processus (${total} en tout), ${memory} Mo, ${free} Mo libres, processeur ${found.reduce((sum, p) => sum + p.cpu, 0).toFixed(1)} s, requêtes ${requests}, pages affichées ${pages}`);
     if (!found.length) failure = 'TitanFox s\'est arrêté';
     if (found.length > LIMITS.processus || memory > LIMITS.memoire || free < LIMITS.libre) failure = 'TitanFox s\'emballe';
     // Page affichée : encore un peu de surveillance, puis c'est bon.
@@ -58,6 +75,7 @@ async function launch(name) {
     if (loaded && Date.now() - loaded > 25000) break;
   }
   if (!pages) failure ||= `aucune page affichée en ${seconds} s`;
+  if (failure) diagnose(known);
   try { execFileSync('taskkill', ['/PID', String(child.pid)], { stdio: 'ignore' }); } catch {}
   await sleep(4000);
   for (const p of known) try { process.kill(p.pid); } catch {}

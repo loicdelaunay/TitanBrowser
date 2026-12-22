@@ -127,6 +127,7 @@ pub fn run() -> Result<(), String> {
     let (stream, outbox) =
         ipc::connect(config.port, &config.token).map_err(|e| format!("connexion au shell impossible : {e}"))?;
 
+    chrono("connecté au shell");
     // Sans le runtime WebView2 (installé avec Windows 10 et 11, mais
     // désinstallable), le moteur ne peut rien faire : le shell l'affiche.
     let version = match wry::webview_version() {
@@ -138,6 +139,7 @@ pub fn run() -> Result<(), String> {
         },
     };
 
+    chrono("WebView2 trouvé");
     let event_loop =
         EventLoop::<UserEvent>::with_user_event().build().map_err(|e| format!("boucle d'événements : {e}"))?;
     let proxy = event_loop.create_proxy();
@@ -157,6 +159,7 @@ pub fn run() -> Result<(), String> {
         pending: Vec::new(),
         error: None,
     };
+    chrono("boucle d'événements prête");
     event_loop.run_app(&mut app).map_err(|e| e.to_string())?;
     app.error.map_or(Ok(()), Err)
 }
@@ -1267,8 +1270,11 @@ impl Engine {
             .with_active(false)
             .with_inner_size(PhysicalSize::new(800u32, 600u32));
         let attributes = platform::configure(attributes, config.parent_window);
+        chrono("création des fenêtres");
         let window = event_loop.create_window(attributes).map_err(|e| format!("création de la fenêtre de rendu : {e}"))?;
+        chrono("fenêtre des pages créée");
         platform::attach(&window, config.parent_window);
+        chrono("fenêtre des pages attachée");
         let window = Rc::new(window);
 
         let panel_attrs = Window::default_attributes()
@@ -1283,6 +1289,7 @@ impl Engine {
             .map_err(|e| format!("création de la fenêtre du panneau latéral : {e}"))?;
         platform::attach(&panel_window, config.parent_window);
         let panel_window = Rc::new(panel_window);
+        chrono("fenêtres prêtes");
 
         let shared = Rc::new(Shared {
             outbox,

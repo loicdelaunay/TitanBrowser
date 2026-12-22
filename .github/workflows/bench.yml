@@ -21,8 +21,50 @@ permissions:
   actions: read
 
 jobs:
+  # Version de la CI : elle doit d'abord afficher une page, avec chaque
+  # bloqueur, sur plusieurs machines. Pas de mesure sinon.
+  essais:
+    name: Essai ${{ matrix.essai.nom }} (${{ matrix.machine }})
+    if: inputs.ci_run
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2]
+        essai:
+          - { nom: "publiée", dossier: publiee, reglages: "{}" }
+          - { nom: "CI", dossier: ci, reglages: "{}" }
+          - { nom: "CI, bloqueur compatible", dossier: ci, reglages: '{"adblock_engine":"compat"}' }
+          - { nom: "CI, sans bloqueur", dossier: ci, reglages: '{"adblock_enabled":false}' }
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CI_RUN: ${{ inputs.ci_run }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Versions
+        run: |
+          gh run download "$CI_RUN" -n TitanFox-windows-x64 -D ci
+          gh run download "$CI_RUN" -n symboles-windows -D ci || true
+          gh release download -p TitanFox-windows-x64.zip
+          7z x TitanFox-windows-x64.zip -opubliee-zip > /dev/null
+          mv publiee-zip/TitanFox publiee
+      - name: Essai
+        run: node tools/bench/essai.mjs "${{ matrix.essai.dossier }}/titanfox.exe" 60 '${{ matrix.essai.reglages }}' captures
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: captures-${{ strategy.job-index }}
+          path: captures
+          if-no-files-found: ignore
+
   bench:
     name: ${{ matrix.parts }}
+    needs: essais
+    if: ${{ !cancelled() && needs.essais.result != 'failure' }}
     runs-on: windows-latest
     timeout-minutes: 90
     # Une machine par partie ; tous les navigateurs d'une partie sur la même.
@@ -63,15 +105,6 @@ jobs:
           npm install --no-audit --no-fund
           npx playwright-core install chromium --no-shell
           git clone --depth 1 --branch release/3.1 https://github.com/WebKit/Speedometer.git "$env:RUNNER_TEMP\speedometer"
-      # Étapes à part : leur journal est gardé même si la machine tombe ensuite.
-      - name: Essai surveillé de la version publiée
-        if: inputs.ci_run
-        timeout-minutes: 8
-        run: node tools/bench/essai.mjs (Get-ChildItem -Recurse titanfox -Filter titanfox.exe).FullName 90
-      - name: Essai surveillé de la version de la CI
-        if: inputs.ci_run
-        timeout-minutes: 8
-        run: node tools/bench/essai.mjs "$env:GITHUB_WORKSPACE\ci\titanfox.exe" 120
       - name: Mesures
         timeout-minutes: 40
         working-directory: tools/bench
