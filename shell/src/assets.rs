@@ -44,6 +44,7 @@ icons! {
     ArrowSelectorTool => "arrow_selector_tool",
     ArrowUp => "keyboard_arrow_up",
     Bedtime => "bedtime",
+    Block => "block",
     BookmarkAdd => "bookmark_add",
     Bookmarks => "bookmarks",
     CalendarToday => "calendar_today",

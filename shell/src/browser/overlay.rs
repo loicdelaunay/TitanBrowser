@@ -259,6 +259,7 @@ impl Browser {
             self.tooltip_rect.get(),
             self.update_toast_rect.get(),
             self.hover_card_rect.get(),
+            self.popup_notice_rect.get(),
         ]
         .into_iter()
         .flatten()

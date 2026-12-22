@@ -30,7 +30,7 @@ pub enum UserEvent {
     Shell(ShellMsg),
     /// La connexion avec le shell est fermée.
     ShellGone,
-    AdblockReady { engine: Box<adblock::Engine>, rules: u32, generation: u64 },
+    AdblockReady { engine: Box<titanfox_host::blocker::Engine>, rules: u32, generation: u64 },
 }
 
 impl std::fmt::Debug for UserEvent {

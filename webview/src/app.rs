@@ -10,7 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use titanfox_host::blocker::{self, Blocker, Engine as Filters};
@@ -18,7 +18,7 @@ use titanfox_host::config::Config;
 use titanfox_host::ipc::{self, Outbox};
 use titanfox_host::{platform, shortcuts};
 use titanfox_ipc::{
-    DarkModeConfig, ENGINE_TAB_ID_BASE, EngineMsg, LoadState, PerformanceConfig, PrivacyConfig,
+    DarkModeConfig, ENGINE_TAB_ID_BASE, EngineMsg, LoadState, PerformanceConfig, PopupLevel, PrivacyConfig,
     Rect, ShellMsg, Shortcut, TabId, TabStat, TrackingLevel,
 };
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
@@ -31,7 +31,7 @@ use webview2_com::{
     GetProcessExtendedInfosCompletedHandler,
     GetCookiesCompletedHandler, GetFaviconCompletedHandler, HistoryChangedEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEventHandler,
-    LaunchingExternalUriSchemeEventHandler, NavigationCompletedEventHandler,
+    LaunchingExternalUriSchemeEventHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
     ProfileAddBrowserExtensionCompletedHandler,
     ProfileGetBrowserExtensionsCompletedHandler, SourceChangedEventHandler,
@@ -72,6 +72,12 @@ pub enum UserEvent {
     /// sont mortes ; le moteur s'arrête et le shell propose de le relancer.
     BrowserProcessExited,
     Filters { filters: Box<Filters>, rules: u32, generation: u64 },
+    /// Fenêtre retenue à montrer (sa page arrive, ou le délai est passé).
+    RevealWindow { id: TabId },
+    /// Page finie de charger, puis moment de suspendre son onglet s'il est
+    /// resté en arrière-plan.
+    LoadFinished { id: TabId },
+    SuspendIfHidden { id: TabId },
     /// Une page demande une nouvelle fenêtre : elle devient un onglet.
     OpenTab { opener: TabId, url: String, background: bool },
     /// La page a demandé sa fermeture (`window.close`).
@@ -249,6 +255,14 @@ struct Shared {
     /// charger : onglet d'origine et son adresse. Une redirection vers un
     /// domaine publicitaire y ferme l'onglet (fenêtres publicitaires).
     fresh_windows: RefCell<HashMap<TabId, (TabId, String)>>,
+    /// Fenêtres acceptées mais pas encore montrées au shell (onglet
+    /// d'origine) : le temps de voir où elles mènent vraiment.
+    held_windows: RefCell<HashMap<TabId, TabId>>,
+    /// Dernier geste dans la page de chaque onglet.
+    clicks: RefCell<HashMap<TabId, (popup::Click, Instant)>>,
+    popup_policy: RefCell<(PopupLevel, Vec<String>)>,
+    /// Dernière navigation commencée, par onglet (identifiant de WebView2).
+    navigations: RefCell<HashMap<TabId, u64>>,
     environment: RefCell<Option<ICoreWebView2Environment>>,
     /// Dernière mesure du temps processeur de chaque processus de rendu
     /// (100 ns, instant) : le pourcentage se calcule entre deux mesures.
@@ -293,6 +307,19 @@ impl Shared {
         self.blocked.borrow_mut().insert(id, 0);
         self.send(&EngineMsg::BlockedCount { id, count: 0, host: None });
         self.send(&EngineMsg::LoadStateChanged { id, state: LoadState::Started });
+    }
+
+    /// Fenêtre refusée : comptée au bouclier de la page d'origine, et signalée.
+    fn window_blocked(&self, opener: TabId, url: &str, known: bool) {
+        let count = {
+            let mut blocked = self.blocked.borrow_mut();
+            let count = blocked.entry(opener).or_default();
+            *count += 1;
+            *count
+        };
+        let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_owned));
+        self.send(&EngineMsg::BlockedCount { id: opener, count, host: Some(host.unwrap_or_else(|| "page vide".to_owned())) });
+        self.send(&EngineMsg::WindowBlocked { id: opener, url: url.to_owned(), known });
     }
 
     /// Requête d'une page : bloquée si le bloqueur le demande.
@@ -750,10 +777,13 @@ fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) 
         // Ctrl+molette zoome la page ; le shell suit (ZoomFactorChanged).
         // Ctrl+plus et Ctrl+moins passent par les raccourcis du shell.
         .with_hotkeys_zoom(true)
+        .with_initialization_script(popup::CLICK_SCRIPT)
         .with_initialization_script(LINK_NEW_TAB_SCRIPT)
         .with_ipc_handler(move |request| {
             let body = request.body();
-            if let Some(url) = body.strip_prefix("__tf_open_tab:") {
+            if let Some(click) = body.strip_prefix(popup::CLICK_MESSAGE) {
+                ipc_shared.clicks.borrow_mut().insert(id, (popup::parse_click(click), Instant::now()));
+            } else if let Some(url) = body.strip_prefix("__tf_open_tab:") {
                 let _ = ipc_proxy.send_event(UserEvent::OpenTab { opener: id, url: url.to_owned(), background: true });
             } else if let Some(url) = body.strip_prefix("__tf_open_tab_fg:") {
                 let _ = ipc_proxy.send_event(UserEvent::OpenTab { opener: id, url: url.to_owned(), background: false });
@@ -802,14 +832,7 @@ fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) 
                 && nav_shared.blocker.borrow().should_block_popup(&url, &opener_page)
             {
                 nav_shared.fresh_windows.borrow_mut().remove(&id);
-                let count = {
-                    let mut blocked = nav_shared.blocked.borrow_mut();
-                    let count = blocked.entry(opener).or_default();
-                    *count += 1;
-                    *count
-                };
-                let host = url::Url::parse(&url).ok().and_then(|u| u.host_str().map(str::to_owned));
-                nav_shared.send(&EngineMsg::BlockedCount { id: opener, count, host });
+                nav_shared.window_blocked(opener, &url, true);
                 let _ = nav_shared.proxy.send_event(UserEvent::CloseTab { id });
                 return false;
             }
@@ -848,12 +871,15 @@ fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) 
             let state = match event {
                 PageLoadEvent::Started => {
                     load_shared.loads.borrow_mut().answered(Page::Tab(id));
+                    // Fenêtre retenue : sa vraie page arrive, elle peut se montrer.
+                    if load_shared.held_windows.borrow().contains_key(&id) {
+                        let _ = load_shared.proxy.send_event(UserEvent::RevealWindow { id });
+                    }
                     LoadState::HeadParsed
                 },
-                PageLoadEvent::Finished => {
-                    load_shared.loads.borrow_mut().finished(Page::Tab(id), Instant::now());
-                    LoadState::Complete
-                },
+                // Voir `add_NavigationCompleted` : une navigation annulée par
+                // la suivante ne termine rien.
+                PageLoadEvent::Finished => return,
             };
             load_shared.send(&EngineMsg::LoadStateChanged { id, state });
         })
@@ -879,6 +905,11 @@ struct NewWindowRequest {
     /// Taille et position demandées, en pixels CSS.
     size: Option<popup::Size>,
     position: Option<popup::Position>,
+    /// Suit un geste de l'utilisateur (d'après WebView2).
+    user_initiated: bool,
+    /// Adresse du cadre qui la demande, s'il est connu.
+    frame: Option<String>,
+    received: Instant,
 }
 
 impl NewWindowRequest {
@@ -921,6 +952,15 @@ impl NewWindowRequest {
 /// WebView2 pour que la page garde son lien avec elle (`window.opener`,
 /// `postMessage`), indispensable aux connexions « Se connecter avec Google »
 /// et aux autres fenêtres OAuth. `opener` : l'onglet à côté duquel ouvrir.
+/// Attente du message de `popup::CLICK_SCRIPT` avant de juger une fenêtre.
+const CLICK_DELAY: Duration = Duration::from_millis(40);
+/// Un geste plus ancien n'explique pas une fenêtre.
+const CLICK_MAX_AGE: Duration = Duration::from_secs(2);
+/// Une fenêtre retenue se montre au plus tard après ce délai.
+const HOLD_MAX: Duration = Duration::from_millis(1200);
+/// Une page finie de charger en arrière-plan est suspendue après ce délai.
+const SUSPEND_AFTER_LOAD: Duration = Duration::from_secs(2);
+
 fn watch_new_windows(shared: &Rc<Shared>, opener: TabId, core: &ICoreWebView2) -> windows::core::Result<()> {
     let shared = shared.clone();
     let mut token = Default::default();
@@ -942,6 +982,16 @@ fn watch_new_windows(shared: &Rc<Shared>, opener: TabId, core: &ICoreWebView2) -
                 let mut uri = PWSTR::null();
                 let _ = args.Uri(&mut uri);
                 let (size, position) = window_features(&args);
+                let mut user_initiated = BOOL::default();
+                let _ = args.IsUserInitiated(&mut user_initiated);
+                let frame = args
+                    .cast::<ICoreWebView2NewWindowRequestedEventArgs3>()
+                    .and_then(|args| args.OriginalSourceFrameInfo())
+                    .and_then(|frame| {
+                        let mut source = PWSTR::null();
+                        frame.Source(&mut source).map(|()| take_pwstr(source))
+                    })
+                    .ok();
                 let deferral = args.GetDeferral()?;
                 shared.new_windows.borrow_mut().push(NewWindowRequest {
                     opener,
@@ -951,8 +1001,16 @@ fn watch_new_windows(shared: &Rc<Shared>, opener: TabId, core: &ICoreWebView2) -
                     uri: take_pwstr(uri),
                     size,
                     position,
+                    user_initiated: user_initiated.as_bool(),
+                    frame,
+                    received: Instant::now(),
                 });
-                let _ = shared.proxy.send_event(UserEvent::NewWindows);
+                // Le message du script (ce qui a été touché) peut arriver juste après.
+                let proxy = shared.proxy.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(CLICK_DELAY);
+                    let _ = proxy.send_event(UserEvent::NewWindows);
+                });
                 Ok(())
             })),
             &mut token,
@@ -1310,6 +1368,10 @@ impl Engine {
             documents: RefCell::default(),
             loads: RefCell::default(),
             fresh_windows: RefCell::default(),
+            held_windows: RefCell::default(),
+            clicks: RefCell::default(),
+            popup_policy: RefCell::default(),
+            navigations: RefCell::default(),
             environment: RefCell::default(),
             cpu_samples: RefCell::default(),
             permissions: RefCell::default(),
@@ -1728,7 +1790,10 @@ impl Engine {
         // La page d'une fenêtre encore ouverte doit continuer de tourner : une
         // connexion OAuth ouvre souvent une fenêtre vide, puis la page d'origine
         // y charge l'adresse de connexion et attend sa réponse.
-        if self.has_open_windows(id) {
+        // Une page suspendue pendant son chargement reste figée ; affichée trop
+        // tard, le serveur a raccroché et elle ne finit jamais. Elle sera
+        // suspendue une fois chargée (`UserEvent::LoadFinished`).
+        if self.has_open_windows(id) || self.shared.loads.borrow().busy(Page::Tab(id), Instant::now()) {
             return;
         }
         let Some(tab) = self.tabs.get_mut(&id) else { return };
@@ -2857,9 +2922,31 @@ impl Engine {
             }
 
             let shared = shared_ref.clone();
+            let starting = shared_ref.clone();
+            core.add_NavigationStarting(
+                &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                    let mut navigation = 0;
+                    if let Some(args) = args
+                        && args.NavigationId(&mut navigation).is_ok()
+                    {
+                        starting.navigations.borrow_mut().insert(id, navigation);
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
             core.add_NavigationCompleted(
                 &NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
                     let Some(args) = args else { return Ok(()) };
+                    // Navigation remplacée par une autre (adresse nettoyée,
+                    // passage en https) : c'est l'autre qui terminera.
+                    let mut navigation = 0;
+                    let _ = args.NavigationId(&mut navigation);
+                    if shared.navigations.borrow().get(&id).is_none_or(|last| *last == navigation) {
+                        shared.loads.borrow_mut().finished(Page::Tab(id), Instant::now());
+                        shared.send(&EngineMsg::LoadStateChanged { id, state: LoadState::Complete });
+                        let _ = shared.proxy.send_event(UserEvent::LoadFinished { id });
+                    }
                     // Première page web chargée : la fenêtre redevient un onglet ordinaire.
                     // (Aperçus de la carte au survol : demandés par le shell au survol
                     // et en quittant l'onglet, plus après chaque navigation.)
@@ -2916,22 +3003,26 @@ impl Engine {
     /// et toute fenêtre qui n'a pas pu être créée, sont ouvertes par WebView2
     /// lui-même, toujours liées à la page.
     fn open_new_windows(&mut self, event_loop: &ActiveEventLoop) {
-        let requests = std::mem::take(&mut *self.shared.new_windows.borrow_mut());
+        // Les plus récentes attendent leur propre événement (voir `CLICK_DELAY`).
+        let (requests, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut *self.shared.new_windows.borrow_mut())
+            .into_iter()
+            .partition(|request| request.received.elapsed() >= CLICK_DELAY);
+        self.shared.new_windows.borrow_mut().extend(waiting);
         for request in requests {
             // Fenêtre publicitaire (domaine des listes, site bloqué) : refusée
             // avant d'ouvrir quoi que ce soit ; `window.open` rend `null`.
             let opener_page = self.shared.documents.borrow().get(&request.opener).cloned().unwrap_or_default();
-            if self.shared.blocker.borrow().should_block_popup(&request.uri, &opener_page) {
+            let known = self.shared.blocker.borrow().should_block_popup(&request.uri, &opener_page);
+            let click = self
+                .shared
+                .clicks
+                .borrow()
+                .get(&request.opener)
+                .filter(|(_, at)| request.received.saturating_duration_since(*at) < CLICK_MAX_AGE)
+                .map(|(click, _)| click.clone());
+            if known || self.is_suspicious_window(&request, &opener_page, click.as_ref()) {
                 request.decline();
-                // Compté au bouclier de la page d'origine.
-                let count = {
-                    let mut blocked = self.shared.blocked.borrow_mut();
-                    let count = blocked.entry(request.opener).or_default();
-                    *count += 1;
-                    *count
-                };
-                let host = url::Url::parse(&request.uri).ok().and_then(|u| u.host_str().map(str::to_owned));
-                self.shared.send(&EngineMsg::BlockedCount { id: request.opener, count, host });
+                self.shared.window_blocked(request.opener, &request.uri, known);
                 continue;
             }
             let opened = if popup::is_extension_page(&request.uri) {
@@ -2949,7 +3040,10 @@ impl Engine {
             } else if popup::is_popup(request.size, request.position) {
                 self.open_popup_window(event_loop, &request)
             } else {
-                self.open_window_tab(&request)
+                // Le lien touché : l'onglet s'ouvre tout de suite. Sinon, il
+                // attend sa vraie page (redirections vers une publicité).
+                let at_once = popup::follows_link(&request.uri, click.as_ref());
+                self.open_window_tab(&request, at_once)
             };
             if let Err(error) = opened {
                 eprintln!("titanfox-webview : fenêtre demandée par la page ({}) : {error}", request.uri);
@@ -2958,8 +3052,68 @@ impl Engine {
         }
     }
 
-    /// Nouvel onglet demandé par une page, lié à elle.
-    fn open_window_tab(&mut self, request: &NewWindowRequest) -> Result<(), String> {
+    /// Fenêtre hors des listes mais au comportement de publicité.
+    fn is_suspicious_window(&self, request: &NewWindowRequest, opener_page: &str, click: Option<&popup::Click>) -> bool {
+        if popup::is_extension_page(&request.uri) || popup::is_extension_page(opener_page) {
+            return false;
+        }
+        let blocker = self.shared.blocker.borrow();
+        if !blocker.enabled() || blocker.is_excepted(opener_page) {
+            return false;
+        }
+        let policy = self.shared.popup_policy.borrow();
+        let (level, allowed) = (&policy.0, &policy.1);
+        let host = url::Url::parse(opener_page).ok().and_then(|url| url.host_str().map(str::to_owned)).unwrap_or_default();
+        if allowed.iter().any(|site| host == *site || host.strip_suffix(site.as_str()).is_some_and(|rest| rest.ends_with('.'))) {
+            return false;
+        }
+        let web = request.uri.starts_with("http");
+        let same_as = |page: &str| web && page.starts_with("http") && !scripts::is_third_party(&request.uri, page);
+        popup::is_suspicious(
+            *level,
+            &popup::Opening {
+                url: &request.uri,
+                same_site: same_as(opener_page) || request.frame.as_deref().is_some_and(same_as),
+                user_initiated: request.user_initiated,
+                click,
+            },
+        )
+    }
+
+    /// Montre au shell une fenêtre retenue, avec l'état de sa page.
+    fn reveal_window(&mut self, id: TabId) {
+        let Some(opener) = self.shared.held_windows.borrow_mut().remove(&id) else { return };
+        let Some(tab) = self.tabs.get(&id) else { return };
+        self.shared.send(&EngineMsg::TabOpened { id, opener, background: false });
+        let progress = self.shared.loads.borrow().progress(Page::Tab(id));
+        let mut url = source(&tab.core);
+        if (url.is_empty() || url == "about:blank") && progress.is_some() {
+            url = self.shared.documents.borrow().get(&id).cloned().unwrap_or(url);
+        }
+        if url.is_empty() {
+            url = "about:blank".to_owned();
+        }
+        self.shared.send(&EngineMsg::UrlChanged { id, url });
+        let mut title = PWSTR::null();
+        // SAFETY: appel COM sur une WebView vivante.
+        if unsafe { tab.core.DocumentTitle(&mut title) }.is_ok() {
+            let title = take_pwstr(title);
+            if !title.is_empty() {
+                self.shared.send(&EngineMsg::TitleChanged { id, title: Some(title) });
+            }
+        }
+        let state = match progress {
+            Some(true) => LoadState::HeadParsed,
+            Some(false) => LoadState::Started,
+            // Fenêtre vide que la page remplit elle-même : rien ne charge.
+            None => LoadState::Complete,
+        };
+        self.shared.send(&EngineMsg::LoadStateChanged { id, state });
+    }
+
+    /// Nouvel onglet demandé par une page, lié à elle ; montré `at_once`, ou
+    /// quand sa page arrive.
+    fn open_window_tab(&mut self, request: &NewWindowRequest, at_once: bool) -> Result<(), String> {
         let id = self.shared.next_tab_id.get();
         let webview = tab_builder(WebViewBuilder::new().with_environment(request.environment.clone()), &self.shared, id)
             .with_bounds(self.full_bounds())
@@ -2987,7 +3141,16 @@ impl Engine {
         let opener_page = self.shared.documents.borrow().get(&request.opener).cloned().unwrap_or_default();
         self.shared.fresh_windows.borrow_mut().insert(id, (request.opener, opener_page));
         // Le shell le place à côté de la page d'origine et répondra par ActivateTab.
-        self.shared.send(&EngineMsg::TabOpened { id, opener: request.opener, background: false });
+        self.shared.held_windows.borrow_mut().insert(id, request.opener);
+        if at_once {
+            self.reveal_window(id);
+        } else {
+            let proxy = self.proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(HOLD_MAX);
+                let _ = proxy.send_event(UserEvent::RevealWindow { id });
+            });
+        }
         Ok(())
     }
 
@@ -3117,6 +3280,9 @@ impl Engine {
         self.tabs.remove(&id);
         self.openers.remove(&id);
         self.shared.fresh_windows.borrow_mut().remove(&id);
+        self.shared.held_windows.borrow_mut().remove(&id);
+        self.shared.clicks.borrow_mut().remove(&id);
+        self.shared.navigations.borrow_mut().remove(&id);
         self.shared.blocked.borrow_mut().remove(&id);
         self.shared.documents.borrow_mut().remove(&id);
         self.shared.loads.borrow_mut().forget(Page::Tab(id));
@@ -3286,6 +3452,7 @@ impl Engine {
                     }
                 }
             },
+            ShellMsg::SetPopupPolicy { level, allowed } => *self.shared.popup_policy.borrow_mut() = (level, allowed),
             ShellMsg::PickElement { id } => {
                 if let Some(tab) = self.tabs.get(&id) {
                     let _ = tab.webview.evaluate_script("window.__tfPickElement && window.__tfPickElement()");
@@ -3578,6 +3745,21 @@ impl Engine {
                 if let Some(tab) = self.tabs.get(&id) {
                     self.shared.navigation_started(id, url.clone());
                     let _ = unsafe { tab.core.Navigate(&HSTRING::from(url.as_str())) };
+                }
+            },
+            UserEvent::RevealWindow { id } => self.reveal_window(id),
+            UserEvent::LoadFinished { id } => {
+                if self.active != Some(id) && self.shared.performance.borrow().suspend_background_tabs {
+                    let proxy = self.proxy.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(SUSPEND_AFTER_LOAD);
+                        let _ = proxy.send_event(UserEvent::SuspendIfHidden { id });
+                    });
+                }
+            },
+            UserEvent::SuspendIfHidden { id } => {
+                if self.active != Some(id) && !self.shared.held_windows.borrow().contains_key(&id) {
+                    self.suspend_tab(id);
                 }
             },
             UserEvent::CloseTab { id } => {

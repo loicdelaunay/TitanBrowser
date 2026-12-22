@@ -436,6 +436,10 @@ pub struct Settings {
     /// « Mes filtres » : règles du bloqueur de l'utilisateur (sites bloqués,
     /// éléments masqués…), au format des listes.
     pub user_filters: Vec<String>,
+    /// Fenêtres et onglets que les pages peuvent ouvrir.
+    pub popup_level: titanfox_ipc::PopupLevel,
+    /// Sites autorisés à ouvrir toutes leurs fenêtres.
+    pub popup_sites: Vec<String>,
     /// Connexions simultanées par fichier (1 à 16).
     pub download_segments: u8,
     /// Téléchargements menés en même temps ; les autres attendent.
@@ -523,6 +527,8 @@ impl Default for Settings {
             custom_user_agent: String::new(),
             web_payments: false,
             user_filters: Vec::new(),
+            popup_level: titanfox_ipc::PopupLevel::default(),
+            popup_sites: Vec::new(),
             download_segments: 8,
             download_concurrent: 3,
             address_bar_width: AddressBarWidth::default(),

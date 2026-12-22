@@ -29,6 +29,7 @@ mod updates_page;
 mod hover_card;
 mod user_filters;
 mod windows_menu;
+mod blocked_windows;
 
 pub(crate) use session::windows_to_restore;
 
@@ -371,6 +372,8 @@ struct Tab {
     favicon: Option<Arc<Image>>,
     /// Domaines bloqués sur la page, avec leur nombre de requêtes.
     blocked_hosts: Vec<(String, u32)>,
+    /// Fenêtres et onglets que la page a voulu ouvrir et qui ont été refusés.
+    blocked_windows: Vec<String>,
     /// Jamais mis en veille (menu de l'onglet).
     keep_awake: bool,
     /// La page joue du son.
@@ -407,6 +410,7 @@ impl Tab {
             crashed: None,
             favicon: None,
             blocked_hosts: Vec::new(),
+            blocked_windows: Vec::new(),
             keep_awake: false,
             audible: false,
             muted: false,
@@ -657,6 +661,12 @@ pub struct Browser {
     hover_cards: hover_card::HoverCards,
     /// Place de la carte au survol (découpée dans la fenêtre des pages).
     hover_card_rect: Rc<Cell<Option<Rect>>>,
+    /// Avis « Onglet bloqué », sous le bouclier.
+    popup_notice: Option<blocked_windows::Notice>,
+    popup_notice_serial: u64,
+    popup_notice_rect: Rc<Cell<Option<Rect>>>,
+    /// Place du bouclier dans la barre d'outils.
+    shield_bounds: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     /// Fermeture provoquée par le transfert du dernier onglet vers une autre fenêtre.
     closing_for_merge: bool,
     /// Fenêtre privée : son dossier WebView2 jetable (le même pour toute sa
@@ -980,6 +990,10 @@ impl Browser {
             tab_strip_revealed: Cell::new(None),
             hover_cards: hover_card::HoverCards::default(),
             hover_card_rect: Rc::default(),
+            popup_notice: None,
+            popup_notice_serial: 0,
+            popup_notice_rect: Rc::default(),
+            shield_bounds: Rc::default(),
             closing_for_merge: false,
             private_folder: None,
             window_geometry: None,
@@ -1695,6 +1709,7 @@ impl Browser {
             tab.loading = false;
             tab.blocked = 0;
             tab.blocked_hosts.clear();
+            tab.blocked_windows.clear();
             tab.can_go_back = false;
             tab.can_go_forward = false;
         }
@@ -1726,6 +1741,7 @@ impl Browser {
         for msg in msgs {
             self.send(msg);
         }
+        self.send_popup_policy();
         self.send_privacy_settings();
         self.send_user_agent();
         self.send_performance_settings();
@@ -1906,6 +1922,7 @@ impl Browser {
                     self.tabs[index].loading = state != LoadState::Complete;
                     if state == LoadState::Started {
                         self.tabs[index].blocked_hosts.clear();
+                        self.tabs[index].blocked_windows.clear();
                     }
                 }
                 // Page chargée ou rechargée : les surlignages sont à refaire.
@@ -1974,6 +1991,7 @@ impl Browser {
                     }
                 }
             },
+            EngineMsg::WindowBlocked { id, url, .. } => self.on_window_blocked(id, url, cx),
             EngineMsg::AdblockStatus { enabled, rules } => {
                 self.adblock_rules = enabled.then_some(rules);
             },

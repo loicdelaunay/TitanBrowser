@@ -123,6 +123,33 @@ jobs:
         timeout-minutes: 15
         run: node tools/bench/essai.mjs dist/TitanFox/titanfox.exe 60
 
+  # Onglets pilotés dans le navigateur compilé : aucun ne reste en
+  # chargement, et ceux des publicités ne s'ouvrent pas.
+  onglets:
+    name: Onglets (${{ matrix.partie }})
+    needs: windows
+    strategy:
+      fail-fast: false
+      matrix:
+        partie: [chargement, publicites]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: TitanFox-windows-x64
+          path: titanfox
+      - name: Essai des onglets
+        timeout-minutes: 12
+        run: node tools/bench/onglets.mjs titanfox/titanfox.exe ${{ matrix.partie }} essai-onglets
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: essai-onglets-${{ matrix.partie }}
+          path: essai-onglets
+          if-no-files-found: ignore
+
   server:
     name: Serveur de synchronisation
     runs-on: ubuntu-latest

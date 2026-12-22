@@ -14,6 +14,11 @@ const QUIET: Duration = Duration::from_secs(1);
 /// Au-delà, une page qui charge toujours (flux, serveur muet) ne fait plus attendre.
 const LONG_LOAD: Duration = Duration::from_secs(30);
 
+/// Onglet quitté : durée pendant laquelle son chargement le garde éveillé,
+/// une fois que le serveur a répondu, ou en attendant sa réponse.
+const BUSY_ANSWERED: Duration = Duration::from_secs(60);
+const BUSY_WAITING: Duration = Duration::from_secs(120);
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Page {
     Tab(u64),
@@ -60,6 +65,19 @@ impl Loads {
             && self.ended.is_none_or(|ended| now.duration_since(ended) >= QUIET)
     }
 
+    /// La page charge-t-elle ? La suspendre maintenant figerait le chargement.
+    /// Un chargement sans fin (flux, serveur muet) finit par ne plus compter.
+    pub fn busy(&self, page: Page, now: Instant) -> bool {
+        self.pages.get(&page).is_some_and(|load| {
+            now.duration_since(load.since) < if load.answered { BUSY_ANSWERED } else { BUSY_WAITING }
+        })
+    }
+
+    /// En cours de chargement : `Some(true)` si le serveur a déjà répondu.
+    pub fn progress(&self, page: Page) -> Option<bool> {
+        self.pages.get(&page).map(|load| load.answered)
+    }
+
     /// Pages demandées avant `moment` et toujours sans réponse.
     pub fn stuck(&self, moment: Instant) -> Vec<(Page, String)> {
         self.pages
@@ -94,6 +112,23 @@ mod tests {
         loads.started(Page::Tab(3), "https://c.test/", at(39_000));
         loads.forget(Page::Tab(3));
         assert!(loads.quiet(at(39_000)));
+    }
+
+    #[test]
+    fn a_loading_page_is_kept_awake_for_a_while() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut loads = Loads::default();
+        assert!(!loads.busy(Page::Tab(1), at(0)));
+        loads.started(Page::Tab(1), "https://lente.test/", at(0));
+        assert!(loads.busy(Page::Tab(1), at(100)), "le serveur n'a pas répondu");
+        assert!(!loads.busy(Page::Tab(1), at(121)));
+        loads.answered(Page::Tab(1));
+        assert_eq!(loads.progress(Page::Tab(1)), Some(true));
+        assert!(loads.busy(Page::Tab(1), at(59)));
+        assert!(!loads.busy(Page::Tab(1), at(61)), "un flux ne finit jamais");
+        loads.finished(Page::Tab(1), at(62));
+        assert!(!loads.busy(Page::Tab(1), at(62)));
     }
 
     #[test]

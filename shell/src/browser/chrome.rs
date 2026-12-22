@@ -271,6 +271,7 @@ impl Browser {
         layers.extend(self.render_rename_bookmark_dialog(cx).map(IntoElement::into_any_element));
         layers.extend(self.render_install_dialog(window, cx).map(IntoElement::into_any_element));
         layers.extend(self.render_update_toast(window, cx));
+        layers.extend(self.render_popup_notice(window, cx));
 
         let mut root = root.id("window-root").on_drag_move::<DraggedTab>(cx.listener(|this, _, _, cx| {
             if this.tab_drop.is_none() {
@@ -1683,16 +1684,22 @@ impl Browser {
             let position = event.position();
             this.toggle_overlay(OverlayKind::Adblock, point(position.x + sp(40.), position.y + sp(20.)), Anchor::TopRight, cx);
         });
+        // Place du bouclier : l'avis « Onglet bloqué » se pose dessous.
+        let slot = self.shield_bounds.clone();
+        let measure = canvas(move |bounds: Bounds<Pixels>, _, _| slot.set(Some(bounds)), |_, _, _, _| {}).absolute().top_0().left_0().size_full();
         if !enabled || blocked == 0 {
             let glyph = if enabled { Icon::ShieldFill } else { Icon::Shield };
             return icon_button("shield", glyph, &theme)
+                .relative()
                 .occlude()
                 .tooltip(crate::ui::tooltip("Bloqueur de publicités"))
-                .on_click(open_panel);
+                .on_click(open_panel)
+                .child(measure);
         }
         let hover = theme.hovered(theme.primary_container, theme.on_primary_container);
         div()
             .id("shield")
+            .relative()
             .occlude()
             .h(sp(32.))
             .pl(sp(8.))
@@ -1710,6 +1717,7 @@ impl Browser {
             .on_click(open_panel)
             .child(icon(Icon::ShieldFill, ic(18.), theme.on_primary_container))
             .child(if blocked > 999 { "999+".to_owned() } else { blocked.to_string() })
+            .child(measure)
     }
 
     // --- Boutons de la fenêtre -------------------------------------------

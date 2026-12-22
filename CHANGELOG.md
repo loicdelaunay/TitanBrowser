@@ -3,6 +3,22 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.17 — 2026-12-22
+
+Sur ordinateur, les onglets ne restent plus bloqués en chargement, et les
+publicités qui s'ouvrent dans un onglet sont arrêtées avant de vous faire
+changer de page, avec un avis sous le bouclier.
+
+### Nouveautés
+- Windows : avis « Onglet bloqué » sous le bouclier, avec « Ouvrir » et « Autoriser ce site » ; le panneau du bouclier garde la liste des onglets bloqués sur la page.
+- Windows : les onglets et fenêtres au comportement de publicité sont refusés même si leur domaine n'est dans aucune liste : ouverts sans geste, ou vers un autre site que le lien touché. Réglable dans Réglages › Bloqueur de publicités (publicités connues, suspectes aussi, tout sauf les liens).
+- Ordinateur : « Bloquer cette page » et « Bloquer ce site » dans le panneau du bouclier.
+- Ordinateur et Android : les règles des listes faites pour les fenêtres publicitaires (environ 3 500 dans EasyList et Liste FR), ignorées jusqu'ici, sont appliquées.
+
+### Corrections
+- Windows : un onglet quitté pendant son chargement était suspendu trop tôt et restait en « Chargement… ». Il finit maintenant de charger avant d'être mis en pause.
+- Windows : une fenêtre ouverte par une page ne s'affiche qu'une fois sa vraie adresse connue ; une redirection vers une publicité ne change plus d'onglet.
+
 ## 0.5.16 — 2026-12-22
 
 Sur Android, les adresses en http s'ouvrent enfin, dont celles du réseau

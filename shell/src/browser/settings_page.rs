@@ -1372,6 +1372,20 @@ impl Browser {
                     ))),
             );
         }
+        let mut popup_sites = div().flex().flex_col().gap(px(4.));
+        for (index, site) in settings.popup_sites.iter().enumerate() {
+            let site_owned = site.clone();
+            popup_sites = popup_sites.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().flex_1().body_medium().child(site.clone()))
+                    .child(text_button(("popup-site", index), "Retirer", theme.error).on_click(cx.listener(
+                        move |this, _, _, cx| this.toggle_popup_host(site_owned.clone(), cx),
+                    ))),
+            );
+        }
         let user_filters = self.user_filters_editor(&settings, theme, cx);
         Block {
             id: "blocker",
@@ -1383,6 +1397,22 @@ impl Browser {
                         this.send_adblock_settings();
                     })),
                 ),
+                Row::new(
+                    "Bloquer les onglets et fenêtres ouverts par les pages",
+                    "« Suspectes aussi » : ceux qui s'ouvrent seuls, ou vers un autre site que le lien touché. Un avis \
+                     sous le bouclier permet de les ouvrir quand même.",
+                )
+                .keywords("popup popunder fenetre onglet publicite surgissante")
+                .wide(segmented(
+                    "popup-level",
+                    &super::blocked_windows::LEVELS,
+                    settings.popup_level,
+                    theme,
+                    Self::setter(cx, |this, level, _, cx| {
+                        this.update_settings(cx, |s| s.popup_level = level);
+                        this.send_popup_policy();
+                    }),
+                )),
                 Row::new("Listes de filtres", "Activez les listes voulues ; elles sont mises à jour tous les quatre jours.")
                     .keywords("easylist easyprivacy ublock adguard liste fr cookies annoyances filtres")
                     .wide(lists),
@@ -1401,6 +1431,12 @@ impl Browser {
                 Row::new("Sites autorisés", "Le bloqueur ne bloque rien sur ces sites.")
                     .keywords("exception liste blanche autoriser")
                     .wide(exceptions),
+                Row::new(
+                    "Sites autorisés à ouvrir des fenêtres",
+                    if settings.popup_sites.is_empty() { "Aucun. Se règle depuis le panneau du bouclier." } else { "Leurs fenêtres ne sont plus jugées suspectes." },
+                )
+                .keywords("popup fenetre autoriser site exception")
+                .wide(popup_sites),
                 Row::new(
                     "Moteur du bloqueur",
                     "« Intégré au moteur » : WebView2 bloque lui-même, sans interroger TitanFox à chaque requête ; \

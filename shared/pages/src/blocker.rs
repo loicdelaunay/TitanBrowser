@@ -8,7 +8,6 @@
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub use adblock::Engine;
 use adblock::lists::{FilterSet, ParseOptions, RuleTypes};
 use adblock::request::Request;
 
@@ -16,6 +15,13 @@ pub(crate) const BUILTIN_FILTERS: &str = include_str!("../assets/builtin-filters
 /// Durée pendant laquelle une liste en cache est considérée à jour.
 const LIST_MAX_AGE: Duration = Duration::from_secs(4 * 24 * 3600);
 const LIST_MAX_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Règles compilées : celles des requêtes, et celles des fenêtres (`$popup`),
+/// qu'adblock-rust ne connaît pas et qu'il juge donc à part.
+pub struct Engine {
+    network: adblock::Engine,
+    popups: adblock::Engine,
+}
 
 /// Cache des listes de filtres téléchargées.
 pub trait ListStore {
@@ -78,15 +84,21 @@ impl Blocker {
 
     /// Fenêtre demandée par la page `opener` (`window.open`, lien
     /// `target=_blank`) vers `url` : à refuser avant même d'ouvrir un onglet
-    /// si elle mène à un domaine publicitaire ou de pistage des listes, ou à
-    /// un site bloqué (`$document`). Les règles `$popup` ne sont pas prises
-    /// en charge par adblock-rust : les règles réseau ordinaires en tiennent
-    /// lieu.
+    /// si elle mène à un domaine publicitaire ou de pistage des listes
+    /// (règles `$popup` ou ordinaires), ou à un site bloqué (`$document`).
     pub fn should_block_popup(&self, url: &str, opener: &str) -> bool {
         if !(url.starts_with("http://") || url.starts_with("https://")) || self.is_excepted(opener) {
             return false;
         }
-        self.should_block(url, opener, "other", "GET") || self.should_block_document(url)
+        self.matches_popup_rule(url, opener)
+            || self.should_block(url, opener, "other", "GET")
+            || self.should_block_document(url)
+    }
+
+    fn matches_popup_rule(&self, url: &str, opener: &str) -> bool {
+        let Some(engine) = self.engine.as_ref().filter(|_| self.enabled) else { return false };
+        Request::new(url, opener, "other", "GET")
+            .is_ok_and(|request| engine.popups.check_network_request(&request).should_block())
     }
 
     /// Page bloquée en entier (règle `$document`, comme « Bloquer ce site »
@@ -105,7 +117,7 @@ impl Blocker {
         }
         let Some(engine) = &self.engine else { return false };
         match Request::new(url, source_url, kind, method) {
-            Ok(request) => engine.check_network_request(&request).should_block(),
+            Ok(request) => engine.network.check_network_request(&request).should_block(),
             Err(_) => false,
         }
     }
@@ -225,13 +237,48 @@ fn unix_now() -> i64 {
 pub fn build<'a>(lists: impl Iterator<Item = &'a str>) -> (Engine, u32) {
     let options = ParseOptions { rule_types: RuleTypes::NetworkOnly, ..ParseOptions::default() };
     let mut set = FilterSet::new(false);
+    let mut popups = FilterSet::new(false);
     let mut rules = count_network_rules(BUILTIN_FILTERS);
     set.add_filter_list(BUILTIN_FILTERS.to_owned(), options);
     for list in lists {
         rules += count_network_rules(list);
         set.add_filter_list(list.to_owned(), options);
+        popups.add_filter_list(list.lines().filter_map(popup_rule).collect::<Vec<_>>().join("\n"), options);
     }
-    (Engine::new_with_filter_set(set), rules)
+    let engine = Engine {
+        network: adblock::Engine::new_with_filter_set(set),
+        popups: adblock::Engine::new_with_filter_set(popups),
+    };
+    (engine, rules)
+}
+
+/// Règle de fenêtre (`$popup`, ou `$all`) réécrite en règle ordinaire, pour le
+/// moteur qui ne juge que les fenêtres ; `None` pour toute autre règle.
+fn popup_rule(line: &str) -> Option<String> {
+    let line = line.trim();
+    if line.starts_with('!') || line.contains("##") || line.contains("#@#") {
+        return None;
+    }
+    let (pattern, options) = line.rsplit_once('$')?;
+    let mut popup = false;
+    let mut kept = Vec::new();
+    for option in options.split(',') {
+        match option {
+            "popup" | "all" => popup = true,
+            // Autres types visés par la même règle : sans objet ici.
+            "document" | "doc" | "subdocument" | "frame" | "script" | "image" | "xmlhttprequest" | "xhr" | "other"
+            | "media" | "stylesheet" | "css" | "font" | "object" | "ping" | "websocket" => {},
+            "third-party" | "3p" | "~third-party" | "first-party" | "1p" | "important" | "match-case" => kept.push(option),
+            _ if option.starts_with("domain=") || option.starts_with("from=") => kept.push(option),
+            // Option inconnue : la règle ferait autre chose que prévu.
+            _ => return None,
+        }
+    }
+    // Un motif vide viserait toutes les fenêtres du web.
+    if !popup || (pattern.trim_start_matches("@@").trim_matches('*').is_empty() && !options.contains("domain=")) {
+        return None;
+    }
+    Some(if kept.is_empty() { pattern.to_owned() } else { format!("{pattern}${}", kept.join(",")) })
 }
 
 fn download(url: &str) -> Result<String, String> {
@@ -342,6 +389,41 @@ mod tests {
         // Site sans blocage : ses fenêtres passent.
         b.set_exceptions(vec!["site.test".into()]);
         assert!(!b.should_block_popup("https://popunder.example/go", opener));
+    }
+
+    #[test]
+    fn popup_rules_of_the_lists_only_judge_windows() {
+        let b = blocker(&["||fenetre.example^$popup\n||tierce.example^$popup,third-party\n||ici.example^$popup,domain=site.test\n\
+                           ||large.example^$popup\n@@||large.example/ok$popup\n||inconnue.example^$popup,removeparam=x\n"]);
+        let opener = "https://site.test/";
+        assert!(b.should_block_popup("https://www.fenetre.example/go", opener));
+        assert!(b.should_block_popup("https://tierce.example/", opener));
+        assert!(!b.should_block_popup("https://tierce.example/", "https://tierce.example/accueil"));
+        assert!(b.should_block_popup("https://ici.example/", opener));
+        assert!(!b.should_block_popup("https://ici.example/", "https://autre.test/"));
+        assert!(b.should_block_popup("https://large.example/pub", opener));
+        assert!(!b.should_block_popup("https://large.example/ok", opener));
+        assert!(!b.should_block_popup("https://inconnue.example/", opener));
+        // Ni les requêtes, ni les pages visitées directement.
+        assert!(!b.should_block("https://fenetre.example/a.js", opener, "script", "GET"));
+        assert!(!b.should_block_document("https://fenetre.example/"));
+    }
+
+    #[test]
+    fn popup_rules_without_a_target_are_ignored() {
+        assert_eq!(popup_rule("$popup,third-party"), None);
+        assert_eq!(popup_rule("*$popup"), None);
+        assert_eq!(popup_rule("||a.test^$script"), None);
+        assert_eq!(popup_rule("$popup,domain=a.test").as_deref(), Some("$domain=a.test"));
+        assert_eq!(popup_rule("||a.test^$document,popup").as_deref(), Some("||a.test^"));
+    }
+
+    #[test]
+    fn one_page_can_be_blocked_without_its_site() {
+        let b = blocker(&["|https://site.test/a?b=1|$document\n"]);
+        assert!(b.should_block_document("https://site.test/a?b=1"));
+        assert!(!b.should_block_document("https://site.test/a?b=12"));
+        assert!(!b.should_block_document("https://site.test/"));
     }
 
     #[test]

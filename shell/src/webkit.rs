@@ -323,6 +323,7 @@ impl Shared {
         }
         self.fresh.borrow_mut().remove(&id);
         self.count_blocked(opener, url);
+        self.emit(EngineMsg::WindowBlocked { id: opener, url: url.to_owned(), known: true });
         later(self.key, move |state| state.close_page(id));
         true
     }
@@ -634,7 +635,7 @@ impl State {
             ShellMsg::SetOcclusion { .. } => {},
             // WebKit défile en douceur avec le système et dessine les SVG
             // correctement ; il ne signale pas ses requêtes à l'application.
-            ShellMsg::SetSmoothScrolling { .. } | ShellMsg::SetCompatFixes { .. } | ShellMsg::SetNetworkCapture { .. } => {},
+            ShellMsg::SetPopupPolicy { .. } | ShellMsg::SetSmoothScrolling { .. } | ShellMsg::SetCompatFixes { .. } | ShellMsg::SetNetworkCapture { .. } => {},
             ShellMsg::OpenDevTools { id } => {
                 if let Some(page) = self.pages.get(&id)
                     && !capture::open_inspector(&page.view.webview())
@@ -1013,6 +1014,7 @@ impl State {
                 let opener_page = page_url(&features.opener.webview);
                 if popup_shared.blocks_popup(&url, &opener_page) {
                     popup_shared.count_blocked(id, &url);
+                    popup_shared.emit(EngineMsg::WindowBlocked { id, url: url.clone(), known: true });
                     return NewWindowResponse::Deny;
                 }
                 // Fenêtre de connexion (taille demandée : Google, Apple,

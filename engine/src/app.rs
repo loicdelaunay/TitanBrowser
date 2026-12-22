@@ -581,6 +581,7 @@ impl Engine {
             | ShellMsg::SetPrivacy(_)
             | ShellMsg::SetUserAgent(_)
             | ShellMsg::PickElement { .. }
+            | ShellMsg::SetPopupPolicy { .. }
             | ShellMsg::CaptureTabPreview { .. }
             | ShellMsg::RequestTabStats
             | ShellMsg::SetPerformance(_)
@@ -678,7 +679,7 @@ impl Engine {
         self.scroll.borrow().is_active()
     }
 
-    fn install_filters(&self, filters: adblock::Engine, rules: u32, generation: u64) {
+    fn install_filters(&self, filters: titanfox_host::blocker::Engine, rules: u32, generation: u64) {
         if self.blocker.borrow_mut().install(filters, generation) {
             self.outbox.send(&EngineMsg::AdblockStatus { enabled: true, rules });
         }

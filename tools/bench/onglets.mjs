@@ -1,7 +1,10 @@
-// Essai des onglets d'une version de TitanFox, sous Windows : aucun ne doit
-// rester en « Chargement… ».
+// Essai des onglets d'une version de TitanFox, sous Windows.
 //
-//   node onglets.mjs <titanfox.exe> [dossier des captures]
+//   node onglets.mjs <titanfox.exe> chargement|publicites [dossier des captures]
+//
+// « chargement » : aucun onglet ne doit rester en « Chargement… ».
+// « publicites » : de vrais clics dans une page ; les onglets publicitaires
+// ne doivent jamais apparaître, les autres doivent s'ouvrir.
 //
 // Le navigateur est piloté par son interface d'automatisation (MCP), avec un
 // profil neuf. Les pages viennent d'un serveur local volontairement lent.
@@ -11,16 +14,35 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 
-const [exe, captures = 'essai-onglets'] = process.argv.slice(2);
+const [exe, part = 'chargement', captures = 'essai-onglets'] = process.argv.slice(2);
 const PORT = 47811;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'titanfox-onglets-'));
-fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ restore_session: false, check_updates: false, background_prompt_done: true, mcp_enabled: true, mcp_port: PORT }));
+fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ restore_session: false, check_updates: false, background_prompt_done: true, mcp_enabled: true, mcp_port: PORT,
+  // Les fenêtres de la partie « chargement » s'ouvrent sans geste.
+  popup_level: part === 'chargement' ? 'ads' : 'suspicious',
+  user_filters: ['||pub.localhost^$popup'],
+}));
+
+/** Pages dont toute la surface réagit au clic : `other` est un autre site, `ad` un domaine publicitaire. */
+const scenes = {
+  'clic-page': (other) => `<div>Texte</div><script>document.addEventListener('click', () => window.open('${other}/inconnue'))</script>`,
+  'clic-liste': (other, ad) => `<button onclick="window.open('${ad}/connue')">Lire</button>`,
+  'lien-detourne': (other) => `<a href="#suite">Suite</a><script>document.addEventListener('click', () => window.open('${other}/detournee'))</script>`,
+  'vide-puis-pub': (other, ad) => `<button onclick="const w=window.open('about:blank');setTimeout(()=>{w.location='${ad}/apres'},200)">Lire</button>`,
+  'redirection': (other) => `<button onclick="window.open('${other}/vers-pub')">Lire</button>`,
+  'seule': (other) => `<div>Texte</div><script>setTimeout(() => window.open('${other}/seule'), 600)</script>`,
+  'lien': (other) => `<a target="_blank" href="${other}/article">Article</a>`,
+  'bouton': (other) => `<button onclick="window.open('${other}/connexion')">Se connecter</button>`,
+  'meme-site': () => `<div>Texte</div><script>document.addEventListener('click', () => window.open('/aide'))</script>`,
+  'vide-ecrite': () => `<button onclick="const w=window.open('');w.document.write('<title>Facture</title>Facture');w.document.close()">Facture</button>`,
+};
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const wait = Number(url.searchParams.get('ms') || 0);
   await sleep(wait);
+  if (url.pathname === '/vers-pub') { res.statusCode = 302; res.setHeader('Location', `http://pub.localhost:${server.address().port}/redirigee`); return res.end(); }
   if (url.pathname === '/rien') { res.statusCode = 204; return res.end(); }
   if (url.pathname === '/fichier') {
     res.setHeader('Content-Type', 'application/octet-stream');
@@ -29,6 +51,8 @@ const server = http.createServer(async (req, res) => {
   }
   if (url.pathname.startsWith('/image')) { res.setHeader('Content-Type', 'image/svg+xml'); return res.end('<svg xmlns="http://www.w3.org/2000/svg"/>'); }
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  const scene = scenes[url.pathname.slice(1)];
+  if (scene) return res.end(`<!doctype html><title>${url.pathname}</title><style>body,html{margin:0;height:100%}body>*{position:fixed;inset:0;width:100%;height:100%;border:0;font-size:40px;background:#dde}</style>${scene(`http://autre.localhost:${server.address().port}`, `http://pub.localhost:${server.address().port}`)}`);
   res.end(`<!doctype html><title>Page ${url.pathname}</title><h1>${url.pathname}</h1><img src="/image${url.pathname}?ms=${wait}">`);
 });
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -55,6 +79,41 @@ function screenshot(name) {
   try {
     execFileSync('powershell', ['-NoProfile', '-Command', `Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $i=New-Object System.Drawing.Bitmap $b.Width,$b.Height; [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0,0,0,0,$i.Size); $i.Save('${path.resolve(captures, name + '.png')}')`], { timeout: 30000 });
   } catch (error) { console.log('capture impossible :', error.message); }
+}
+
+/** Vrai clic de souris au milieu de la fenêtre de TitanFox. */
+function click() {
+  const script = `Add-Type -Namespace W -Name U -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);[DllImport("user32.dll")] public static extern void mouse_event(int f,int x,int y,int d,int e);[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out RECT r);[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);public struct RECT{public int L,T,R,B;}';$h=(Get-Process -Id ${child.pid}).MainWindowHandle;$r=New-Object W.U+RECT;[void][W.U]::GetWindowRect($h,[ref]$r);[void][W.U]::SetForegroundWindow($h);[void][W.U]::SetCursorPos(($r.L+$r.R)/2,($r.T+$r.B)/2+60);Start-Sleep -Milliseconds 200;[W.U]::mouse_event(2,0,0,0,0);Start-Sleep -Milliseconds 40;[W.U]::mouse_event(4,0,0,0,0);"$($r.L),$($r.T),$($r.R),$($r.B)"`;
+  return execFileSync('powershell', ['-NoProfile', '-Command', script], { timeout: 30000 }).toString().trim();
+}
+
+async function scene(name, opens) {
+  await closeOthers();
+  await tool('navigate', { url: `${BASE}/${name}` });
+  await sleep(1200);
+  const [page] = await tabs();
+  let seen = 1;
+  let left = false;
+  let watching = true;
+  const watch = (async () => {
+    while (watching) {
+      const list = await tabs();
+      seen = Math.max(seen, list.length);
+      left ||= list.find((tab) => tab.active)?.id !== page.id;
+      await sleep(40);
+    }
+  })();
+  // `seule` s'ouvre sans clic ; ailleurs, le clic est lancé à part pour ne pas geler la surveillance.
+  if (name !== 'seule') await new Promise((resolve) => setTimeout(() => { console.log(`       clic (${click()})`); resolve(); }, 0));
+  await sleep(2200);
+  watching = false;
+  await watch;
+  const list = await tabs();
+  const blocked = list.find((tab) => tab.id === page.id)?.blocked_requests ?? 0;
+  const ok = opens ? list.length === 2 && left && !loading(list).length : seen === 1 && !left && blocked >= 1;
+  console.log(`${ok ? 'ok    ' : 'ÉCHEC '} ${name} : ${opens ? 'doit s\'ouvrir' : 'doit être bloqué'} ; ${seen} onglet(s) vus, changement d'onglet : ${left ? 'oui' : 'non'}, bloqués : ${blocked} (${names(list)})`);
+  if (!ok) failures.push(name);
+  if (!ok || name === 'clic-page') screenshot(name);
 }
 
 const failures = [];
@@ -85,33 +144,40 @@ try {
   }
   console.log(`prêt après ${((Date.now() - start) / 1000).toFixed(1)} s`);
 
-  for (const ms of [50, 300, 900]) {
-    for (let i = 0; i < 8; i++) { await tool('open_tab', { url: `${BASE}/quitte/${ms}/${i}?ms=${ms}` }); await sleep(150); }
-    await settle(`onglets quittés pendant leur chargement (${ms} ms)`);
-    await closeOthers();
-  }
+  if (part === 'publicites') {
+    // Règles du bloqueur installées.
+    await sleep(6000);
+    for (const name of ['clic-page', 'clic-liste', 'lien-detourne', 'vide-puis-pub', 'redirection', 'seule']) await scene(name, false);
+    for (const name of ['lien', 'bouton', 'meme-site', 'vide-ecrite']) await scene(name, true);
+  } else {
+    for (const ms of [50, 300, 900]) {
+      for (let i = 0; i < 8; i++) { await tool('open_tab', { url: `${BASE}/quitte/${ms}/${i}?ms=${ms}` }); await sleep(150); }
+      await settle(`onglets quittés pendant leur chargement (${ms} ms)`);
+      await closeOthers();
+    }
 
-  await tool('eval_js', { script: `for (let i = 0; i < 5; i++) window.open('${BASE}/fenetre/' + i + '?ms=400'); 1` }).catch((error) => console.log(error.message));
-  await sleep(1500);
-  await settle('fenêtres ouvertes par une page');
-  await closeOthers();
-
-  for (const [what, page] of [['un fichier', '/fichier'], ['une réponse vide', '/rien']]) {
-    await tool('eval_js', { script: `window.open('${BASE}${page}?ms=200'); 1` }).catch((error) => console.log(error.message));
+    await tool('eval_js', { script: `for (let i = 0; i < 5; i++) window.open('${BASE}/fenetre/' + i + '?ms=400'); 1` }).catch((error) => console.log(error.message));
     await sleep(1500);
-    await settle(`fenêtre vers ${what}`);
+    await settle('fenêtres ouvertes par une page');
     await closeOthers();
-  }
 
-  // Le bloqueur réapplique ses règles vers la 20e seconde : des pages chargent pendant ce temps.
-  const until = Date.now() + 40000;
-  let count = 0;
-  while (Date.now() < until) {
-    await tool('open_tab', { url: `${BASE}/soutenu/${count++}?ms=${100 + (count % 5) * 200}` });
-    await sleep(400);
-    if (count % 12 === 0) { await settle(`charge soutenue (${count} pages)`); await closeOthers(); }
+    for (const [what, page] of [['un fichier', '/fichier'], ['une réponse vide', '/rien']]) {
+      await tool('eval_js', { script: `window.open('${BASE}${page}?ms=200'); 1` }).catch((error) => console.log(error.message));
+      await sleep(1500);
+      await settle(`fenêtre vers ${what}`);
+      await closeOthers();
+    }
+
+    // Le bloqueur réapplique ses règles vers la 20e seconde : des pages chargent pendant ce temps.
+    const until = Date.now() + 40000;
+    let count = 0;
+    while (Date.now() < until) {
+      await tool('open_tab', { url: `${BASE}/soutenu/${count++}?ms=${100 + (count % 5) * 200}` });
+      await sleep(400);
+      if (count % 12 === 0) { await settle(`charge soutenue (${count} pages)`); await closeOthers(); }
+    }
+    await settle(`charge soutenue (${count} pages)`);
   }
-  await settle(`charge soutenue (${count} pages)`);
 } catch (error) {
   failures.push(error.message);
   console.log(`ÉCHEC  ${error.stack}`);
@@ -123,5 +189,5 @@ for (const file of ['shell.log', 'webview.log']) {
 }
 try { execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch {}
 server.close();
-console.log(failures.length ? `${failures.length} ÉCHEC(S)` : 'Aucun onglet bloqué.');
+console.log(failures.length ? `${failures.length} ÉCHEC(S)` : 'Tout va bien.');
 process.exit(failures.length ? 1 : 0);

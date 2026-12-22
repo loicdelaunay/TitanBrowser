@@ -1,11 +1,10 @@
 name: Essai des onglets
 
 # Les onglets de TitanFox pilotés sur un vrai Windows : aucun ne doit rester
-# en « Chargement… ». Version publiée, ou celle d'une exécution de la CI.
+# en « Chargement… », et ceux des publicités ne doivent pas s'ouvrir. La CI
+# le fait à chaque poussée ; ici, à la main, sur la version publiée ou sur
+# celle d'une exécution de la CI.
 on:
-  push:
-    branches: [develop]
-    paths: ["tools/bench/onglets.mjs", ".github/workflows/onglets.yml"]
   workflow_dispatch:
     inputs:
       ci_run:
@@ -18,6 +17,11 @@ permissions:
 
 jobs:
   onglets:
+    name: Onglets (${{ matrix.partie }})
+    strategy:
+      fail-fast: false
+      matrix:
+        partie: [chargement, publicites]
     runs-on: windows-latest
     timeout-minutes: 20
     defaults:
@@ -38,10 +42,10 @@ jobs:
           fi
       - name: Essai des onglets
         timeout-minutes: 12
-        run: node tools/bench/onglets.mjs titanfox/titanfox.exe essai-onglets
+        run: node tools/bench/onglets.mjs titanfox/titanfox.exe ${{ matrix.partie }} essai-onglets
       - uses: actions/upload-artifact@v4
-        if: failure()
+        if: always()
         with:
-          name: essai-onglets
+          name: essai-onglets-${{ matrix.partie }}
           path: essai-onglets
           if-no-files-found: ignore

@@ -84,6 +84,20 @@ pub fn chrono_line(step: &str) -> Option<String> {
     Some(format!("chrono {} {step}", now.as_millis()))
 }
 
+/// Fenêtres et onglets que les pages peuvent ouvrir.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PopupLevel {
+    /// Seules celles qui mènent à un domaine des listes sont refusées.
+    Ads,
+    /// En plus : sans geste de l'utilisateur, ou vers un autre site que le
+    /// lien touché.
+    #[default]
+    Suspicious,
+    /// Seuls les liens touchés s'ouvrent.
+    All,
+}
+
 /// Niveau de prévention du pistage intégrée (WebView2 / Brave-like).
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -419,6 +433,9 @@ pub enum ShellMsg {
         #[serde(default)]
         user_filters: String,
     },
+    /// Fenêtres que les pages peuvent ouvrir ; `allowed` : sites (noms
+    /// d'hôte) qui peuvent toutes les ouvrir, sauf celles des listes.
+    SetPopupPolicy { level: PopupLevel, allowed: Vec<String> },
     /// Lance le sélecteur d'éléments dans la page de l'onglet : l'élément
     /// choisi revient par [`EngineMsg::ElementPicked`].
     PickElement { id: TabId },
@@ -669,6 +686,9 @@ pub enum EngineMsg {
     /// navigation ; `host` : domaine de la dernière requête bloquée (absent
     /// quand le compteur est remis à zéro).
     BlockedCount { id: TabId, count: u32, host: Option<String> },
+    /// Fenêtre ou onglet demandé par la page de l'onglet `id` et refusé ;
+    /// `known` : son domaine est dans les listes (sinon, seulement suspect).
+    WindowBlocked { id: TabId, url: String, known: bool },
     /// État du bloqueur après chargement des listes.
     AdblockStatus { enabled: bool, rules: u32 },
     /// Élément choisi avec le sélecteur ([`ShellMsg::PickElement`]) : sélecteur CSS.
