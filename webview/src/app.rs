@@ -1576,12 +1576,8 @@ impl Engine {
         // SAFETY: contrôleur COM vivant pour toute la durée de `webview`.
         unsafe {
             let controller = webview.controller();
-            let _ = controller.SetBounds(RECT {
-                left: rect.x,
-                top: rect.y,
-                right: rect.x + width as i32,
-                bottom: rect.y + height as i32,
-            });
+            // Relatif au cadre de la page, que `set_bounds` vient de placer.
+            let _ = controller.SetBounds(RECT { left: 0, top: 0, right: width as i32, bottom: height as i32 });
             let _ = controller.NotifyParentWindowPositionChanged();
         }
     }

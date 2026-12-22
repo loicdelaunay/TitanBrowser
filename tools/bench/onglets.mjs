@@ -237,8 +237,10 @@ try {
     await sleep(1200);
     [a, b] = [await size(left.id), await size(right.id)];
     check('la paire revient', a.vue === 'visible' && b.vue === 'visible' && b.w < alone.w * 0.6, { a, b });
-    // Une page de TitanFox d'un côté.
+    // Une page de TitanFox d'un côté (elle s'ouvre dans son propre onglet).
     await tool('navigate', { url: 'titanfox://settings' });
+    await sleep(800);
+    await tool('split_tab', { id: right.id });
     await sleep(1200);
     screenshot('cote-a-cote-reglages');
     b = await size(right.id);
