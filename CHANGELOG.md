@@ -23,6 +23,7 @@ des addons, dont un premier pour YouTube Music.
 - Ordinateur et Android : les règles des listes faites pour les fenêtres publicitaires (environ 3 500 dans EasyList et Liste FR), ignorées jusqu'ici, sont appliquées.
 
 ### Corrections
+- Android : après un lien ouvert depuis une autre application (Gemini, messagerie…), « Retour » y ramène. Les pages de redirection, qui renvoyaient sans fin vers la page, sont sautées, et l'onglet se ferme.
 - Windows : un onglet quitté pendant son chargement était suspendu trop tôt et restait en « Chargement… ». Il finit maintenant de charger avant d'être mis en pause.
 - Windows : une fenêtre ouverte par une page ne s'affiche qu'une fois sa vraie adresse connue ; une redirection vers une publicité ne change plus d'onglet.
 

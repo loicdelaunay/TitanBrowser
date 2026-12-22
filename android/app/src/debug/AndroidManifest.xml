@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- APK de test seulement : une fausse application qui ouvre un lien (android/essai/essai.py). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity
+            android:name=".essai.CallerActivity"
+            android:exported="true"
+            android:label="Essai : autre application"
+            android:taskAffinity="io.github.loicdelaunay.titanfox.appelant" />
+    </application>
+</manifest>

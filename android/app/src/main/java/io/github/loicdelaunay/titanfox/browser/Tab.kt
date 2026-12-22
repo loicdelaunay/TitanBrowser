@@ -30,6 +30,10 @@ class Tab internal constructor(
     var progress by mutableIntStateOf(100)
     var loading by mutableStateOf(false)
     var canGoBack by mutableStateOf(false)
+    /** Où mène « Retour » (pages de redirection sautées). */
+    internal var history = BackHistory()
+    /** Ouvert par une autre application : « Retour » y ramène et ferme l'onglet, comme Chrome. */
+    internal var external = false
     var canGoForward by mutableStateOf(false)
     /** Aperçu de la page pour la grille des onglets. */
     var thumbnail by mutableStateOf<Bitmap?>(null)

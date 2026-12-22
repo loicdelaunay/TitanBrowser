@@ -39,6 +39,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.end_headers()
+        if self.path == "/redirection":
+            # Comme les liens de Gemini : une page qui renvoie toute seule vers l'article.
+            self.wfile.write(b"<!doctype html><title>Redirection</title><script>setTimeout(() => { location.href = '/article' }, 400)</script>")
+            return
         self.wfile.write("<!doctype html><title>Essai</title><h1>Page locale affichée</h1>".encode())
 
     def log_message(self, *_):
@@ -169,6 +173,35 @@ def addon_changes_the_page():
     shot("addon")
 
 
+def back_to_the_other_app(button):
+    adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/io.github.loicdelaunay.titanfox.essai.CallerActivity", "-d", f"{LOCAL}/redirection")
+    wait("Autre application")
+    tap(button)
+    wait("Page locale affichée")
+    time.sleep(2)
+    adb("shell", "input", "keyevent", "BACK")
+    # Elle revient, et elle reste.
+    wait("Autre application", 15)
+    time.sleep(3)
+    wait("Autre application", 5)
+    absent("Page locale affichée")
+    # Rouverte plus tard, c'est toujours elle, pas TitanFox.
+    adb("shell", "input", "keyevent", "HOME")
+    time.sleep(1)
+    adb("shell", "am", "start", "-n", f"{PACKAGE}/io.github.loicdelaunay.titanfox.essai.CallerActivity", "-f", "0x20000000")
+    wait("Autre application", 15)
+    absent("Page locale affichée")
+    adb("shell", "input", "keyevent", "BACK")
+
+
+def back_after_a_link():
+    back_to_the_other_app("Ouvrir simplement")
+
+
+def back_after_a_link_with_result():
+    back_to_the_other_app("Ouvrir et attendre")
+
+
 def page_after_an_error():
     open_url(f"{LOCAL}/apres")
     wait("Page locale affichée")
@@ -187,7 +220,7 @@ def main():
     install_addon()
     adb("logcat", "-c", check=False)
     failures = 0
-    for step in (local_network, insecure_site, accepted_site_opens_again, redirect_to_http, bad_certificate, unknown_site, page_after_an_error, addon_changes_the_page):
+    for step in (local_network, insecure_site, accepted_site_opens_again, redirect_to_http, bad_certificate, unknown_site, page_after_an_error, addon_changes_the_page, back_after_a_link, back_after_a_link_with_result):
         start = time.time()
         try:
             step()

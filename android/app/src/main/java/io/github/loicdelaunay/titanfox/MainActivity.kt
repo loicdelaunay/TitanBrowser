@@ -90,10 +90,32 @@ class MainActivity : ComponentActivity(), BrowserHost {
             val settings by model.settings.settings.collectAsState()
             val current by posture.collectAsState()
             TitanFoxTheme(settings) {
-                BrowserApp(model, current, onExit = { moveTaskToBack(true) }, ui = ui)
+                BrowserApp(model, current, onExit = ::leave, ui = ui)
             }
         }
-        if (savedInstanceState == null) handle(intent)
+        // Rouvert depuis les applications récentes : le lien d'alors ne doit pas revenir.
+        val fromRecents = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (savedInstanceState == null && !fromRecents) handle(intent)
+    }
+
+    /**
+     * « Retour » sans rien derrière. Ouvert dans la tâche d'une autre
+     * application (elle attend un résultat) : on la rend, sinon les deux
+     * partiraient en arrière-plan et la rouvrir remontrerait TitanFox.
+     */
+    private fun leave() {
+        if (isTaskRoot) moveTaskToBack(true) else finish()
+        model.browser.closeExternal()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // Une autre fenêtre de TitanFox a pu prendre la main entre-temps.
+        val browser = model.browser
+        if (browser.host !== this) {
+            browser.host = this
+            browser.rebind(this)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -111,7 +133,7 @@ class MainActivity : ComponentActivity(), BrowserHost {
                 val data = intent.dataString
                 when {
                     data == null -> {}
-                    data.startsWith("http://") || data.startsWith("https://") -> browser.openUrl(data)
+                    data.startsWith("http://") || data.startsWith("https://") -> browser.openFromApp(data)
                     // Lien magnet ou fichier .torrent ouvert depuis une autre application.
                     data.startsWith("magnet:") -> {
                         browser.downloader?.torrent(data)
@@ -123,7 +145,7 @@ class MainActivity : ComponentActivity(), BrowserHost {
                         if (type == "application/x-bittorrent" || data.substringBefore('?').lowercase().endsWith(".torrent")) {
                             openTorrentFile(intent)
                         } else {
-                            browser.openUrl(data)
+                            browser.openFromApp(data)
                         }
                     }
                     data.startsWith("file:") -> openTorrentFile(intent)
@@ -132,7 +154,7 @@ class MainActivity : ComponentActivity(), BrowserHost {
             Intent.ACTION_WEB_SEARCH -> intent.getStringExtra(SearchManager.QUERY)?.let { browser.navigate(it, null) }
             Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)?.let { text ->
                 val url = Regex("""https?://\S+""").find(text)?.value
-                if (url != null) browser.openUrl(url) else browser.navigate(text, null)
+                if (url != null) browser.openFromApp(url) else browser.navigate(text, null)
             }
         }
     }
@@ -169,9 +191,11 @@ class MainActivity : ComponentActivity(), BrowserHost {
     override fun onDestroy() {
         hideFullscreen()
         val browser = model.browser
-        if (browser.host === this) browser.host = null
         // Les pages gardées en mémoire ne retiennent plus cette activité.
-        browser.rebind(applicationContext)
+        if (browser.host === this) {
+            browser.host = null
+            browser.rebind(applicationContext)
+        }
         super.onDestroy()
     }
 

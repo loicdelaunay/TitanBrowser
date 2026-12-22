@@ -106,7 +106,7 @@ internal object Pages {
 
     @SuppressLint("SetJavaScriptEnabled")
     fun create(context: Context, tab: Tab, browser: Browser, settings: AppSettings): WebView {
-        val view = PageView(context, tab.incognito)
+        val view = PageView(context, tab.incognito) { tab.history.touched = true }
         // Le profil (navigation privée) doit être choisi avant tout autre appel.
         if (tab.incognito && browser.incognitoSupported) {
             try {
@@ -159,6 +159,7 @@ internal object Pages {
         @Suppress("ClickableViewAccessibility")
         view.setOnTouchListener { v, event ->
             if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+                tab.history.touched = true
                 val origin = IntArray(2).also(v::getLocationInWindow)
                 tab.lastTouch = (origin[0] + event.x.toInt()) to (origin[1] + event.y.toInt())
             }
@@ -370,7 +371,12 @@ internal object Pages {
  * Page web. Onglet privé : clavier en mode privé dans les champs de la page
  * (le clavier n'apprend rien de ce qui est tapé), comme Chrome.
  */
-private class PageView(context: Context, private val incognito: Boolean) : WebView(context) {
+private class PageView(context: Context, private val incognito: Boolean, private val onKey: () -> Unit) : WebView(context) {
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.action == android.view.KeyEvent.ACTION_DOWN) onKey()
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onCreateInputConnection(outAttrs: android.view.inputmethod.EditorInfo): android.view.inputmethod.InputConnection? {
         val connection = super.onCreateInputConnection(outAttrs)
         if (incognito) outAttrs.imeOptions = outAttrs.imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
@@ -493,7 +499,7 @@ private class PageClient(private val tab: Tab, private val browser: Browser) : W
         // Première page web chargée : la fenêtre ouverte par une page redevient un onglet ordinaire.
         if (url.startsWith("http")) tab.windowOpener = null
         tab.loading = false
-        tab.canGoBack = view.canGoBack()
+        tab.canGoBack = tab.history.steps() != null
         tab.canGoForward = view.canGoForward()
         // Page d'avertissement ou d'erreur : ni couleur, ni historique.
         if (tab.problem != null) {
@@ -514,7 +520,10 @@ private class PageClient(private val tab: Tab, private val browser: Browser) : W
             tab.url = url
             browser.changed()
         }
-        tab.canGoBack = view.canGoBack()
+        val list = view.copyBackForwardList()
+        val at = list.currentIndex
+        if (at >= 0) tab.history.commit(at, list.currentItem?.url, if (at > 0) list.getItemAtIndex(at - 1).url else null)
+        tab.canGoBack = tab.history.steps() != null
         tab.canGoForward = view.canGoForward()
     }
 

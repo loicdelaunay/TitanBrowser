@@ -9,6 +9,7 @@ import android.webkit.WebView
 import android.widget.FrameLayout
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.webkit.ProfileStore
@@ -433,6 +434,9 @@ class Browser(
         tab.problem = null
         tab.pendingProblem = null
         tab.certificateAccepted = false
+        // Quittée à la demande de l'utilisateur : « Retour » y revient.
+        tab.history.touched = true
+        tab.external = false
         tab.url = url
         tab.blocked = 0
         if (url == NEW_TAB_URL) {
@@ -468,10 +472,7 @@ class Browser(
             changed()
             return true
         }
-        if (view != null && view.canGoBack()) {
-            view.goBack()
-            return true
-        }
+        if (view != null && stepBack(tab, view)) return true
         // Onglet ouvert par un autre (lien, fenêtre) : on y revient.
         if (tab.openerId != null && tabs.any { it.id == tab.openerId }) {
             close(tab, remember = false)
@@ -480,8 +481,33 @@ class Browser(
         return false
     }
 
+    private fun stepBack(tab: Tab, view: WebView): Boolean {
+        val steps = tab.history.steps() ?: return false
+        if (!view.canGoBackOrForward(steps)) return false
+        view.goBackOrForward(steps)
+        return true
+    }
+
+    /**
+     * L'application passe en arrière-plan par « Retour » : l'onglet ouvert
+     * par une autre application est fini, il se ferme (« Rouvrir l'onglet
+     * fermé » le retrouve).
+     */
+    fun closeExternal() {
+        val tab = active?.takeIf { it.external } ?: return
+        // Une fois l'autre application affichée : rien ne bouge à l'écran.
+        main.postDelayed({
+            if (!tab.external || tab !in tabs) return@postDelayed
+            close(tab)
+            // Sans ouvrir le clavier, contrairement à [newTab].
+            if (tabs.isEmpty()) insert(Tab(nextId++, NEW_TAB_URL), select = true)
+        }, 600)
+    }
+
     fun forward() {
-        active?.webView?.takeIf { it.canGoForward() }?.goForward()
+        val tab = active ?: return
+        tab.history.touched = true
+        tab.webView?.takeIf { it.canGoForward() }?.goForward()
     }
 
     fun reload() {
@@ -539,7 +565,7 @@ class Browser(
                 tab.favicon = view.favicon
                 changed()
             }
-            view != null && view.canGoBack() -> view.goBack()
+            view != null && stepBack(tab, view) -> {}
             tab.openerId != null && tabs.any { it.id == tab.openerId } -> close(tab, remember = false)
             else -> load(tab, NEW_TAB_URL)
         }
@@ -600,6 +626,8 @@ class Browser(
 
     /** Met la page de l'onglet dans `frame` (la crée ou la réveille au besoin). */
     fun attach(frame: FrameLayout, tab: Tab) {
+        // Lu ici : une activité qui revient au premier plan reprend ses pages.
+        hostChanges
         val view = pageFor(tab, frame.context) ?: return
         if (view.parent === frame) return
         (view.parent as? ViewGroup)?.removeView(view)
@@ -618,13 +646,21 @@ class Browser(
         when {
             blank -> {}
             state != null && view.restoreState(state) != null -> {}
-            !tab.isNewTab && tab.url.isNotEmpty() -> view.loadUrl(tab.url)
+            // Page neuve : son historique repart de rien.
+            !tab.isNewTab && tab.url.isNotEmpty() -> {
+                tab.history = BackHistory()
+                view.loadUrl(tab.url)
+            }
         }
         return view
     }
 
+    /** Change avec l'activité qui montre les pages (TitanFox peut être ouvert dans la tâche d'une autre application). */
+    private var hostChanges by mutableIntStateOf(0)
+
     /** Nouvelle activité (pliage, retour) : les pages gardées en mémoire la suivent. */
     fun rebind(context: Context) {
+        hostChanges++
         tabs.forEach { tab -> (tab.webView?.context as? MutableContextWrapper)?.baseContext = context }
     }
 
@@ -819,6 +855,7 @@ class Browser(
         runCatching { content?.addons?.commands(tab.url, tab.incognito) }.getOrNull().orEmpty()
 
     fun runAddonCommand(tab: Tab, command: uniffi.titanfox_core_ffi.AddonCommand) {
+        tab.history.touched = true
         val script = runCatching { content?.addons?.commandScript(command.addon, command.command, tab.incognito) }.getOrNull() ?: return
         tab.webView?.evaluateJavascript(script, null)
     }
@@ -939,6 +976,11 @@ class Browser(
     }
 
     /** Ouvre une adresse reçue (autre appareil, autre application). */
+    /** Adresse ouverte par une autre application. */
+    fun openFromApp(url: String) {
+        openUrl(url).external = true
+    }
+
     fun openUrl(url: String, select: Boolean = true): Tab {
         val current = active
         if (select && current != null && current.isNewTab && !current.incognito) {
