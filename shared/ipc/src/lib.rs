@@ -537,6 +537,10 @@ pub enum ShellMsg {
     CaptureTabPreview { id: TabId },
     /// Mémoire et processeur des onglets ; réponse : [`EngineMsg::TabStats`].
     RequestTabStats,
+    /// Deux pages côte à côte (WebView du système) : `other` s'affiche avec
+    /// l'onglet actif, chacune à sa place dans la zone de rendu. `None` :
+    /// l'onglet actif seul, sur toute la zone.
+    SetBeside { other: Option<TabId>, active_rect: Rect, other_rect: Rect },
     Shutdown,
 }
 
@@ -824,6 +828,10 @@ pub enum EngineMsg {
     /// rechargé) et champ de formulaire modifié (l'onglet n'est alors jamais
     /// déchargé automatiquement).
     PageState { id: TabId, scroll_x: i32, scroll_y: i32, form_dirty: bool },
+    /// La page de l'onglet a pris le clavier (deux pages côte à côte).
+    PageFocused { id: TabId },
+    /// « Ouvrir le lien à côté », dans le menu d'un lien de la page.
+    OpenBeside { id: TabId, url: String },
 }
 
 /// Écrit un message sur une ligne et vide le tampon.

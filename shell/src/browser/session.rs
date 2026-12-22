@@ -91,6 +91,12 @@ impl Browser {
             return;
         }
         let Some(key) = self.session_key.clone() else { return };
+        let splits = self.splits_to_save();
+        if splits != self.saved_splits {
+            self.saved_splits.clone_from(&splits);
+            let name = format!("split.{key}");
+            self.write_later("pages côte à côte", move |store| store.set_value(&name, &splits));
+        }
         let snapshot = self.session_snapshot();
         let geometry_changed = self.window_geometry.is_some() && self.window_geometry != self.saved_geometry;
         if !force && snapshot == self.saved_session && !geometry_changed {

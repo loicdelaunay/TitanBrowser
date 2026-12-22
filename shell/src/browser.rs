@@ -27,6 +27,7 @@ mod sync_ui;
 mod tools;
 mod updates_page;
 mod hover_card;
+mod split;
 mod user_filters;
 mod windows_menu;
 mod addons;
@@ -671,6 +672,13 @@ pub struct Browser {
     tab_strip_revealed: Cell<Option<TabId>>,
     /// Carte au survol des onglets : onglet survolé, aperçus et mesures.
     hover_cards: hover_card::HoverCards,
+    /// Onglets affichés deux par deux (`split.rs`), et place mesurée des deux pages.
+    splits: Vec<split::Split>,
+    pane_rects: Rc<Cell<[Rect; 2]>>,
+    /// Dernière répartition envoyée au moteur, et l'onglet qu'il croit actif.
+    sent_beside: Option<(TabId, Rect, Rect)>,
+    saved_splits: String,
+    engine_active: Option<TabId>,
     /// Place de la carte au survol (découpée dans la fenêtre des pages).
     hover_card_rect: Rc<Cell<Option<Rect>>>,
     /// Avis « Onglet bloqué », sous le bouclier.
@@ -1017,6 +1025,11 @@ impl Browser {
             effective_settings: None,
             addons: addons::AddonsState::default(),
             hover_cards: hover_card::HoverCards::default(),
+            splits: Vec::new(),
+            pane_rects: Rc::default(),
+            saved_splits: "[]".into(),
+            sent_beside: None,
+            engine_active: None,
             hover_card_rect: Rc::default(),
             popup_notice: None,
             popup_notice_serial: 0,
@@ -1211,6 +1224,9 @@ impl Browser {
         self.tabs = tabs;
         self.active = active;
         self.session_restored = true;
+        if let Some(saved) = self.store.as_ref().zip(self.session_key.as_ref()).and_then(|(store, key)| store.get_value(&format!("split.{key}")).ok().flatten()) {
+            self.restore_splits(&saved);
+        }
         self.ensure_groups_contiguous();
         self.prune_empty_groups();
     }
@@ -1814,23 +1830,46 @@ impl Browser {
         for index in 0..self.tabs.len() {
             self.ensure_in_engine(index);
         }
-        if let Some(tab) = self.tabs.get(self.active).filter(|tab| tab.is_web()) {
-            self.send(ShellMsg::ActivateTab { id: tab.id });
-        }
+        self.engine_active = None;
+        self.sync_view();
         self.start_side_panels_in_engine();
     }
 
     /// Transmet au moteur l'emplacement de la zone de page, s'il a changé.
     fn sync_content(&mut self) {
-        let desired = (self.content_rect.get(), self.shows_web_content());
+        let view = self.engine_view();
+        let desired = (view.rect, view.visible);
         if self.sent_bounds != Some(desired) {
             self.sent_bounds = Some(desired);
             self.send(ShellMsg::SetBounds { rect: desired.0, visible: desired.1 });
+        }
+        if !self.pending_engine_tabs {
+            self.sync_view();
         }
         if self.pending_engine_tabs && self.engine_ready() && desired.0.width > 0 && desired.0.height > 0 {
             self.flush_initial_engine_tabs();
         }
         self.sync_side_panel_bounds();
+    }
+
+    /// Annonce au moteur l'onglet qui a la main et celui affiché à côté.
+    fn sync_view(&mut self) {
+        let view = self.engine_view();
+        if self.sent_beside != view.beside {
+            self.sent_beside = view.beside;
+            let (other, active_rect, other_rect) = match view.beside {
+                Some((other, mine, theirs)) => (Some(other), mine, theirs),
+                None => (None, Rect::default(), Rect::default()),
+            };
+            self.send(ShellMsg::SetBeside { other, active_rect, other_rect });
+        }
+        if let Some(id) = view.active
+            && self.engine_active != Some(id)
+            && self.tabs.iter().any(|tab| tab.id == id && tab.in_engine)
+        {
+            self.engine_active = Some(id);
+            self.send(ShellMsg::ActivateTab { id });
+        }
     }
 
     fn on_engine_event(&mut self, event: EngineEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1865,6 +1904,8 @@ impl Browser {
                     self.engine_state = EngineState::Failed(reason);
                 }
                 self.sent_bounds = None;
+                self.sent_beside = None;
+                self.engine_active = None;
                 for tab in &mut self.tabs {
                     tab.in_engine = false;
                     tab.loading = false;
@@ -2036,6 +2077,11 @@ impl Browser {
                 self.adblock_rules = enabled.then_some(rules);
             },
             EngineMsg::ElementPicked { id, selector } => self.on_element_picked(id, selector, cx),
+            EngineMsg::PageFocused { id } => self.on_page_focused(id, window, cx),
+            EngineMsg::OpenBeside { id, url } if self.tabs.get(self.active).is_some_and(|tab| tab.id == id) => {
+                self.open_beside(Some(url), window, cx);
+            },
+            EngineMsg::OpenBeside { .. } => {},
             EngineMsg::ContentFocused => {
                 // La page a pris le clavier : la barre d'adresse le perd.
                 window.focus(&self.focus_handle, cx);
@@ -3019,6 +3065,7 @@ impl Browser {
             }
         }
         self.tabs = remaining;
+        self.prune_splits();
         self.prune_empty_groups();
         self.clear_tab_selection();
         if self.tabs.is_empty() {
@@ -3034,6 +3081,7 @@ impl Browser {
             self.activate(0, window, cx);
         } else if let Some(new_active) = active_id.and_then(|aid| self.index_of(aid)) {
             self.active = new_active;
+            self.sync_content();
             self.save_session(true);
             cx.notify();
         } else {
@@ -3113,6 +3161,13 @@ impl Browser {
             window.remove_window();
             return;
         }
+        // Deux pages côte à côte : celle qui reste prend la main.
+        if let Some(beside) = self.beside_index()
+            && id_set.contains(&self.tabs[self.active].id)
+            && !id_set.contains(&self.tabs[beside].id)
+        {
+            self.activate(beside, window, cx);
+        }
         let active_id = self.tabs.get(self.active).map(|t| t.id);
         let old_active = self.active;
         let mut remaining = Vec::with_capacity(self.tabs.len());
@@ -3134,6 +3189,7 @@ impl Browser {
             }
         }
         self.tabs = remaining;
+        self.prune_splits();
         self.prune_empty_groups();
         if self.selected_tabs.len() <= 1 {
             self.clear_tab_selection();
@@ -3145,6 +3201,7 @@ impl Browser {
             self.activate(0, window, cx);
         } else if let Some(new_active) = active_id.and_then(|aid| self.index_of(aid)) {
             self.active = new_active;
+            self.sync_content();
             self.save_session(true);
             cx.notify();
         } else {
@@ -3248,10 +3305,13 @@ impl Browser {
         self.close_suggestions(cx);
         self.retarget_inspector(window, cx);
         self.ensure_in_engine(index);
-        let tab = &self.tabs[index];
-        if tab.is_web() {
-            self.send(ShellMsg::ActivateTab { id: tab.id });
+        if let Some(beside) = self.beside_index() {
+            self.tabs[beside].last_active = Instant::now();
+            self.ensure_in_engine(beside);
         }
+        // Un onglet recréé dans le moteur doit être réaffiché.
+        self.engine_active = None;
+        let tab = &self.tabs[index];
         let is_new_tab = tab.content == TabContent::Page(InternalPage::NewTab);
         self.sync_content();
 
@@ -3431,7 +3491,7 @@ impl Browser {
             self.send(ShellMsg::CloseTab { id });
             self.tabs[index].in_engine = false;
             self.ensure_in_engine(index);
-            self.send(ShellMsg::ActivateTab { id });
+            self.engine_active = None;
             self.sync_content();
         } else if let Some(tab) = self.active_web_tab() {
             self.send(ShellMsg::Reload { id: tab.id });
@@ -3565,7 +3625,13 @@ impl Browser {
     /// macOS : la page de l'onglet actif, telle que GPUI l'affiche.
     #[cfg(target_os = "macos")]
     pub(crate) fn active_native_page(&self) -> Option<gpui::NativeView> {
-        self.native_pages.get(&self.tabs.get(self.active)?.id).cloned()
+        self.native_page(self.active)
+    }
+
+    /// macOS : la page de l'onglet `index` (celle d'à côté comprise).
+    #[cfg(target_os = "macos")]
+    pub(crate) fn native_page(&self, index: usize) -> Option<gpui::NativeView> {
+        self.native_pages.get(&self.tabs.get(index)?.id).cloned()
     }
 
     /// Remet l'adresse de l'onglet actif dans la barre, sauf si l'utilisateur

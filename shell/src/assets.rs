@@ -52,6 +52,8 @@ icons! {
     CheckCircle => "check_circle",
     ChevronLeft => "chevron_left",
     ChevronRight => "chevron_right",
+    SplitscreenRight => "splitscreen_right",
+    SwapHoriz => "swap_horiz",
     Close => "close",
     Cloud => "cloud",
     Code => "code",

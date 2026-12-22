@@ -1,12 +1,13 @@
 // Essai des onglets d'une version de TitanFox, sous Windows.
 //
-//   node onglets.mjs <titanfox.exe> chargement|publicites|survol [dossier des captures]
+//   node onglets.mjs <titanfox.exe> chargement|publicites|survol|cote-a-cote [dossier des captures]
 //
 // « chargement » : aucun onglet ne doit rester en « Chargement… ».
 // « publicites » : de vrais clics dans une page ; les onglets publicitaires
 // ne doivent jamais apparaître, les autres doivent s'ouvrir.
 // « survol » : la carte de chaque onglet (aperçu, mémoire, processeur) s'affiche
 // sans arrêter le moteur.
+// « cote-a-cote » : deux pages affichées ensemble, un clic donne la main à l'autre.
 //
 // Le navigateur est piloté par son interface d'automatisation (MCP), avec un
 // profil neuf. Les pages viennent d'un serveur local volontairement lent.
@@ -198,6 +199,52 @@ try {
     const { engine } = await tool('get_state');
     console.log(`${engine === 'ready' ? 'ok    ' : 'ÉCHEC '} moteur après le survol des onglets : ${engine}`);
     if (engine !== 'ready') failures.push('moteur arrêté par le survol');
+  } else if (part === 'cote-a-cote') {
+    const check = (what, ok, detail = '') => { console.log(`${ok ? 'ok    ' : 'ÉCHEC '} ${what}${ok ? '' : ` : ${JSON.stringify(detail)}`}`); if (!ok) failures.push(what); };
+    const size = (id) => tool('eval_js', { id, script: '({ w: innerWidth, h: innerHeight, vue: document.visibilityState, clavier: document.hasFocus() })' }).then((v) => (typeof v === 'string' ? JSON.parse(v) : v.result ? JSON.parse(v.result) : v));
+    await tool('open_tab', { url: `${BASE}/droite?ms=50` });
+    await sleep(1500);
+    const [left, right] = await tabs();
+    await tool('activate_tab', { id: left.id });
+    await sleep(800);
+    const alone = await size(left.id);
+    await tool('split_tab', { id: right.id });
+    await sleep(1500);
+    screenshot('cote-a-cote');
+    let [a, b] = [await size(left.id), await size(right.id)];
+    check('les deux pages se partagent la largeur', a.w < alone.w * 0.6 && b.w < alone.w * 0.6 && a.w + b.w > alone.w * 0.9, { alone, a, b });
+    check('les deux pages sont affichées', a.vue === 'visible' && b.vue === 'visible', { a, b });
+    // Vrai clic au milieu de la page de droite.
+    click('(($r.L*1+$r.R*3)/4),(($r.T+$r.B)/2+60)');
+    await sleep(900);
+    let list = await tabs();
+    check('un clic dans la page de droite lui donne la main', list.find((tab) => tab.active)?.id === right.id && (await tool('get_state')).beside === left.id, list);
+    b = await size(right.id);
+    a = await size(left.id);
+    check('rien ne bouge', b.w < alone.w * 0.6 && a.vue === 'visible' && b.vue === 'visible', { a, b });
+    // Un onglet hors de la paire prend toute la place, puis la paire revient.
+    await tool('open_tab', { url: `${BASE}/seul?ms=50` });
+    await sleep(1500);
+    list = await tabs();
+    const third = list.find((tab) => tab.active);
+    check('un autre onglet occupe toute la largeur', (await size(third.id)).w > alone.w * 0.95 && (await size(left.id)).vue === 'hidden', await size(third.id));
+    await tool('activate_tab', { id: left.id });
+    await sleep(1200);
+    [a, b] = [await size(left.id), await size(right.id)];
+    check('la paire revient', a.vue === 'visible' && b.vue === 'visible' && b.w < alone.w * 0.6, { a, b });
+    // Une page de TitanFox d'un côté.
+    await tool('navigate', { url: 'titanfox://settings' });
+    await sleep(1200);
+    screenshot('cote-a-cote-reglages');
+    b = await size(right.id);
+    check('une page de TitanFox à côté d\'un site', b.vue === 'visible' && b.w < alone.w * 0.6, b);
+    // Fermer l'une rend toute la place à l'autre.
+    await tool('close_tab', { id: (await tabs()).find((tab) => tab.active).id });
+    await sleep(1200);
+    b = await size(right.id);
+    check('fermer une page rend la place à l\'autre', b.vue === 'visible' && b.w > alone.w * 0.95, b);
+    check('moteur toujours là', (await tool('get_state')).engine === 'ready');
+    screenshot('cote-a-cote-fin');
   } else if (part === 'publicites') {
     // Règles du bloqueur installées.
     await sleep(6000);

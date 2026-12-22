@@ -84,6 +84,8 @@ fn tools() -> Value {
           "inputSchema": { "type": "object", "properties": { "name": { "type": "string" } }, "required": ["name"] } },
         { "name": "move_tab", "description": "Déplace un onglet à une autre place (index à partir de 0).",
           "inputSchema": { "type": "object", "properties": { "id": tab_id, "index": { "type": "integer" } }, "required": ["id", "index"] } },
+        { "name": "split_tab", "description": "Affiche l'onglet à droite de l'onglet actif, côte à côte (WebView du système) ; sans id, sépare les deux pages.",
+          "inputSchema": { "type": "object", "properties": { "id": tab_id } } },
         { "name": "set_engine", "description": "Change le moteur de rendu : « servo » ou « system » (WebView du système). Les onglets se rechargent.",
           "inputSchema": { "type": "object", "properties": { "engine": { "type": "string", "enum": ["servo", "system"] } }, "required": ["engine"] } },
         { "name": "hibernate_tab", "description": "Met un onglet en veille (sa page est retirée du moteur).",

@@ -192,6 +192,7 @@ impl Browser {
                     "adblock_enabled": self.settings().adblock_enabled,
                     "adblock_rules": self.adblock_rules,
                     "tab_layout": self.settings().tab_layout,
+                    "beside": self.beside_index().map(|index| self.tabs[index].id),
                     "dark": Theme::get(cx).dark,
                     "tab_count": self.tabs.len(),
                     "active_tab": self.tab_json(self.active),
@@ -263,6 +264,13 @@ impl Browser {
             "open_private_window" => {
                 let urls = args.get("url").and_then(Value::as_str).map(|url| vec![url.to_owned()]).unwrap_or_default();
                 crate::open_private_window(urls, cx);
+            },
+            "split_tab" => {
+                let active = self.tabs[self.active].id;
+                match args.get("id").and_then(Value::as_u64) {
+                    Some(id) => self.split_tabs(active, id, active, window, cx),
+                    None => self.unsplit(active, cx),
+                }
             },
             "shortcut" => {
                 let name = args.get("name").cloned().ok_or("paramètre « name » manquant")?;

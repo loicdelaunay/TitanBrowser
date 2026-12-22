@@ -405,6 +405,8 @@ struct State {
     extensions: bool,
     /// Onglet affiché ; les autres sont en arrière-plan.
     active: Option<TabId>,
+    /// Onglet affiché à côté de l'actif.
+    beside: Option<TabId>,
     /// Scripts des addons de TitanFox, pour chaque document.
     addon_scripts: Vec<String>,
 }
@@ -469,6 +471,7 @@ impl WebKitEngine {
             cpu_samples: HashMap::new(),
             extensions: false,
             active: None,
+            beside: None,
             addon_scripts: Vec::new(),
         }));
         ENGINES.with(|engines| engines.borrow_mut().insert(key, Rc::downgrade(&state)));
@@ -576,7 +579,8 @@ impl State {
                 if self.extensions {
                     self.shared.ext_activate_tab(id);
                 }
-                let previous = self.active.replace(id).filter(|previous| *previous != id);
+                // Affichée à côté, la page quittée reste vivante.
+                let previous = self.active.replace(id).filter(|previous| *previous != id && self.beside != Some(*previous));
                 if let Some(previous) = previous
                     && self.performance.suspend_background_tabs
                 {
@@ -603,6 +607,18 @@ impl State {
             ShellMsg::SetBounds { rect, .. } => {
                 self.bounds = rect;
                 self.shared.ext.borrow_mut().set_bounds(rect);
+            },
+            // GPUI place les deux pages ; seule la pause des médias change.
+            ShellMsg::SetBeside { other, .. } => {
+                let previous = std::mem::replace(&mut self.beside, other);
+                if let Some(page) = other.and_then(|id| self.pages.get(&id)) {
+                    let _ = page.view.evaluate_script(RESUME_MEDIA_JS);
+                }
+                if let Some(previous) = previous.filter(|previous| Some(*previous) != other && Some(*previous) != self.active)
+                    && self.performance.suspend_background_tabs
+                {
+                    self.pause_background_media(previous);
+                }
             },
             ShellMsg::SetZoom { id, zoom } => {
                 if let Some(page) = self.pages.get(&id) {
@@ -1255,6 +1271,7 @@ fn on_page_message(emit: &Emit, id: TabId, body: &str) {
     } else if let Some(message) = body.strip_prefix(titanfox_ipc::ADDON_MESSAGE_PREFIX) {
         emit(EngineMsg::AddonMessage { id, body: message.to_owned() });
     } else if body == "__tf_pointerdown" {
+        emit(EngineMsg::PageFocused { id });
         emit(EngineMsg::ContentPointerDown);
     } else if let Some(selector) = body.strip_prefix("__tf_pick:") {
         emit(EngineMsg::ElementPicked { id, selector: selector.to_owned() });

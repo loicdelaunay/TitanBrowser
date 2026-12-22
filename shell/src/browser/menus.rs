@@ -69,6 +69,10 @@ impl Browser {
                 .icon(Icon::Bookmarks)
                 .shortcut("Ctrl+Maj+O")
                 .into(),
+            MenuItem::new("Ouvrir un onglet à côté", |this, window, cx| this.open_beside(None, window, cx))
+                .icon(Icon::SplitscreenRight)
+                .enabled(self.can_split())
+                .into(),
             MenuItem::new("Téléchargements", |this, window, cx| this.show_downloads(window, cx))
                 .icon(Icon::Download)
                 .shortcut("Ctrl+J")
@@ -388,6 +392,12 @@ impl Browser {
                     .into(),
                 );
             }
+            entries.push(MenuEntry::Separator);
+        }
+
+        let split = self.split_menu(id, &selected);
+        if !split.is_empty() {
+            entries.extend(split);
             entries.push(MenuEntry::Separator);
         }
 

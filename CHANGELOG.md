@@ -3,6 +3,13 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.20 — 2026-12-22
+
+Deux pages côte à côte arrivent sur ordinateur.
+
+### Nouveautés
+- Ordinateur : **deux pages côte à côte**. Clic droit sur un onglet, « Ouvrir un onglet à côté » ou « Afficher à côté de l'onglet actif » ; deux onglets sélectionnés s'affichent ensemble ; sous Windows, le menu d'un lien propose « Ouvrir le lien à côté ». La séparation se glisse, les pages s'inversent, et la paire revient au prochain lancement.
+
 ## 0.5.19 — 2026-12-22
 
 Correctif important sous Windows : passer la souris sur les onglets pouvait

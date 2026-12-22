@@ -585,6 +585,7 @@ impl Engine {
             | ShellMsg::SetAddons { .. }
             | ShellMsg::CaptureTabPreview { .. }
             | ShellMsg::RequestTabStats
+            | ShellMsg::SetBeside { .. }
             | ShellMsg::SetPerformance(_)
             | ShellMsg::SetDarkMode(_)
             | ShellMsg::SuspendBackgroundTabs
