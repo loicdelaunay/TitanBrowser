@@ -33,6 +33,7 @@ mod windows_menu;
 mod addons;
 mod blocked_windows;
 mod web_apps;
+mod reader;
 
 pub(crate) use session::windows_to_restore;
 
@@ -104,6 +105,7 @@ actions!(
         OpenFile,
         NewPrivateWindow,
         ShowDownloads,
+        ToggleReader,
     ]
 );
 
@@ -112,7 +114,7 @@ actions!(
 /// [`EngineMsg::Shortcut`].
 pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
     // « secondary » : Commande sur macOS, Ctrl ailleurs.
-    let bindings: [(&str, Box<dyn Action>); 45] = [
+    let bindings: [(&str, Box<dyn Action>); 46] = [
         ("secondary-t", Box::new(NewTab)),
         ("secondary-w", Box::new(CloseTab)),
         ("secondary-f4", Box::new(CloseTab)),
@@ -158,6 +160,7 @@ pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
         ("secondary-o", Box::new(OpenFile)),
         ("secondary-shift-n", Box::new(NewPrivateWindow)),
         ("secondary-j", Box::new(ShowDownloads)),
+        ("f9", Box::new(ToggleReader)),
     ];
     bindings
         .into_iter()
@@ -734,6 +737,8 @@ pub struct Browser {
     user_agent_input: Entity<TextInput>,
     sync_form: sync_ui::AccountForm,
     sync_confirm_delete: bool,
+    /// Mode lecture de chaque onglet.
+    reader: reader::ReaderState,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1060,6 +1065,7 @@ impl Browser {
             user_agent_input,
             sync_form: sync_ui::AccountForm::default(),
             sync_confirm_delete: false,
+            reader: Default::default(),
             _subscriptions: subscriptions.into_iter().chain([user_agent_subscription]).collect(),
         };
         this._subscriptions.extend(Self::sync_subscriptions(window, cx));
@@ -1354,6 +1360,9 @@ impl Browser {
             self.apply_addons(window, cx);
         } else {
             self.refresh_effective_settings();
+        }
+        if old.reader != self.settings.settings.reader {
+            self.refresh_readers();
         }
         let new = &self.settings.settings;
         let options_changed = old.gpu != new.gpu
@@ -1974,6 +1983,7 @@ impl Browser {
                 if index == self.active {
                     self.sync_address(window, cx);
                 }
+                self.reader_on_url(id, cx);
             },
             EngineMsg::TitleChanged { id, title } => {
                 let Some(index) = self.index_of(id) else { return };
@@ -2009,6 +2019,7 @@ impl Browser {
                 if state == LoadState::Complete && self.find.as_ref().is_some_and(|find| find.tab == id) {
                     self.refresh_find(cx);
                 }
+                self.reader_on_load_state(id, state, cx);
             },
             EngineMsg::HistoryChanged { id, can_go_back, can_go_forward } => {
                 if let Some(index) = self.index_of(id) {
@@ -2071,6 +2082,7 @@ impl Browser {
                     }
                 }
             },
+            EngineMsg::ReaderMessage { id, body } => self.on_reader_message(id, &body, cx),
             EngineMsg::AddonMessage { id, body } => self.on_addon_message(id, &body, window, cx),
             EngineMsg::WindowBlocked { id, url, .. } => self.on_window_blocked(id, url, cx),
             EngineMsg::AdblockStatus { enabled, rules } => {
@@ -2275,6 +2287,7 @@ impl Browser {
             Shortcut::Print => self.print(cx),
             Shortcut::OpenFile => self.open_file(window, cx),
             Shortcut::ShowDownloads => self.show_downloads(window, cx),
+            Shortcut::ReaderMode => self.toggle_reader(window, cx),
 
         }
     }
@@ -3800,6 +3813,7 @@ impl Render for Browser {
             .on_action(cx.listener(|this, _: &ShowDownloads, window, cx| {
                 this.on_shortcut(Shortcut::ShowDownloads, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &ToggleReader, window, cx| this.toggle_reader(window, cx)))
             .on_action(cx.listener(|this, _: &DismissOverlay, _, cx| {
                 if this.overlay.is_some() {
                     this.close_overlay(cx);

@@ -131,6 +131,13 @@ Cinq modes mémorisés par nom d'hôte (`SiteDarkRule` dans `settings.json`) :
 - **Anti-flashs blancs** : fond sombre appliqué dès le démarrage du document (`document_start`) avant le premier paint, empêchant l'éclair blanc lors de l'ouverture de pages claires.
 - **Plage horaire automatique** : gère les créneaux diurnes comme nocturnes à cheval sur minuit (ex. `20:00 → 07:00`), vérifiée périodiquement dans le shell via `jiff::ZonedDateTime`.
 
+### Mode lecture (`shared/pages/src/reader.rs`, `shell/src/browser/reader.rs`)
+- Extraction par Readability, en un seul exemplaire dans les ressources d'Android (`android/app/src/main/assets/reader`). Ses trois écritures de `innerHTML` sont remplacées par des copies de nœuds : une page qui impose Trusted Types les refuserait.
+- Vue (`shared/pages/assets/reader.js`) : un `<dialog>` modal par-dessus la page, contenu reconstruit par liste blanche dans un Shadow DOM, styles par `adoptedStyleSheets`. La page n'est ni rechargée ni modifiée. Une feuille ajoutée au document le temps de la lecture bloque son défilement, annule ses filtres (mode sombre « Filtre ») et réserve l'impression à l'article.
+- Shell → page : `EvalJs` (contrôle léger après chaque chargement ou changement d'adresse, ouverture, réglages, sortie). Page → shell : `EngineMsg::ReaderMessage`, avec un jeton remis à la vue à son ouverture.
+- Réglages : `settings.json`, clé `reader`, synchronisée entre ordinateurs. Android garde les siens (`reader…` de `AppSettings`), propres à l'appareil.
+- Essai : `cargo run -q -p titanfox-pages --example lecture > scripts.json && node shared/pages/tests/lecture.mjs scripts.json` (Chromium, politique de sécurité stricte).
+
 ### Performances (`PerformanceConfig`)
 - Mode basse mémoire WebView2 (`COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW`).
 - Suspension native des onglets en arrière-plan (`TrySuspend` / `Resume`, jamais pour une page dont une fenêtre ouverte est encore affichée, qui joue du son ou à garder éveillé : `ShellMsg::SetKeepAwake`), redemandée chaque minute par le shell (`SuspendBackgroundTabs`) pour les onglets ouverts en arrière-plan ou dont le son s'est arrêté. macOS (WebKit, sans suspension) : vidéos et sons inaudibles des onglets d'arrière-plan mis en pause, repris au retour.

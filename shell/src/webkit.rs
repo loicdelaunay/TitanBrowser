@@ -78,6 +78,7 @@ const PAGE_BRIDGE_JS: &str = r#"(() => {
     else if (e.metaKey && /^[1-9]$/.test(key)) name = 'select_tab:' + key;
     else if (e.metaKey) name = plain[key] || null;
     else if (e.ctrlKey && key === 'tab') name = e.shiftKey ? 'previous_tab' : 'next_tab';
+    else if (key === 'f9' && !e.shiftKey && !e.altKey && !e.ctrlKey) name = 'reader_mode';
     if (!name) {
       // Autre combinaison avec ⌘ : peut-être celle d'une extension (Bitwarden : ⌘⇧L).
       if (e.metaKey && (e.shiftKey || e.altKey)) {
@@ -148,6 +149,7 @@ fn shortcut(name: &str) -> Option<Shortcut> {
         "show_downloads" => Shortcut::ShowDownloads,
         "toggle_bookmarks_bar" => Shortcut::ToggleBookmarksBar,
         "dev_tools" => Shortcut::DevTools,
+        "reader_mode" => Shortcut::ReaderMode,
         _ => return None,
     })
 }
@@ -1296,5 +1298,7 @@ fn on_page_message(emit: &Emit, id: TabId, body: &str) {
                 anti_flash_triggered: anti_flash == "1",
             });
         }
+    } else if let Some(message) = body.strip_prefix(titanfox_pages::reader::MESSAGE_PREFIX) {
+        emit(EngineMsg::ReaderMessage { id, body: message.to_owned() });
     }
 }

@@ -118,6 +118,7 @@ impl Browser {
         if web && self.mode == Mode::Main {
             entries.push(MenuItem::new("Installer cette application…", |this, window, cx| this.start_install(window, cx)).icon(Icon::Install).into());
         }
+        entries.extend(self.reader_menu_item());
         entries.push(
             MenuItem::new("Bloqueur de publicités…", |this, window, cx| {
                 let position = gpui::point(window.viewport_size().width - sp(8.), sp(92.));

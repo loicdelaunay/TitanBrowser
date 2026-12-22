@@ -92,6 +92,7 @@ pub fn shortcut(event: &KeyEvent, state: ModifiersState) -> Option<Shortcut> {
             (WinitNamedKey::F6, false, false, false) => Some(Shortcut::FocusAddressBar),
             (WinitNamedKey::F3, false, false, false) => Some(Shortcut::FindNext),
             (WinitNamedKey::F3, false, true, false) => Some(Shortcut::FindPrevious),
+            (WinitNamedKey::F9, false, false, false) => Some(Shortcut::ReaderMode),
             (WinitNamedKey::F11, false, false, false) => Some(Shortcut::Fullscreen),
             (WinitNamedKey::F12, false, false, false) => Some(Shortcut::DevTools),
             (WinitNamedKey::ArrowLeft, false, false, true) => Some(Shortcut::Back),

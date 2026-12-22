@@ -1,6 +1,6 @@
 // Essai des onglets d'une version de TitanFox, sous Windows.
 //
-//   node onglets.mjs <titanfox.exe> chargement|publicites|survol|cote-a-cote [dossier des captures]
+//   node onglets.mjs <titanfox.exe> chargement|publicites|survol|cote-a-cote|lecture [dossier des captures]
 //
 // « chargement » : aucun onglet ne doit rester en « Chargement… ».
 // « publicites » : de vrais clics dans une page ; les onglets publicitaires
@@ -54,6 +54,11 @@ const server = http.createServer(async (req, res) => {
   }
   if (url.pathname.startsWith('/image')) { res.setHeader('Content-Type', 'image/svg+xml'); return res.end('<svg xmlns="http://www.w3.org/2000/svg"/>'); }
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  if (url.pathname === '/article/essai') {
+    res.setHeader('Content-Security-Policy', "default-src 'none'; img-src data:; require-trusted-types-for 'script'");
+    const paragraph = 'Les randonneurs retrouvent ce matin les douze kilomètres du sentier, refait à neuf par une équipe de bénévoles qui y a passé deux étés entiers, malgré la pluie et le vent. ';
+    return res.end(`<!doctype html><html lang="fr"><title>Le sentier des crêtes</title><nav>Accueil Sports Culture</nav><article><h1>Le sentier des crêtes rouvre</h1>${`<p>${paragraph.repeat(4)}</p>`.repeat(6)}</article><footer>Mentions</footer>`);
+  }
   const scene = scenes[url.pathname.slice(1)];
   if (scene) return res.end(`<!doctype html><title>${url.pathname}</title><style>body,html{margin:0;height:100%}body>*{position:fixed;inset:0;width:100%;height:100%;border:0;font-size:40px;background:#dde}</style>${scene(`http://autre.localhost:${server.address().port}`, `http://pub.localhost:${server.address().port}`)}`);
   res.end(`<!doctype html><title>Page ${url.pathname}</title><h1>${url.pathname}</h1><img src="/image${url.pathname}?ms=${wait}">`);
@@ -245,6 +250,21 @@ try {
     check('fermer une page rend la place à l\'autre', b.vue === 'visible' && b.w > alone.w * 0.95, b);
     check('moteur toujours là', (await tool('get_state')).engine === 'ready');
     screenshot('cote-a-cote-fin');
+  } else if (part === 'lecture') {
+    const check = (what, ok, detail = '') => { console.log(`${ok ? 'ok    ' : 'ÉCHEC '} ${what}${ok ? '' : ` : ${JSON.stringify(detail)}`}`); if (!ok) failures.push(what); };
+    const shown = () => tool('eval_js', { script: '!!(window.__tfReader && window.__tfReader.root && window.__tfReader.root())' }).then(String);
+    await tool('navigate', { url: `${BASE}/article/essai` });
+    await sleep(3500);
+    screenshot('lecture-avant');
+    check('la page n\'est pas en lecture au départ', /false/.test(await shown()), await shown());
+    await tool('shortcut', { name: 'reader' });
+    await sleep(1500);
+    screenshot('lecture');
+    check('F9 affiche l\'article', /true/.test(await shown()), await shown());
+    await tool('shortcut', { name: 'reader' });
+    await sleep(900);
+    check('F9 rend la page', /false/.test(await shown()), await shown());
+    check('moteur toujours là', (await tool('get_state')).engine === 'ready');
   } else if (part === 'publicites') {
     // Règles du bloqueur installées.
     await sleep(6000);

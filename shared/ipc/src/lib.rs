@@ -652,6 +652,8 @@ pub enum Shortcut {
     DevTools,
     /// Échap quand la page ne l'utilise pas (fermeture de la recherche, du plein écran).
     Escape,
+    /// F9.
+    ReaderMode,
 }
 
 /// Messages du moteur vers le shell.
@@ -832,6 +834,8 @@ pub enum EngineMsg {
     PageFocused { id: TabId },
     /// « Ouvrir le lien à côté », dans le menu d'un lien de la page.
     OpenBeside { id: TabId, url: String },
+    /// Message de la vue de lecture affichée dans l'onglet (sans son préfixe).
+    ReaderMessage { id: TabId, body: String },
 }
 
 /// Écrit un message sur une ligne et vide le tampon.

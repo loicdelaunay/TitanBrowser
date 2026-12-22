@@ -5,10 +5,11 @@ page des mises à jour, suivi du détail par sections.
 
 ## 0.5.20 — 2026-12-22
 
-Deux pages côte à côte arrivent sur ordinateur.
+Sur ordinateur : deux pages côte à côte et un mode lecture.
 
 ### Nouveautés
 - Ordinateur : **deux pages côte à côte**. Clic droit sur un onglet, « Ouvrir un onglet à côté » ou « Afficher à côté de l'onglet actif » ; deux onglets sélectionnés s'affichent ensemble ; sous Windows, le menu d'un lien propose « Ouvrir le lien à côté ». La séparation se glisse, les pages s'inversent, et la paire revient au prochain lancement.
+- Ordinateur : **mode lecture**. Sur un article, un livre apparaît dans la barre d'adresse : un clic, ou F9, affiche le texte seul ; Échap rend la page où vous l'aviez laissée. Thème, police, taille, largeur et interligne au choix, durée de lecture, lecture à voix haute, impression de l'article seul, et « Toujours ouvrir ce site en mode lecture ».
 
 ## 0.5.19 — 2026-12-22
 

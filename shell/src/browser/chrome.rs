@@ -1750,6 +1750,14 @@ impl Browser {
                     .on_click(cx.listener(|this, _, window, cx| this.start_install(window, cx))),
             );
         }
+        if let Some(open) = self.reader_button() {
+            let (color, tip) =
+                if open { (theme.primary, "Quitter le mode lecture (F9)") } else { (theme.on_surface_variant, "Mode lecture (F9)") };
+            bar = bar.child(
+                small_button("reader", Icon::MenuBook, color, tip)
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_reader(window, cx))),
+            );
+        }
         if tab.is_web() && is_web_url(&tab.url) {
             let (glyph, color) = if self.is_bookmarked(&tab.url) {
                 (Icon::StarFill, theme.primary)

@@ -135,7 +135,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        partie: [chargement, publicites, survol, cote-a-cote]
+        partie: [chargement, publicites, survol, cote-a-cote, lecture]
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -172,6 +172,8 @@ jobs:
           npm install --no-save --no-package-lock playwright
           npx playwright install --with-deps chromium
           node shared/addons/tests/essai.mjs essai-addons
+          cargo run -q -p titanfox-pages --example lecture > scripts-lecture.json
+          node shared/pages/tests/lecture.mjs scripts-lecture.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:

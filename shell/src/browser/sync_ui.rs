@@ -168,6 +168,7 @@ impl Browser {
                 self.send_privacy_settings();
                 self.send_performance_settings();
                 self.send_dark_mode_settings();
+                self.refresh_readers();
             },
             Effect::Open(url) if main => {
                 self.open_synced_tab(url.clone(), cx);
