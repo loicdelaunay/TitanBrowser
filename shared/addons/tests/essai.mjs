@@ -337,7 +337,7 @@ async function youtubeDownload() {
   const host = await bridge(source('youtube'));
   const video = (id, label, codec, size) => ({ id, label, height: parseInt(label, 10), codec, hdr: false, size });
   const info = { title: 'Un clip à garder', author: 'La chaîne', duration: 212, audio: { kbps: 130, codec: 'AAC' }, video: [video('313', '2160p', 'VP9', 412e6), video('299', '1080p60', 'H.264', 118e6), video('137', '1080p', 'H.264', 74e6), video('136', '720p', 'H.264', 38e6), video('135', '480p', 'H.264', 19e6), video('134', '360p', 'H.264', 11e6)] };
-  const routes = (url) => (url.host === 'www.youtube.com' ? html('<title>YouTube</title><body style="margin:0;background:#0f0f0f"><div id="movie_player" style="position:relative;width:900px;height:506px;background:#223"><video></video><div class="ytp-right-controls" style="position:absolute;right:10px;bottom:10px"><button>HD</button></div></div>') : null);
+  const routes = (url) => (url.host === 'www.youtube.com' ? html('<title>YouTube</title><body style="margin:0;background:#0f0f0f"><div id="movie_player" style="position:relative;width:900px;height:506px;background:#0f0f0f"><video></video><div class="ytp-right-controls" style="position:absolute;right:10px;bottom:10px"><button>HD</button></div></div>') : null);
   const { page, close } = await open(browser, { ...host, send: (url, body) => host.send(url, body, info) }, 'https://www.youtube.com/watch?v=abcdefghijk&list=RD1', routes);
   const asked = () => host.actions.filter((a) => a.action === 'media' && a.asked).map((a) => a.asked);
   await page.click('.tfy-dl-button');

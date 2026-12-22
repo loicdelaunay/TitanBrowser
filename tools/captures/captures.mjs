@@ -140,19 +140,6 @@ async function shot(name) {
   console.log(`  ${name}.png`);
 }
 
-/** Débogueur sur le moteur (si les symboles sont à côté) : la pile d'appels d'un arrêt brutal va dans `journaux`. */
-function debug() {
-  const cdb = 'C:\\Program Files (x86)\\Windows Kits\\10\\Debuggers\\x64\\cdb.exe';
-  const symbols = path.dirname(path.resolve(exe));
-  if (!fs.existsSync(cdb) || !fs.readdirSync(symbols).some((file) => file.endsWith('.pdb'))) return;
-  const list = JSON.parse(execFileSync('powershell', ['-NoProfile', '-Command', "ConvertTo-Json @(Get-CimInstance Win32_Process -Filter \"Name like 'titanfox%'\" | Select-Object Name,ProcessId)"]).toString());
-  const engine = list.find((p) => p.Name.includes('webview'));
-  console.log('  processus :', JSON.stringify(list));
-  if (!engine) return;
-  fs.mkdirSync(path.join(out, 'journaux'), { recursive: true });
-  spawn(cdb, ['-p', String(engine.ProcessId), '-y', symbols, '-logo', path.join(out, 'journaux', 'pile.txt'), '-c', 'sxd ld; sxe -c "" epr; g; .lastevent; kn 45; r; ~*kn 6; q'], { stdio: 'ignore' });
-}
-
 /** Lance un profil neuf ; `tabs`, `groups`, `closed` (fenêtres fermées), `apps`, `history`. */
 async function open({ settings = {}, tabs = [tab('titanfox://newtab', '', null, true)], groups = [], closed = [], history = [], apps = [] } = {}, wait = 4000) {
   await stop();
@@ -216,8 +203,6 @@ const scenes = {
     await open({ tabs: sites, groups, settings: { tab_theme_color: true } });
     await visit();
     await shot('onglets-groupes');
-    debug();
-    await sleep(6000);
     await move(300, 21);
     await sleep(2500);
     await shot('onglets-carte');
@@ -237,14 +222,15 @@ const scenes = {
     await shot('panneau-telephone');
   },
   async sombre() {
-    await open({ tabs: [tab(WIKI, 'Petit panda', null, true)] }, 7000);
-    await shot('sombre-avant');
-    await open({ tabs: [tab(WIKI, 'Petit panda', null, true)], settings: { dark_mode: { enabled: true, anti_white_flash: true } } }, 7000);
-    await shot('sombre-apres');
-    await click(1262, 66);
-    await move(500, 880);
-    await sleep(900);
-    await shot('sombre-panneau');
+    for (const [name, url] of [['rust', 'https://www.rust-lang.org/fr'], ['python', 'https://docs.python.org/fr/3/tutorial/index.html'], ['journal', `${LOCAL}/article`], ['w3c', 'https://www.w3.org/standards/']]) {
+      await open({ tabs: [tab(url, name, null, true)] }, 6000);
+      await shot(`sombre-${name}-avant`);
+      await open({ tabs: [tab(url, name, null, true)], settings: { dark_mode: { enabled: true, anti_white_flash: true } } }, 6000);
+      await click(1262, 66);
+      await move(500, 880);
+      await sleep(900);
+      await shot(`sombre-${name}-apres`);
+    }
   },
   async bouclier() {
     await open({ tabs: [tab(`${LOCAL}/article`, 'Le Journal', null, true)], settings: { theme_mode: 'light' } }, 14000);
@@ -258,7 +244,14 @@ const scenes = {
     await move(500, 880);
     await sleep(900);
     await shot('bouclier');
-    await tool('shortcut', { name: 'escape' }).catch(() => {});
+    // « Masquer un élément de la page… », puis l'encart sous la souris.
+    await click(1157, 576);
+    await sleep(900);
+    await click(1109, 370);
+    await sleep(900);
+    await shot('masquer-un-element');
+    await type('{ESC}');
+    await sleep(600);
     await click(228, 66);
     await sleep(900);
     await shot('menu-du-site');

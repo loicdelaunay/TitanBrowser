@@ -1,192 +1,326 @@
 <p align="center">
-  <img src="shell/assets/titanfox-256.png" width="140" alt="Logo TitanFox">
+  <img src="shell/assets/titanfox-256.png" width="120" alt="Logo de TitanFox">
 </p>
 
 <h1 align="center">TitanFox</h1>
 
 <p align="center">
-  <strong>Le navigateur web rapide, élégant et respectueux de votre vie privée — pensé pour le confort au quotidien.</strong>
+  <strong>Le navigateur qui a déjà tout ce que vous ajoutez aux autres.</strong><br>
+  Bloqueur de publicités, mode sombre partout, torrents, téléphone dans un panneau, synchronisation chez vous :<br>
+  intégrés, réglables, sans compte et sans rien à installer.
 </p>
 
 <p align="center">
-  <a href="https://github.com/loicdelaunay/TitanBrowser/releases/latest">
-    <img src="https://img.shields.io/badge/T%C3%A9l%C3%A9charger-v0.4.0%20(Windows%20x64)-FF7A1A?style=for-the-badge&logo=windows" alt="Télécharger TitanFox v0.4.0">
-  </a>
-  <a href="README_TECHNICAL.md">
-    <img src="https://img.shields.io/badge/Documentation-Technique-2563EB?style=for-the-badge&logo=rust" alt="Documentation technique">
-  </a>
-  <img src="https://img.shields.io/badge/Mode-100%25%20Portable-10B981?style=for-the-badge" alt="100% Portable">
+  <a href="https://github.com/loicdelaunay/TitanBrowser/releases/latest"><img src="https://img.shields.io/github/v/release/loicdelaunay/TitanBrowser?style=for-the-badge&label=T%C3%A9l%C3%A9charger&color=FF7A1A" alt="Télécharger la dernière version"></a>
+  <img src="https://img.shields.io/badge/Windows%20%C2%B7%20macOS%20%C2%B7%20Android-2563EB?style=for-the-badge" alt="Windows, macOS et Android">
+  <a href="README_TECHNICAL.md"><img src="https://img.shields.io/badge/Documentation-technique-475569?style=for-the-badge&logo=rust" alt="Documentation technique"></a>
 </p>
-
----
-
-**TitanFox** réunit dans une interface **Material Design 3** ultra-fluide (écrite en Rust) tout ce qui manque aux navigateurs classiques — **sans compte obligatoire, sans publicité, sans crypto-gadgets et sans ralentir votre PC**.
-
-- **Prêt en une seconde** : dézippez et lancez, rien à installer (100 % portable, emportable sur clé USB).
-- **100 % compatible avec tous vos sites et vos extensions Chrome** grâce au moteur **WebView2 (Chromium)** activé par défaut — et vous pouvez même basculer sur le moteur Rust **Servo** en un clic.
-- **Zéro éblouissement la nuit** grâce au **Mode sombre automatique** intégré (façon Dark Reader) et à la protection **anti-flashs blancs**.
-- **Vie privée protégée par défaut** : bloqueur de publicités et traqueurs natif (**126 244 règles actives**), nettoyage des liens espions et protection anti-empreinte.
-
-> **Vous êtes développeur ou curieux de l'architecture ?** Consultez la [**Documentation technique (`README_TECHNICAL.md`)**](README_TECHNICAL.md) (architecture multi-processus GPUI / WebView2 / Servo, IPC, SQLite, serveur MCP et compilation).
-
----
-
-## Aperçu des fonctionnalités
-
-### 1. Une page d'accueil utile et modulable (« Bento Flow »)
-Dès l'ouverture d'un nouvel onglet, retrouvez l'essentiel sur un tableau de bord clair et entièrement configurable : **météo locale en direct avec prévisions sur 4 jours**, **accès rapides épinglables**, **horloge & rappel**, **tâches rapides** et **statistiques de protection**.
 
 <p align="center">
-  <img src="docs/screenshots/01-home-bento-flow.png" alt="Page d'accueil Bento Flow de TitanFox" width="95%">
+  <img src="docs/screenshots/barre-unique.webp" alt="TitanFox avec l'adresse, les outils et les onglets sur une seule ligne" width="96%">
 </p>
+
+- **Tous vos sites marchent** : les pages s'affichent avec Chromium sous Windows, WebKit sur Mac, la WebView d'Android sur téléphone.
+- **Rien à installer** sous Windows : dézippez, lancez. Tout tient dans un dossier, même sur une clé USB.
+- **Une interface légère**, écrite en Rust, distincte des pages.
+
+<details>
+<summary><b>Sommaire</b></summary>
+
+[Une seule ligne](#1-une-seule-ligne-pour-ladresse-et-les-onglets) · [Onglets](#2-des-onglets-qui-se-rangent-et-se-retrouvent) · [Publicités](#3-les-publicités-et-les-onglets-quelles-ouvrent) · [Mode sombre](#4-le-mode-sombre-sur-tous-les-sites) · [Téléphone](#5-un-téléphone-dans-un-panneau) · [Téléchargements](#6-des-téléchargements-en-morceaux-et-les-torrents) · [Addons](#7-des-addons-qui-changent-les-sites) · [Accueil](#8-un-accueil-utile-une-recherche-qui-trouve) · [Synchronisation](#9-la-synchronisation-chez-vous) · [Android](#10-sur-android-même-pliable) · [Tout le reste](#tout-le-reste) · [Comparatif](#comparatif) · [Performances](#performances) · [Installer](#installer)
+
+</details>
 
 ---
 
-### 2. Onglets colorés & Panneau latéral (PC ou Smartphone)
-- **Onglets connectés intelligents** : l'onglet actif se fond dans la barre d'outils, et tous deux prennent avec la barre de favoris une teinte légère de la couleur du site (PWA, favicon ou thème de page).
-- **Groupes d'onglets & sélection multiple** : regroupez vos onglets par couleurs comme dans Chrome, sélectionnez plusieurs onglets avec `Ctrl` ou `Maj` et glissez-déposez vos onglets d'une fenêtre à l'autre.
-- **Panneau latéral à 3 états** *(masqué → barre d'icônes → panneau ouvert)* : gardez vos messageries, notes ou docs à portée de clic à gauche — en **affichage PC** ou en **mode Mobile avec cadre smartphone** (4 tailles d'écran), en poussant la page ou par-dessus, avec maintien actif et mise en avant des notifications.
+## 1. Une seule ligne pour l'adresse et les onglets
+
+Adresse, outils et onglets partagent la même ligne : la page gagne toute une barre de hauteur. Les onglets vont à droite ou à gauche, et la séparation se glisse pour partager la largeur.
 
 <p align="center">
-  <img src="docs/screenshots/02-colored-tabs-sidepanel.png" alt="Onglet coloré connecté et panneau latéral en mode smartphone" width="95%">
+  <img src="docs/screenshots/barre-unique-gauche.webp" alt="Barre unique avec les onglets à gauche" width="92%">
 </p>
 
----
+> **Ailleurs** : Chrome, Edge, Firefox et Brave proposent des onglets en haut ou sur le côté, pas sur la ligne de l'adresse. TitanFox fait les trois.
 
-### 3. Mode sombre automatique (façon Dark Reader) & Anti-flashs blancs
-Fini les sites tout blancs qui éblouissent le soir : TitanFox détecte automatiquement les pages claires et les convertit à la volée en thème sombre confortable — tout en préservant les photos, les vidéos et les couleurs importantes.
-
-- **5 algorithmes rapides** : *Dynamique* (intelligent), *Filtre GPU*, *Filtre+*, *Statique* et *Atténué*.
-- **Protection anti-flashs blancs** : supprime l'éclair blanc au chargement des pages.
-- **Mémorisation par site & plage horaire automatique** : activez le mode sombre uniquement le soir (ex. `20:00 → 07:00`) et ajustez chaque site en un clic depuis l'icône lune à côté du bouclier.
+## 2. Des onglets qui se rangent et se retrouvent
 
 <p align="center">
-  <img src="docs/screenshots/03-dark-mode-reader.png" alt="Mode sombre intégré sur Wikipédia en mode Clair" width="95%">
+  <img src="docs/screenshots/onglets-carte.webp" alt="Groupes d'onglets et carte au survol avec aperçu, mémoire et processeur" width="92%">
 </p>
 
----
+- **Survol** : aperçu de la page, mémoire et processeur utilisés, sans attendre.
+- **Groupes** en neuf couleurs, sélection de plusieurs onglets, glisser d'une fenêtre à l'autre.
+- **Couleur du site** sur l'onglet et la barre d'outils, au choix.
+- **Colonne sur le côté**, complète ou réduite aux icônes.
+- **Fenêtres fermées** : la flèche à gauche des onglets garde les vingt dernières, avec tous leurs onglets.
 
-### 4. Interface sur mesure, Vie privée blindée & Téléchargements turbo
-Tout est centralisé dans des **Réglages** clairs avec barre de recherche : thèmes Material Design 3 (clair, sombre, couleur d'accentuation Windows, 5 styles de palette, densité d'affichage, onglets horizontaux ou verticaux, largeur de la barre d'adresse).
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/onglets-cote.webp" alt="Onglets en colonne sur le côté"></td>
+    <td width="50%"><img src="docs/screenshots/fenetres-fermees.webp" alt="Menu des fenêtres ouvertes et fermées"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Onglets sur le côté</sub></td>
+    <td align="center"><sub>Fenêtres ouvertes et fermées</sub></td>
+  </tr>
+</table>
+
+> **Ailleurs** : les groupes et les onglets sur le côté existent partout. Les fenêtres fermées, elles, se cherchent dans l'historique ; ici, elles s'échangent d'un clic avec les onglets en cours, qui restent dans la liste.
+
+## 3. Les publicités, et les onglets qu'elles ouvrent
 
 <p align="center">
-  <img src="docs/screenshots/04-settings-appearance.png" alt="Réglages Material Design 3 de TitanFox" width="95%">
+  <img src="docs/screenshots/bouclier.webp" alt="Panneau du bouclier : domaines bloqués et onglet publicitaire arrêté" width="92%">
 </p>
 
-Et bien plus encore, **directement intégré sans extension à ajouter** :
-- **Bouclier de confidentialité (façon Brave Shields)** : bloqueur de publicités & traqueurs natif (**EasyList**, **EasyPrivacy**, **Liste FR** + 9 autres listes au choix), suppression des paramètres espions (`utm_*`, `fbclid`, `gclid`), HTTPS automatique, anti-empreinte (Canvas/WebGL/Audio), Global Privacy Control, blocage `sendBeacon` et protection fuites IP WebRTC.
-- **Extensions du Chrome Web Store** : installez Bitwarden, uBlock ou vos extensions favorites en un clic, épinglez-les dans la barre d'outils et ouvrez leurs popups directement.
-- **Gestionnaire de téléchargements avancé (`Ctrl+J`)** : accélération **multi-segments** avec pause/reprise et prise en charge native des **liens `magnet:` et fichiers `.torrent`**.
-- **Économiseur de mémoire intégré** : les onglets d'arrière-plan sont suspendus (page intacte ; sur Mac, leurs vidéos et sons muets sont mis en pause) et ne sont déchargés que si la mémoire manque, les plus anciens d'abord, jamais avec un formulaire en cours, et rouverts à la même position (option *« Ne jamais mettre en veille »* par onglet) ; mode basse mémoire.
-- **Confort complet** : navigation privée (`Ctrl+Maj+N`), applications web (PWA) avec raccourci Démarrer, lecteur PDF & impression (`Ctrl+P`), zoom mémorisé par site, contrôle du son par onglet, import des favoris depuis Chrome/Edge/Brave/Firefox/Opera/Vivaldi, et définition comme navigateur par défaut Windows.
+- **Environ 127 000 règles actives** dès le premier lancement (EasyList, EasyPrivacy, Liste FR), neuf autres listes au choix et vos propres règles.
+- **Onglets publicitaires arrêtés avant de s'ouvrir**, même quand leur adresse n'est dans aucune liste. Vous ne changez pas de page ; un avis permet de les ouvrir quand même.
+- **Masquer un élément** : pointez, élargissez au besoin, masquez. Il reste caché à chaque visite.
+- **Bloquer une page ou un site** d'un clic.
+- **Vie privée** : liens débarrassés de leurs mouchards (`utm_*`, `fbclid`…), HTTPS d'office, protection contre l'empreinte et les fuites d'adresse IP, cookies tiers au choix.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/onglet-bloque.webp" alt="Avis « Onglet bloqué » sous le bouclier"></td>
+    <td width="50%"><img src="docs/screenshots/masquer-un-element.webp" alt="Choix d'un élément de la page à masquer"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Un clic piégé : l'onglet n'apparaît jamais</sub></td>
+    <td align="center"><sub>Masquer un élément de la page</sub></td>
+  </tr>
+</table>
+
+> **Ailleurs** : Brave a aussi un bloqueur complet. Chrome et Edge n'en ont pas ; Firefox sur ordinateur bloque les traqueurs, pas les publicités. Il faut une extension.
+
+## 4. Le mode sombre sur tous les sites
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/sombre-avant.webp" alt="Une page claire"></td>
+    <td width="50%"><img src="docs/screenshots/sombre-apres.webp" alt="La même page assombrie, avec le panneau de réglage"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Avant</sub></td>
+    <td align="center"><sub>Après, et son panneau</sub></td>
+  </tr>
+</table>
+
+- **Cinq méthodes** au choix, luminosité, contraste et sépia ; les images gardent leurs couleurs.
+- **Par site**, et **par horaire** : de 20 h à 7 h, par exemple.
+- **Plus d'éclair blanc** entre deux pages.
+
+> **Ailleurs** : Chromium garde ce réglage dans ses options expérimentales, sans choix par site ; Firefox demande une extension.
+
+## 5. Un téléphone dans un panneau
+
+<p align="center">
+  <img src="docs/screenshots/panneau-telephone.webp" alt="Un site en version mobile dans un téléphone, à côté d'une carte" width="92%">
+</p>
+
+Gardez une messagerie, des notes ou une encyclopédie à portée de main, en version ordinateur ou **dans un téléphone** (quatre tailles, avec ou sans cadre). Le panneau pousse la page ou passe par-dessus, reste actif, et signale ses notifications.
+
+> **Ailleurs** : Edge a retiré son panneau latéral en juin 2026. Chrome, Firefox et Brave n'affichent pas de site en format téléphone à côté de la page.
+
+## 6. Des téléchargements en morceaux, et les torrents
+
+<p align="center">
+  <img src="docs/screenshots/telechargements.webp" alt="Téléchargements en huit morceaux avec pause et reprise" width="92%">
+</p>
+
+- **Jusqu'à seize connexions par fichier**, avec pause et reprise, même après un redémarrage.
+- **Liens `magnet:` et fichiers `.torrent`** ouverts directement.
+- **Dossier fixe**, ou demande à chaque fichier.
+
+> **Ailleurs** : Edge télécharge aussi en plusieurs connexions ; Chrome cache l'option. Aucun n'ouvre les torrents : Brave a retiré cette fonction en 2025.
+
+## 7. Des addons qui changent les sites
+
+De petits modules propres à TitanFox, à installer depuis *Réglages › Addons*. Ils se mettent à jour seuls et marchent aussi dans les applications web.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/addon-youtube.webp" alt="Panneau de téléchargement de l'addon YouTube"></td>
+    <td width="50%"><img src="docs/screenshots/addon-youtube-music.webp" alt="Grand lecteur de l'addon YouTube Music, avec paroles"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>YouTube : MP4 et MP3, toutes qualités</sub></td>
+    <td align="center"><sub>YouTube Music : paroles au mot près</sub></td>
+  </tr>
+</table>
+
+| Addon | Ce qu'il apporte |
+|---|---|
+| [**YouTube**](addons/youtube/README.md) | Téléchargement en MP4 (compression au choix, ou taille précise) et en MP3 ; Shorts masqués ; passages sponsorisés sautés ; qualité et vitesse par défaut |
+| [**YouTube Music**](addons/youtube-music/README.md) | Grand lecteur, paroles synchronisées, fenêtre aux couleurs du morceau |
+| [**Twitch**](addons/twitch/README.md) | Points de chaîne récupérés, emotes 7TV, BTTV et FFZ, chat réglable, son des publicités coupé |
+| [**GitHub**](addons/github/README.md) | État des compilations dans l'onglet, gros fichiers repliés, pages larges |
+
+Écrire le sien prend quelques lignes : [guide](addons/README.md), et [référence à donner à une IA](addons/README-IA.md). Les **extensions du Chrome Web Store** s'installent aussi (Bitwarden, uBlock Origin Lite…), sous Windows et sur Mac.
+
+<sub>Captures prises sur des pages d'essai. Le téléchargement demande yt-dlp et ffmpeg, que TitanFox installe à la première utilisation, sur ordinateur. Ne téléchargez que ce que vous avez le droit de garder.</sub>
+
+## 8. Un accueil utile, une recherche qui trouve
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/accueil.webp" alt="Page d'accueil : applications, météo, accès rapides, horloge, tâches"></td>
+    <td width="50%"><img src="docs/screenshots/recherche.webp" alt="Barre d'adresse proposant une application installée"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Accueil</sub></td>
+    <td align="center"><sub>Recherche</sub></td>
+  </tr>
+</table>
+
+- **Accueil** : applications, météo, accès rapides, horloge, tâches. Chaque carte se retire.
+- **Applications web** : un site devient une application, avec son icône dans la barre des tâches, le bloqueur et vos extensions. Elle s'ouvre depuis l'accueil ou la barre d'adresse.
+- **Barre d'adresse** : historique, favoris, onglets ouverts, applications et fichiers de l'ordinateur (collez un chemin).
+
+> **Ailleurs** : Edge, Firefox et Brave affichent d'office des actualités, des raccourcis ou des images sponsorisés. L'accueil de TitanFox n'en a aucun.
+
+## 9. La synchronisation, chez vous
+
+<p align="center">
+  <img src="docs/screenshots/synchronisation.webp" alt="Réglages de synchronisation avec son propre serveur" width="92%">
+</p>
+
+- **Votre serveur** : [un seul programme](server/README.md), pour Windows ou Linux, joint à chaque version.
+- **Chiffré de bout en bout** : même le serveur ne peut rien lire.
+- **À la carte** : onglets, historique, favoris, réglages, autorisations, applications, extensions.
+- **Onglets** des autres appareils à ouvrir, fermer ou recevoir ; mode miroir ; sessions nommées et sauvegardes automatiques.
+
+> **Ailleurs** : les autres passent par leurs propres serveurs. Héberger soi-même celui de Firefox est possible, mais demande un compte Mozilla et des réglages cachés.
+
+## 10. Sur Android, même pliable
+
+<table>
+  <tr>
+    <td width="25%"><img src="docs/screenshots/android-accueil.webp" alt="Accueil sur téléphone"></td>
+    <td width="25%"><img src="docs/screenshots/android-groupes.webp" alt="Grille d'onglets avec groupes"></td>
+    <td width="25%"><img src="docs/screenshots/android-bouclier.webp" alt="Bouclier et mode sombre du site"></td>
+    <td width="25%"><img src="docs/screenshots/android-prive.webp" alt="Navigation privée"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Accueil</sub></td>
+    <td align="center"><sub>Groupes</sub></td>
+    <td align="center"><sub>Bloqueur et mode sombre</sub></td>
+    <td align="center"><sub>Navigation privée</sub></td>
+  </tr>
+</table>
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/android-livre.webp" alt="Mode livre : deux pages de part et d'autre de la charnière"></td>
+    <td width="50%"><img src="docs/screenshots/android-pupitre.webp" alt="Mode pupitre : la page en haut, les commandes en bas"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Ouvert comme un livre : une page de chaque côté</sub></td>
+    <td align="center"><sub>Posé à moitié plié : la page en haut, les commandes en bas</sub></td>
+  </tr>
+</table>
+
+- **Pliables** : une disposition par posture, avec des réglages distincts en navigation privée.
+- **À portée de pouce** : adresse et onglets en bas, à gauche ou à droite.
+- **Comme sur ordinateur** : même bloqueur, même mode sombre, mêmes addons, torrents et synchronisation.
+- **Mode lecture**, par article ou pour tout un site.
+
+<sub>Écrans des tests de l'application : les pages y sont fictives. Android 12 et plus.</sub>
 
 ---
 
-### 5. Synchronisation sur votre propre serveur
+## Tout le reste
 
-- **Votre serveur, vos données** : un serveur de synchronisation auto-hébergé (`titanfox-sync`, un exécutable Windows ou Linux, une configuration JSON, une base SQLite), joint à chaque version. Voir [server/README.md](server/README.md).
-- **Chiffrement de bout en bout** : onglets, historique et favoris sont chiffrés dans le navigateur ; le serveur ne peut pas les lire.
-- **Onglets** : retrouvez ceux de vos autres appareils (ouvrir, fermer à distance, « Envoyer vers… »), ou gardez les mêmes partout en mode miroir ; instantanés automatiques et sessions nommées à rouvrir où vous voulez.
-- **Au choix, en détail** : historique (et son ancienneté), favoris, réglages, zoom et autorisations des sites, applications installées.
-- **Compte créé depuis le navigateur** (inscription libre, sur invitation ou fermée), clé de secours en cas d'oubli du mot de passe.
+<details open>
+<summary><b>Les petites choses qui comptent</b></summary>
 
-### 6. Sur Android aussi
+| | |
+|---|---|
+| **Onglets** | Croix au survol seulement · son coupé par onglet · « Ne jamais mettre en veille » · onglets rouverts au démarrage, fenêtre par fenêtre · molette et flèches quand ils débordent |
+| **Fenêtres** | Taille et position retrouvées · plein écran avec barres au survol · navigation privée dans un dossier jetable |
+| **Pages** | Zoom retenu par site · recherche dans la page · lecteur PDF et impression · « Cette page a planté », avec sa cause |
+| **Apparence** | Clair, sombre ou système · couleur au choix ou celle de Windows · quatre densités · largeur de la barre d'adresse · favoris avec ou sans noms |
+| **Compatibilité** | Navigateur annoncé aux sites : Chrome, Edge, Firefox, Safari ou le vôtre · connexions Google, Apple et Microsoft dans une vraie fenêtre · clés d'accès |
+| **Mémoire** | Onglets inactifs suspendus, puis déchargés si la mémoire manque, jamais avec un formulaire en cours · économie automatique sur batterie |
+| **Autorisations** | Caméra, micro et position par site · oubli en un clic · fenêtres autorisées par site |
+| **Reprise** | Favoris de Chrome, Edge, Brave, Firefox, Opera et Vivaldi |
+| **Mises à jour** | Cherchées toutes les heures, annoncées avec leurs nouveautés, installées au redémarrage |
+| **Curieux** | Moteur Servo, écrit en Rust, à essayer d'un clic · pilotage par une IA (serveur MCP, coupé par défaut) |
 
-L'application Android (Android 12 et plus) reprend l'esprit de Chrome sur
-téléphone avec les couleurs de TitanFox : barre d'outils teintée de la
-couleur du site, onglets en grille, en barre ou sur le côté, barre
-d'adresse en haut ou en bas.
+</details>
 
-- **Téléphones pliables** : une disposition propre à l'écran déplié, le
-  mode table (page en haut, commandes en bas quand le téléphone est posé à
-  moitié plié) et le mode livre : les onglets d'un côté de la charnière et
-  la page de l'autre, ou deux onglets côte à côte ; il se déclenche à
-  moitié plié, déplié, ou sur tout écran large, au choix. Posé à moitié
-  plié, le bas de l'écran devient un pupitre : commandes de la vidéo de la
-  page, actions et onglets.
-- **Téléchargements** en plusieurs segments avec reprise et **torrents**,
-  comme sur ordinateur ; **mode lecture** ; autorisations des sites
-  mémorisées et synchronisées.
-- **Groupes d'onglets et appui long** comme Chrome (afficher à côté,
-  grouper, fermer) ; deux onglets côte à côte sur écran large ; onglets à
-  gauche ou à droite, ou barre « à portée de pouce » tout en bas.
-- **Bloqueur de publicités et mode sombre des pages** identiques à
-  l'ordinateur (même code, mêmes listes, mêmes cinq algorithmes), réglables
-  site par site depuis le bouclier de la barre d'adresse ; publicités des
-  vidéos YouTube retirées.
-- **Navigation privée** avec ses propres réglages au choix (moteur,
-  bloqueur, mode sombre, cookies, lecture automatique) ; lecture
-  automatique des vidéos « sans son seulement » comme Chrome.
-- **Synchronisation** avec votre serveur, comme sur ordinateur : onglets
-  des autres appareils, sessions, historique, favoris et réglages.
-- **Mises à jour intégrées** depuis GitHub.
-
-L'APK `TitanFox-android.apk` est joint aux versions construites pour
-Android (page des Releases).
-
-## Comparatif : TitanFox vs Chrome vs Firefox vs Brave
-
-| Fonctionnalité | **TitanFox 0.4** | **Google Chrome** | **Mozilla Firefox** | **Brave** |
-| --- | :---: | :---: | :---: | :---: |
-| **Bloqueur de pubs & traqueurs natif** | ✅ Natif (`adblock-rust`, 12 listes) | ❌ Aucun | ⚠️ Traqueurs seuls (pas de pubs) | ✅ Natif (Brave Shields) |
-| **Mode sombre auto (façon Dark Reader) + Anti-flash** | ✅ Natif (5 modes + horaire + par site) | ❌ Extension requise | ❌ Extension requise | ❌ Basique / expérimental |
-| **Panneau latéral multi-sites + mode Smartphone** | ✅ Natif (PC, 4 tailles mobile, cadre) | ❌ Limité (favoris/lecture) | ⚠️ Basique (sans mode mobile) | ⚠️ Basique (sans mode mobile) |
-| **Onglets colorés selon la page** | ✅ Natif (PWA → Favicon → Site) | ❌ Non | ❌ Extension requise | ❌ Non |
-| **Groupes d'onglets & sélection multiple** | ✅ Natif (9 couleurs + inter-fenêtres) | ✅ Natif | ⚠️ En déploiement | ✅ Natif |
-| **Page d'accueil widgets (Météo, Tâches, Accès)** | ✅ Natif (Bento Flow) | ❌ Minimale | ⚠️ Basique | ⚠️ Sponsorisée / Actualités |
-| **Téléchargements multi-segments + Torrents** | ✅ Natif (`magnet:` & `.torrent`) | ❌ Simple HTTP | ❌ Simple HTTP | ⚠️ WebTorrent uniquement |
-| **Extensions Chrome Web Store** | ✅ Natif (via WebView2) | ✅ Natif | ❌ Store Firefox uniquement | ✅ Natif |
-| **Double moteur de rendu (Chromium + Servo)** | ✅ Bascule en 1 clic | ❌ Chromium seul | ❌ Gecko seul | ❌ Chromium seul |
-| **Mode 100 % portable (clé USB)** | ✅ Par défaut | ❌ Installation système | ❌ Version tierce requise | ❌ Installation système |
-| **Sans compte, sans pub, sans crypto/bloat** | ✅ 100 % épuré | ❌ Compte Google / suivi | ⚠️ Pocket / sponsors | ❌ Crypto Wallet / Rewards / IA |
-| **Mise en veille des onglets (Hibernation)** | ✅ Natif + par onglet | ✅ Memory Saver | ✅ Automatique | ✅ Memory Saver |
+<p align="center">
+  <img src="docs/screenshots/reglages.webp" alt="Réglages de l'apparence" width="80%">
+</p>
 
 ---
 
-## Benchmarks
+## Comparatif
 
-### Protocole & Machine de test
-Les mesures locales ci-dessous ont été réalisées le **12 décembre 2026** sur la même machine avec des **profils vierges et isolés** (zéro extension, zéro cache préalable, somme complète de l'arbre de processus incluant tous les sous-processus moteurs) :
-- **Machine** : Intel Core i7-14700K · 64 Go RAM · Windows 11 Pro (x64)
-- **Pages des tests** :
-  - *1 onglet* : `example.com` (mesuré après stabilisation)
-  - *5 onglets* : `example.com`, `en.wikipedia.org/wiki/Rust_(programming_language)`, `github.com/loicdelaunay/TitanBrowser`, `rust-lang.org`, `news.ycombinator.com`
-- **Transparence** : **TitanFox (WebView2)**, **TitanFox (Servo)** et **Google Chrome 159.0.8154.58** ont été mesurés **directement sur cette machine**. Firefox et Brave n'étant pas installés sur ce poste de test, leurs colonnes indiquent des **ordres de grandeur de référence** issus de leurs architectures Windows x64 (identifiés par `*`).
+Fonctions **intégrées** à la version ordinateur, sans extension, en décembre 2026.
 
-### Résultats mesurés
+| | **TitanFox** | Chrome | Edge | Firefox | Brave |
+|---|:---:|:---:|:---:|:---:|:---:|
+| Bloqueur de publicités | ✅ | ❌ | ❌ | ❌ ¹ | ✅ |
+| Mode sombre imposé aux sites, réglable par site | ✅ | ❌ ² | ❌ ² | ❌ | ❌ ² |
+| Adresse et onglets sur une seule ligne | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Site en format téléphone à côté de la page | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Torrents | ✅ | ❌ | ❌ | ❌ | ❌ ³ |
+| Téléchargement en plusieurs connexions | ✅ | ❌ ² | ✅ | ❌ | ❌ ² |
+| Synchronisation sur son serveur, depuis les réglages | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Extensions du Chrome Web Store | ✅ ⁴ | ✅ | ✅ | ❌ | ✅ |
+| Onglets sur le côté, groupes d'onglets | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Deux pages côte à côte | ❌ ⁵ | ✅ | ✅ | ✅ | ✅ |
+| Mode lecture | ❌ ⁵ | ✅ | ✅ | ✅ | ✅ |
+| Traduction des pages | ❌ | ✅ | ✅ | ✅ | ✅ |
+| Gestionnaire de mots de passe | ❌ ⁶ | ✅ | ✅ | ✅ | ✅ |
+| iPhone et Linux | ❌ | ✅ | ✅ | ✅ | ✅ |
 
-| Métrique | **TitanFox 0.4 (WebView2)** *(mesuré)* | **TitanFox 0.4 (Servo)** *(mesuré)* | **Google Chrome 159** *(mesuré)* | **Firefox*** *(référence)* | **Brave*** *(référence)* |
-| --- | :---: | :---: | :---: | :---: | :---: |
-| **Taille sur disque** | **49,5 Mo** *(170,8 Mo pack double moteur)* | **158,1 Mo** *(moteur Rust inclus)* | 531,5 Mo | ~260 Mo* | ~490 Mo* |
-| **Démarrage à froid** *(médiane, 3 essais)* | **74 ms** *(81 / 74 / 73)* | **74 ms** *(79 / 74 / 73)* | 169 ms *(196 / 169 / 168)* | ~220–350 ms* | ~180–260 ms* |
-| **RAM — 1 onglet** *(Working Set / Privée)* | **449,5 Mo** / **243,5 Mo** *(8 proc.)* | **297,8 Mo** / **223,0 Mo** *(2 proc.)* | 717,9 Mo / 362,1 Mo *(13 proc.)* | ~380–520 Mo* | ~550–700 Mo* |
-| **RAM — 5 onglets actifs** *(Working Set / Privée)* | **915,2 Mo** / **515,9 Mo** *(12 proc.)* | **631,7 Mo** / **531,5 Mo** *(2 proc.)* | 1 048,7 Mo / 521,1 Mo *(17 proc.)* | ~750–980 Mo* | ~950–1 150 Mo* |
-| **RAM — 5 onglets (4 en veille)** *(Working Set / Privée)* | **531,8 Mo** / **304,2 Mo** *(-42 %)* | **485,1 Mo** / **366,9 Mo** *(-23 %)* | — *(non déclenché)* | — | — |
-| **Règles anti-pubs/traqueurs actives d'office** | **126 244** | **126 244** | 0 | Liste Disconnect | ~120 000+ |
+<sub>
+¹ Traqueurs seulement ; un moteur de blocage est présent mais désactivé (<a href="https://itsfoss.com/news/firefox-ships-brave-adblock-engine.md">It's FOSS</a>).
+² Option expérimentale cachée (<a href="https://windowsreport.com/chrome-scraps-plans-to-ship-auto-dark-mode-for-pages-flag-will-remain-indefinitely/">mode sombre</a>, <a href="https://textslashplain.com/2024/11/22/parallel-downloading/">téléchargements</a>).
+³ <a href="https://community.brave.app/t/why-would-you-remove-webtorrent-from-this-browswer/639990">Retirés en 2025</a>.
+⁴ Windows et macOS 15.4 ou plus récent, à activer dans les réglages.
+⁵ Présent dans TitanFox pour Android.
+⁶ Par une extension comme Bitwarden.
+Autres sources : <a href="https://www.ghacks.net/2026/04/08/google-chrome-rolls-out-vertical-tabs-and-full-page-reading-mode-to-all-users/">Chrome</a>, <a href="https://betanews.com/article/microsoft-edge-explained/">Edge</a>, <a href="https://firefox.com/firefox/149.0/releasenotes">Firefox</a>, <a href="https://brave.com/whats-new/tab-split-view">Brave</a>. Une erreur ? <a href="https://github.com/loicdelaunay/TitanBrowser/issues">Dites-le</a>.
+</sub>
 
-> **En résumé sur les mesures directes face à Chrome 159 :**
-> - **2,3× plus rapide** à ouvrir sa fenêtre à froid (`74 ms` contre `169 ms`) grâce à son interface native GPUI compilée en Rust.
-> - **37 % à 58 % de RAM en moins** sur un onglet (`449 Mo` WebView2 / `298 Mo` Servo contre `718 Mo` pour Chrome).
-> - **-42 % de mémoire libérée instantanément** lorsque les onglets d'arrière-plan passent en veille (`915 Mo → 532 Mo`).
-> - **10,7× plus léger sur disque** en configuration WebView2 (`49,5 Mo` contre `531,5 Mo` pour Chrome).
+## Performances
+
+Mesuré le 21 décembre 2026 sur les machines Windows de GitHub, avec le [banc d'essai du dépôt](tools/bench) : médianes, TitanFox 0.5.13, bloqueur actif. **En gras, le meilleur.**
+
+| | TitanFox | Chromium | Edge |
+|---|---:|---:|---:|
+| Mémoire, 1 onglet | 123 Mo | 162 Mo | **110 Mo** |
+| Mémoire, 10 onglets | **340 Mo** | 409 Mo | 352 Mo |
+| Six vrais sites, chargement | **6,5 s** | 11,7 s | 8,9 s |
+| Six vrais sites, données reçues | **19,1 Mo** | 26,7 Mo | 27,7 Mo |
+| Speedometer 3.1 (plus haut = mieux) | 17,1 | **18,1** | 17,5 |
+| Démarrage jusqu'à la première page ⁷ | 744 ms | **505 ms** | 536 ms |
+| 600 petites requêtes ⁷ | 1 002 ms | **454 ms** | 506 ms |
+
+TitanFox gagne sur la mémoire et sur les sites chargés de publicités. Il reste plus lent à démarrer et sur les pages faites de centaines de petits fichiers.
+
+<sub>⁷ Mesures suivantes, avec la 0.5.15. Machines virtuelles sans vraie carte graphique : comparez les écarts, pas les temps. Les temps des vrais sites reposent sur trois passages.</sub>
 
 ---
 
-## Télécharger et installer (Windows 10 / 11)
+## Installer
 
-1. Téléchargez **`TitanFox-windows-x64.zip`** depuis la [**dernière Release GitHub**](https://github.com/loicdelaunay/TitanBrowser/releases/latest).
-2. Extrayez l'archive dans le dossier de votre choix (par exemple `C:\Apps\TitanFox` ou une clé USB).
-3. Lancez **`titanfox.exe`** — c'est prêt !
+| | |
+|---|---|
+| **Windows 10 et 11** | [`TitanFox-windows-x64.zip`](https://github.com/loicdelaunay/TitanBrowser/releases/latest) : dézippez où vous voulez, lancez `titanfox.exe`. |
+| **macOS** (puce Apple, aperçu) | `TitanFox-macos-arm64.zip` : mettez l'application dans Applications, puis lancez une fois `xattr -dr com.apple.quarantine /Applications/TitanFox.app`, car elle n'est pas signée par Apple. |
+| **Android 12 et plus** | `TitanFox-android.apk` : ouvrez-le et acceptez l'installation. |
+| **Serveur de synchronisation** | `titanfox-sync-windows-x64.exe` ou `titanfox-sync-linux-x64` : [mode d'emploi](server/README.md). |
 
-- **Personnaliser les sites avec des addons** : *Réglages › Addons*. Un premier est livré, pour YouTube Music (sans publicité, paroles synchronisées). Pour en écrire : [`addons/README.md`](addons/README.md).
-- **Ouvrir un fichier de l'ordinateur** : collez son chemin dans la barre d'adresse, ou Ctrl+O.
-- **Importer vos favoris** : allez dans *Réglages › Marque-pages* pour récupérer vos favoris Chrome, Edge, Brave, Firefox, Opera ou Vivaldi en un clic.
-- **Définir comme navigateur par défaut** : un bouton dédié est disponible dans *Réglages › Démarrage*.
-- **Mises à jour automatiques** : TitanFox cherche les nouvelles versions sur GitHub toutes les heures (fréquence réglable), les télécharge en arrière-plan et les annonce par une notification en haut à droite (*Voir plus* pour le détail des changements) ; un clic sur *Redémarrer* les installe.
+macOS et Android ne sont pas construits à chaque version : s'ils manquent à la dernière, prenez-les dans la [précédente qui les contient](https://github.com/loicdelaunay/TitanBrowser/releases).
 
----
+**Ensuite** : *Réglages › Marque-pages* reprend vos favoris, *Réglages › Démarrage* fait de TitanFox le navigateur par défaut.
 
 ## Aller plus loin
 
-- [**Documentation technique (`README_TECHNICAL.md`)**](README_TECHNICAL.md) — architecture multi-processus, protocole IPC, occlusion Windows, SQLite, serveur MCP, compilation Rust et contribution.
-- [**Journal des modifications (`CHANGELOG.md`)**](CHANGELOG.md) — historique complet des versions.
+- [Documentation technique](README_TECHNICAL.md) : architecture, compilation, contribution.
+- [Journal des modifications](CHANGELOG.md)
+- [Écrire un addon](addons/README.md)
+- [Héberger la synchronisation](server/README.md)
