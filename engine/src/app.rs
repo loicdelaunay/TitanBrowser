@@ -585,10 +585,16 @@ impl Engine {
             | ShellMsg::SetAddons { .. }
             | ShellMsg::CaptureTabPreview { .. }
             | ShellMsg::RequestTabStats
+            | ShellMsg::SetBeside { .. }
             | ShellMsg::SetPerformance(_)
             | ShellMsg::SetDarkMode(_)
             | ShellMsg::SuspendBackgroundTabs
-            | ShellMsg::SetKeepAwake { .. } => {},
+            | ShellMsg::SetKeepAwake { .. }
+            | ShellMsg::SetTranslator { .. }
+            | ShellMsg::TranslatorJob { .. }
+            // Gestionnaire de mots de passe : WebView du système seulement.
+            | ShellMsg::SetPasswordManager { .. }
+            | ShellMsg::FillPassword { .. } => {},
             // Pas d'extensions avec Servo : leurs réglages ne peuvent pas être lus.
             ShellMsg::ExtensionSettings { folder, .. } => {
                 self.outbox.send(&EngineMsg::ExtensionSettings { folder, json: None });

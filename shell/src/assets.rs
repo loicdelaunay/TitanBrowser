@@ -52,6 +52,8 @@ icons! {
     CheckCircle => "check_circle",
     ChevronLeft => "chevron_left",
     ChevronRight => "chevron_right",
+    SplitscreenRight => "splitscreen_right",
+    SwapHoriz => "swap_horiz",
     Close => "close",
     Cloud => "cloud",
     Code => "code",
@@ -84,6 +86,7 @@ icons! {
     Install => "install_desktop",
     Keep => "keep",
     KeepFill => "keep_fill",
+    Key => "key",
     Lan => "lan",
     Layers => "layers",
     LightMode => "light_mode",
@@ -134,10 +137,14 @@ icons! {
     Tune => "tune",
     Update => "update",
     Videocam => "videocam",
+    Visibility => "visibility",
+    VisibilityOff => "visibility_off",
     VolumeOff => "volume_off",
     VolumeUp => "volume_up",
     Web => "web",
     ZoomIn => "zoom_in",
+    MenuBook => "menu_book",
+    Translate => "translate",
 }
 
 pub struct Assets;

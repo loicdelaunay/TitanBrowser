@@ -69,9 +69,16 @@ impl Browser {
                 .icon(Icon::Bookmarks)
                 .shortcut("Ctrl+Maj+O")
                 .into(),
+            MenuItem::new("Ouvrir un onglet à côté", |this, window, cx| this.open_beside(None, window, cx))
+                .icon(Icon::SplitscreenRight)
+                .enabled(self.can_split())
+                .into(),
             MenuItem::new("Téléchargements", |this, window, cx| this.show_downloads(window, cx))
                 .icon(Icon::Download)
                 .shortcut("Ctrl+J")
+                .into(),
+            MenuItem::new("Mots de passe", |this, window, cx| this.show_page(InternalPage::Passwords, window, cx))
+                .icon(Icon::Key)
                 .into(),
             MenuItem::new("Extensions", |this, window, cx| this.show_page(InternalPage::Extensions, window, cx))
                 .icon(Icon::Extension)
@@ -114,6 +121,7 @@ impl Browser {
         if web && self.mode == Mode::Main {
             entries.push(MenuItem::new("Installer cette application…", |this, window, cx| this.start_install(window, cx)).icon(Icon::Install).into());
         }
+        entries.extend(self.reader_menu_item());
         entries.push(
             MenuItem::new("Bloqueur de publicités…", |this, window, cx| {
                 let position = gpui::point(window.viewport_size().width - sp(8.), sp(92.));
@@ -137,6 +145,7 @@ impl Browser {
                 .icon(Icon::Cloud)
                 .into(),
         );
+        entries.push(self.translate_menu_item().into());
         let active_url = self.tabs[self.active].is_web().then(|| self.tabs[self.active].url.clone());
         if let Some(url) = active_url.filter(|url| crate::sync::data::is_syncable_url(url)) {
             for (device, name) in self.sync_targets(cx) {
@@ -388,6 +397,12 @@ impl Browser {
                     .into(),
                 );
             }
+            entries.push(MenuEntry::Separator);
+        }
+
+        let split = self.split_menu(id, &selected);
+        if !split.is_empty() {
+            entries.extend(split);
             entries.push(MenuEntry::Separator);
         }
 
@@ -1068,6 +1083,7 @@ impl Browser {
             })
             .icon(Icon::ContentCopy)
             .into(),
+            self.translate_menu_item().into(),
             MenuEntry::Separator,
         ];
         let addons = self.addon_menu();

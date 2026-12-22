@@ -25,7 +25,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     BrowserExtensionRemoveCompletedHandler, CallDevToolsProtocolMethodCompletedHandler,
-    CapturePreviewCompletedHandler, ClearBrowsingDataCompletedHandler,
+    CapturePreviewCompletedHandler, ClearBrowsingDataCompletedHandler, ContextMenuRequestedEventHandler,
+    CustomItemSelectedEventHandler,
     ContainsFullScreenElementChangedEventHandler, DownloadStartingEventHandler,
     ExecuteScriptCompletedHandler, FaviconChangedEventHandler, FocusChangedEventHandler,
     GetProcessExtendedInfosCompletedHandler,
@@ -63,6 +64,7 @@ use crate::{popup, scripts};
 
 mod native_blocker;
 use native_blocker::{NativeBlocker, NativeEvent};
+mod translator;
 
 /// Événements postés dans la boucle winit.
 pub enum UserEvent {
@@ -234,6 +236,7 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some(engine) = self.engine.as_mut() {
             engine.popup_windows.clear();
             engine.extension_popup = None;
+            engine.translator = None;
             engine.side_panels.clear();
             engine.tabs.clear();
         }
@@ -263,6 +266,8 @@ struct Shared {
     popup_policy: RefCell<(PopupLevel, Vec<String>)>,
     /// Scripts des addons, à lancer au début de chaque document.
     addon_scripts: RefCell<Vec<String>>,
+    /// Script du gestionnaire de mots de passe (vide : désactivé).
+    password_script: RefCell<String>,
     /// Dernière navigation commencée, par onglet (identifiant de WebView2).
     navigations: RefCell<HashMap<TabId, u64>>,
     environment: RefCell<Option<ICoreWebView2Environment>>,
@@ -647,6 +652,44 @@ fn request_type(context: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> &'static str {
 }
 
 /// Adresse de la page affichée.
+/// Ajoute « Ouvrir le lien à côté » au menu contextuel d'un lien du Web.
+fn add_beside_item(shared: &Rc<Shared>, id: TabId, args: &ICoreWebView2ContextMenuRequestedEventArgs) -> windows::core::Result<()> {
+    // SAFETY: appels COM pendant le rappel du menu, sur des objets vivants.
+    unsafe {
+        let target = args.ContextMenuTarget()?;
+        let mut has_link = BOOL::default();
+        target.HasLinkUri(&mut has_link)?;
+        if !has_link.as_bool() {
+            return Ok(());
+        }
+        let mut uri = PWSTR::null();
+        target.LinkUri(&mut uri)?;
+        let url = take_pwstr(uri);
+        if !url.starts_with("https://") && !url.starts_with("http://") {
+            return Ok(());
+        }
+        let Some(environment) = shared.environment.borrow().clone() else { return Ok(()) };
+        let item = environment.cast::<ICoreWebView2Environment9>()?.CreateContextMenuItem(
+            &HSTRING::from("Ouvrir le lien à côté"),
+            None,
+            COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+        )?;
+        let shared = shared.clone();
+        let mut token = 0;
+        item.add_CustomItemSelected(
+            &CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
+                shared.send(&EngineMsg::OpenBeside { id, url: url.clone() });
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        let items = args.MenuItems()?;
+        let mut count = 0;
+        items.Count(&mut count)?;
+        items.InsertValueAtIndex(count.min(1), &item)
+    }
+}
+
 fn source(core: &ICoreWebView2) -> String {
     let mut uri = PWSTR::null();
     // SAFETY: `uri` reçoit une chaîne allouée par WebView2, libérée par `take_pwstr`.
@@ -789,6 +832,13 @@ fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) 
             let body = request.body();
             if let Some(message) = body.strip_prefix(titanfox_ipc::ADDON_MESSAGE_PREFIX) {
                 ipc_shared.send(&EngineMsg::AddonMessage { id, body: message.to_owned() });
+            } else if let Some(message) = body.strip_prefix(titanfox_translate::PAGE_PREFIX) {
+                ipc_shared.send(&EngineMsg::TranslateMessage { id, body: message.to_owned() });
+            } else if let Some(message) = body.strip_prefix(titanfox_pages::passwords::MESSAGE_PREFIX) {
+                // Adresse donnée par WebView2 avec le message, pas par la page.
+                if message.len() <= titanfox_pages::passwords::MAX_MESSAGE && !ipc_shared.password_script.borrow().is_empty() {
+                    ipc_shared.send(&EngineMsg::PasswordMessage { id, source: request.uri().to_string(), body: message.into() });
+                }
             } else if let Some(click) = body.strip_prefix(popup::CLICK_MESSAGE) {
                 ipc_shared.clicks.borrow_mut().insert(id, (popup::parse_click(click), Instant::now()));
             } else if let Some(url) = body.strip_prefix("__tf_open_tab:") {
@@ -822,6 +872,8 @@ fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) 
                         anti_flash_triggered: af_s == "1",
                     });
                 }
+            } else if let Some(message) = body.strip_prefix(titanfox_pages::reader::MESSAGE_PREFIX) {
+                ipc_shared.send(&EngineMsg::ReaderMessage { id, body: message.to_owned() });
             }
         })
         .with_document_title_changed_handler(move |title| {
@@ -1296,6 +1348,14 @@ struct SidePanelTab {
     runtime_script_id: Rc<RefCell<Option<String>>>,
 }
 
+/// Deux pages côte à côte ([`ShellMsg::SetBeside`]).
+#[derive(Clone, Copy)]
+struct Beside {
+    id: TabId,
+    active_rect: Rect,
+    rect: Rect,
+}
+
 struct Engine {
     config: Config,
     window: Rc<Window>,
@@ -1321,6 +1381,8 @@ struct Engine {
     /// Réglages d'extensions à lire ou écrire, et page invisible en cours.
     settings_jobs: std::collections::VecDeque<SettingsJob>,
     settings_view: Option<(WebView, SettingsJob, std::time::Instant)>,
+    /// Page invisible du traducteur (voir `translator`).
+    translator: Option<WebView>,
     /// Fenêtres popup ouvertes par les pages (connexions OAuth…).
     popup_windows: HashMap<TabId, PopupWindow>,
     /// Onglets ouverts par une page (`window.open`, `target=_blank`) et
@@ -1331,6 +1393,8 @@ struct Engine {
     /// Bloqueur intégré au moteur (extension `declarativeNetRequest`).
     native: NativeBlocker,
     active: Option<TabId>,
+    /// Page affichée à côté de l'active, et place de chacune dans la fenêtre.
+    beside: Option<Beside>,
     visible: bool,
     dark: bool,
     smooth_scrolling: bool,
@@ -1384,6 +1448,7 @@ impl Engine {
             clicks: RefCell::default(),
             popup_policy: RefCell::default(),
             addon_scripts: RefCell::default(),
+            password_script: RefCell::default(),
             navigations: RefCell::default(),
             environment: RefCell::default(),
             cpu_samples: RefCell::default(),
@@ -1424,11 +1489,13 @@ impl Engine {
             extension_popup: None,
             settings_jobs: std::collections::VecDeque::new(),
             settings_view: None,
+            translator: None,
             popup_windows: HashMap::new(),
             openers: HashMap::new(),
             extensions_synced: false,
             native,
             active: None,
+            beside: None,
             visible: false,
             dark: false,
             smooth_scrolling: true,
@@ -1457,21 +1524,75 @@ impl Engine {
         }
     }
 
+    /// L'onglet est-il affiché (actif, ou à côté de l'actif) ?
+    fn is_shown(&self, id: TabId) -> bool {
+        self.active == Some(id) || self.beside.is_some_and(|beside| beside.id == id)
+    }
+
+    /// Place d'un onglet affiché dans la fenêtre des pages.
+    fn tab_rect(&self, id: TabId) -> Rect {
+        match self.beside {
+            Some(beside) if beside.id == id => beside.rect,
+            Some(beside) => beside.active_rect,
+            None => {
+                let (width, height) = self.shared.content_size.get().unwrap_or_else(|| {
+                    let size = self.window.inner_size();
+                    (size.width, size.height)
+                });
+                Rect { x: 0, y: 0, width, height }
+            },
+        }
+    }
+
+    /// Place et montre les onglets affichés.
+    fn place_shown_tabs(&self) {
+        for id in self.active.into_iter().chain(self.beside.map(|beside| beside.id)) {
+            if let Some(tab) = self.tabs.get(&id) {
+                Self::apply_controller_rect(&tab.webview, self.tab_rect(id));
+                let _ = tab.webview.set_visible(self.visible);
+            }
+        }
+    }
+
+    /// Affiche `next` à côté de l'onglet actif (ou l'actif seul).
+    fn set_beside(&mut self, next: Option<Beside>) {
+        let next = next.filter(|beside| self.tabs.contains_key(&beside.id));
+        let previous = std::mem::replace(&mut self.beside, next);
+        if let Some(beside) = next {
+            self.resume_tab(beside.id);
+        }
+        // L'onglet voisin peut être l'actif du moment : l'activation de
+        // l'autre suit, rien n'est masqué entre-temps.
+        self.place_shown_tabs();
+        // Les deux pages échangent la main : l'activation qui suit remet tout
+        // en place, l'ancienne voisine ne doit pas disparaître un instant.
+        let exchanging = next.is_some_and(|beside| self.active == Some(beside.id));
+        if let Some(previous) = previous.filter(|previous| !exchanging && !self.is_shown(previous.id)) {
+            if let Some(tab) = self.tabs.get(&previous.id) {
+                let _ = tab.webview.set_visible(false);
+            }
+            if self.shared.performance.borrow().suspend_background_tabs {
+                self.suspend_tab(previous.id);
+            }
+        }
+    }
+
     fn apply_controller_bounds(webview: &WebView, width: u32, height: u32) {
+        Self::apply_controller_rect(webview, Rect { x: 0, y: 0, width, height });
+    }
+
+    fn apply_controller_rect(webview: &WebView, rect: Rect) {
+        let (width, height) = (rect.width.max(1), rect.height.max(1));
         let bounds = wry::Rect {
-            position: PhysicalPosition::new(0, 0).into(),
-            size: PhysicalSize::new(width.max(1), height.max(1)).into(),
+            position: PhysicalPosition::new(rect.x, rect.y).into(),
+            size: PhysicalSize::new(width, height).into(),
         };
         let _ = webview.set_bounds(bounds);
         // SAFETY: contrôleur COM vivant pour toute la durée de `webview`.
         unsafe {
             let controller = webview.controller();
-            let _ = controller.SetBounds(RECT {
-                left: 0,
-                top: 0,
-                right: width.max(1) as i32,
-                bottom: height.max(1) as i32,
-            });
+            // Relatif au cadre de la page, que `set_bounds` vient de placer.
+            let _ = controller.SetBounds(RECT { left: 0, top: 0, right: width as i32, bottom: height as i32 });
             let _ = controller.NotifyParentWindowPositionChanged();
         }
     }
@@ -1482,13 +1603,7 @@ impl Engine {
     /// suite (trois appels entre processus par onglet) ; les autres la
     /// prennent à leur activation (`activate`).
     fn sync_all_bounds(&self) {
-        let (width, height) = self.shared.content_size.get().unwrap_or_else(|| {
-            let size = self.window.inner_size();
-            (size.width, size.height)
-        });
-        if let Some(tab) = self.active.and_then(|id| self.tabs.get(&id)) {
-            Self::apply_controller_bounds(&tab.webview, width, height);
-        }
+        self.place_shown_tabs();
     }
 
     fn sync_panel_bounds(&self) {
@@ -1757,7 +1872,8 @@ impl Engine {
             // SAFETY: appel COM sur une WebView vivante.
             let _ = unsafe { core.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(old.as_str())) };
         }
-        for script in self.shared.addon_scripts.borrow().iter() {
+        let passwords = self.shared.password_script.borrow();
+        for script in Some(&*passwords).filter(|script| !script.is_empty()).into_iter().chain(self.shared.addon_scripts.borrow().iter()) {
             let slot = slot.clone();
             // SAFETY: idem.
             let _ = unsafe {
@@ -1772,6 +1888,41 @@ impl Engine {
                 )
             };
         }
+    }
+
+    /// Gestionnaire de mots de passe activé, changé ou arrêté : son script est
+    /// placé dans les prochains documents, et lancé (ou arrêté) dans les pages
+    /// ouvertes.
+    fn set_password_manager(&mut self, enabled: bool, capture: bool) {
+        let script = if enabled { titanfox_pages::passwords::document_script(capture) } else { String::new() };
+        if *self.shared.password_script.borrow() == script {
+            return;
+        }
+        let live = if enabled { script.clone() } else { titanfox_pages::passwords::STOP_SCRIPT.to_owned() };
+        *self.shared.password_script.borrow_mut() = script;
+        for tab in self.tabs.values() {
+            self.install_addon_scripts(&tab.core, &tab.addon_script_ids);
+            let _ = tab.webview.evaluate_script(&live);
+        }
+    }
+
+    /// Remplit un formulaire de connexion. Dernière vérification de l'origine
+    /// de ce côté : l'adresse que WebView2 donne maintenant. Le script la
+    /// revérifie dans la page, qui a pu changer avant qu'il ne s'exécute.
+    fn fill_password(
+        &self,
+        id: TabId,
+        origin: &str,
+        field: u32,
+        username: Option<&str>,
+        password: Option<&titanfox_ipc::Secret>,
+    ) {
+        let Some(tab) = self.tabs.get(&id) else { return };
+        if titanfox_pages::passwords::web_origin(&source(&tab.core)).as_deref() != Some(origin) {
+            return;
+        }
+        let script = titanfox_pages::passwords::fill_script(origin, field, username, password);
+        let _ = tab.webview.evaluate_script(script.expose());
     }
 
     /// Met à jour en direct tous les onglets et panneaux latéraux après un changement de réglage.
@@ -1880,8 +2031,7 @@ impl Engine {
     }
 
     fn suspend_background_tabs(&mut self) {
-        let active = self.active;
-        let ids: Vec<TabId> = self.tabs.keys().copied().filter(|&id| Some(id) != active).collect();
+        let ids: Vec<TabId> = self.tabs.keys().copied().filter(|&id| !self.is_shown(id)).collect();
         for id in ids {
             // Demandée par le shell chaque minute : une suspension refusée
             // (page qui chargeait…) ou levée depuis est retentée.
@@ -2758,6 +2908,7 @@ impl Engine {
             let shared = shared_ref.clone();
             controller.add_GotFocus(
                 &FocusChangedEventHandler::create(Box::new(move |_, _| {
+                    shared.send(&EngineMsg::PageFocused { id });
                     // Un clic dans la page : les menus du shell se ferment.
                     shared.send(&EngineMsg::ContentFocused);
                     shared.send(&EngineMsg::ContentPointerDown);
@@ -2765,6 +2916,22 @@ impl Engine {
                 })),
                 &mut token,
             )?;
+
+            // « Ouvrir le lien à côté », sous « Ouvrir le lien dans un nouvel onglet ».
+            if let Ok(core11) = core.cast::<ICoreWebView2_11>() {
+                let shared = shared_ref.clone();
+                let _ = core11.add_ContextMenuRequested(
+                    &ContextMenuRequestedEventHandler::create(Box::new(move |_, args| {
+                        if let Some(args) = args
+                            && let Err(error) = add_beside_item(&shared, id, &args)
+                        {
+                            eprintln!("titanfox-webview : menu d'un lien : {error}");
+                        }
+                        Ok(())
+                    })),
+                    &mut token,
+                );
+            }
 
             let shared = shared_ref.clone();
             controller.add_AcceleratorKeyPressed(
@@ -3301,15 +3468,11 @@ impl Engine {
         let suspend_bg = self.shared.performance.borrow().suspend_background_tabs;
         let previous = self.active.replace(id).filter(|previous| *previous != id);
         self.resume_tab(id);
-        let bounds = self.full_bounds();
+        // Nouvel actif : la place des deux pages arrive avec `SetBeside`.
         // La nouvelle page s'affiche avant que l'ancienne soit masquée : jamais
         // d'instant où la zone de rendu est vide.
-        if let Some(tab) = self.tabs.get(&id) {
-            let _ = tab.webview.set_bounds(bounds);
-            let _ = tab.webview.set_visible(self.visible);
-            let _ = unsafe { tab.webview.controller().NotifyParentWindowPositionChanged() };
-        }
-        if let Some(previous) = previous {
+        self.place_shown_tabs();
+        if let Some(previous) = previous.filter(|previous| !self.is_shown(*previous)) {
             if let Some(tab) = self.tabs.get(&previous) {
                 let _ = tab.webview.set_visible(false);
             }
@@ -3333,6 +3496,9 @@ impl Engine {
         if self.active == Some(id) {
             self.active = None;
         }
+        if self.beside.is_some_and(|beside| beside.id == id) {
+            self.beside = None;
+        }
         if self.shared.network_capture.get() == Some(id) {
             self.shared.network_capture.set(None);
         }
@@ -3353,8 +3519,10 @@ impl Engine {
                 self.extension_popup = None;
             }
             platform::show(&self.window, visible);
-            if let Some(tab) = self.active.and_then(|id| self.tabs.get(&id)) {
-                let _ = tab.webview.set_visible(visible);
+            for id in self.active.into_iter().chain(self.beside.map(|beside| beside.id)) {
+                if let Some(tab) = self.tabs.get(&id) {
+                    let _ = tab.webview.set_visible(visible);
+                }
             }
         }
         if visible && (size_changed || visibility_changed) {
@@ -3512,6 +3680,10 @@ impl Engine {
                         };
                     }
                 }
+            },
+            ShellMsg::SetPasswordManager { enabled, capture } => self.set_password_manager(enabled, capture),
+            ShellMsg::FillPassword { id, origin, field, username, password } => {
+                self.fill_password(id, &origin, field, username.as_deref(), password.as_ref());
             },
             ShellMsg::SetPopupPolicy { level, allowed } => *self.shared.popup_policy.borrow_mut() = (level, allowed),
             ShellMsg::PickElement { id } => {
@@ -3691,6 +3863,11 @@ impl Engine {
             },
             ShellMsg::CaptureTabPreview { id } => self.capture_tab_preview(id),
             ShellMsg::RequestTabStats => self.request_tab_stats(),
+            ShellMsg::SetBeside { other, active_rect, other_rect } => {
+                self.set_beside(other.map(|id| Beside { id, active_rect, rect: other_rect }));
+            },
+            ShellMsg::SetTranslator { dir } => self.set_translator(dir),
+            ShellMsg::TranslatorJob { job } => self.translator_job(&job),
             ShellMsg::Shutdown => {},
         }
     }
@@ -3699,7 +3876,7 @@ impl Engine {
     /// est affiché (une page cachée n'a rien à montrer). Réduit hors du fil
     /// du moteur.
     fn capture_tab_preview(&self, id: TabId) {
-        if self.active != Some(id) || !self.visible {
+        if !self.is_shown(id) || !self.visible {
             return;
         }
         let Some(tab) = self.tabs.get(&id) else { return };
@@ -3814,7 +3991,7 @@ impl Engine {
             },
             UserEvent::RevealWindow { id } => self.reveal_window(id),
             UserEvent::LoadFinished { id } => {
-                if self.active != Some(id) && self.shared.performance.borrow().suspend_background_tabs {
+                if !self.is_shown(id) && self.shared.performance.borrow().suspend_background_tabs {
                     let proxy = self.proxy.clone();
                     std::thread::spawn(move || {
                         std::thread::sleep(SUSPEND_AFTER_LOAD);
@@ -3823,7 +4000,7 @@ impl Engine {
                 }
             },
             UserEvent::SuspendIfHidden { id } => {
-                if self.active != Some(id) && !self.shared.held_windows.borrow().contains_key(&id) {
+                if !self.is_shown(id) && !self.shared.held_windows.borrow().contains_key(&id) {
                     self.suspend_tab(id);
                 }
             },

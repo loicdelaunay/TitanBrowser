@@ -15,6 +15,7 @@ titanfox-pages = { path = "../shared/pages" }
 # Gestionnaire de téléchargements (HTTP segmenté, torrents).
 titanfox-downloads = { path = "../shared/downloads" }
 titanfox-core = { path = "../shared/core" }
+titanfox-translate = { path = "../shared/translate" }
 anyhow = "1"
 base64 = "0.23"
 futures = "0.3"
@@ -28,10 +29,13 @@ rusqlite = { version = "0.44", default-features = false, features = ["bundled", 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
+# Domaine d'un site (liste des suffixes publics) : à qui va un mot de passe.
+psl = "2"
 unicode-segmentation = "1"
 # Mises à jour et manifestes d'applications web.
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip", "json"] }
 url = "2.5"
+zeroize = "1"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [build-dependencies]
@@ -50,12 +54,15 @@ block2 = "0.6"
 dispatch2 = { version = "0.3", default-features = false, features = ["std", "objc2"] }
 # Mémoire et processeur des processus des pages (carte au survol des onglets).
 libc = "0.2"
+# Clé du coffre des mots de passe, dans le Trousseau.
+security-framework = "3"
 objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSGeometry", "NSThread", "NSProcessInfo"] }
 objc2-app-kit = { version = "0.3", features = ["NSView", "NSResponder", "NSWindow", "NSGraphics"] }
 objc2-web-kit = { version = "0.3", features = ["WKWebView", "objc2-app-kit"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
+    "Security_Credentials_UI",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Dxgi",
@@ -65,6 +72,9 @@ windows = { version = "0.62", features = [
     "Win32_Security_Cryptography",
     "Win32_Storage_EnhancedStorage",
     "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_WinRT",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Threading",
     "Win32_System_Power",
@@ -77,3 +87,5 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-registry = "0.6"
+# Réponse de Windows Hello (opération asynchrone).
+windows-future = "0.3"

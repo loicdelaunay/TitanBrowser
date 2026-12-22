@@ -162,12 +162,14 @@ impl Browser {
                     }
                 }
             },
+            Effect::PasswordsChanged => self.refresh_passwords_page(),
             Effect::SettingsChanged => {
                 self.settings = SettingsFile::load(&self.profile.data_dir);
                 self.apply_addons(window, cx);
                 self.send_privacy_settings();
                 self.send_performance_settings();
                 self.send_dark_mode_settings();
+                self.refresh_readers();
             },
             Effect::Open(url) if main => {
                 self.open_synced_tab(url.clone(), cx);
@@ -750,6 +752,7 @@ impl Browser {
                     |this, _: &ClickEvent, window, cx| this.show_page(InternalPage::SyncedTabs, window, cx),
                 ))),
         );
+        rows.push(self.passwords_sync_row(theme, cx));
         Block { id: "sync-data", title: "Ce qui est synchronisé", rows, advanced: vec![] }
     }
 

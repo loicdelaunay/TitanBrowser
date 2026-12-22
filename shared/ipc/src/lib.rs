@@ -10,6 +10,10 @@ use std::collections::BTreeMap;
 use std::io::{self, BufRead, Write};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use zeroize::Zeroizing;
+
+mod secret;
+pub use secret::Secret;
 
 /// Variable d'environnement : port TCP local sur lequel le shell écoute.
 pub const ENV_PORT: &str = "TITANFOX_IPC_PORT";
@@ -537,7 +541,25 @@ pub enum ShellMsg {
     CaptureTabPreview { id: TabId },
     /// Mémoire et processeur des onglets ; réponse : [`EngineMsg::TabStats`].
     RequestTabStats,
+    /// Deux pages côte à côte (WebView du système) : `other` s'affiche avec
+    /// l'onglet actif, chacune à sa place dans la zone de rendu. `None` :
+    /// l'onglet actif seul, sur toute la zone.
+    SetBeside { other: Option<TabId>, active_rect: Rect, other_rect: Rect },
     Shutdown,
+    /// Traduction des pages : ouvre la page invisible du traducteur, qui lit
+    /// ses modèles dans `dir`, ou la ferme (`None`).
+    SetTranslator { dir: Option<String> },
+    /// Travail (JSON) pour la page du traducteur ; réponse : [`EngineMsg::TranslatorReply`].
+    TranslatorJob { job: String },
+    /// Gestionnaire de mots de passe de TitanFox : son script surveille les
+    /// formulaires de connexion (`enabled`) ; `capture` : il rapporte aussi
+    /// les identifiants envoyés, pour proposer de les enregistrer (jamais en
+    /// navigation privée).
+    SetPasswordManager { enabled: bool, capture: bool },
+    /// Remplit le formulaire de l'onglet, après un clic dans la liste de
+    /// TitanFox. Le moteur n'écrit rien si la page affichée n'est plus de
+    /// l'origine `origin`. `field` : champ annoncé par la page.
+    FillPassword { id: TabId, origin: String, field: u32, username: Option<String>, password: Option<Secret> },
 }
 
 /// Ressources d'un onglet : celles de son processus de rendu.
@@ -648,6 +670,8 @@ pub enum Shortcut {
     DevTools,
     /// Échap quand la page ne l'utilise pas (fermeture de la recherche, du plein écran).
     Escape,
+    /// F9.
+    ReaderMode,
 }
 
 /// Messages du moteur vers le shell.
@@ -824,11 +848,26 @@ pub enum EngineMsg {
     /// rechargé) et champ de formulaire modifié (l'onglet n'est alors jamais
     /// déchargé automatiquement).
     PageState { id: TabId, scroll_x: i32, scroll_y: i32, form_dirty: bool },
+    /// La page de l'onglet a pris le clavier (deux pages côte à côte).
+    PageFocused { id: TabId },
+    /// « Ouvrir le lien à côté », dans le menu d'un lien de la page.
+    OpenBeside { id: TabId, url: String },
+    /// Message de la vue de lecture affichée dans l'onglet (sans son préfixe).
+    ReaderMessage { id: TabId, body: String },
+    /// Message (JSON) du script de traduction de la page de l'onglet.
+    TranslateMessage { id: TabId, body: String },
+    /// Message (JSON) de la page du traducteur.
+    TranslatorReply { body: String },
+    /// Message du script des mots de passe (sans son préfixe), écrit par une
+    /// page : hostile jusqu'à preuve du contraire. `source` : adresse de la
+    /// page qui l'envoie, donnée par le moteur et non par la page.
+    PasswordMessage { id: TabId, source: String, body: Secret },
 }
 
 /// Écrit un message sur une ligne et vide le tampon.
 pub fn write_msg<W: Write, T: Serialize>(writer: &mut W, msg: &T) -> io::Result<()> {
-    let mut line = serde_json::to_vec(msg).map_err(io::Error::other)?;
+    // Effacée après l'envoi : un message peut porter un mot de passe.
+    let mut line = Zeroizing::new(serde_json::to_vec(msg).map_err(io::Error::other)?);
     line.push(b'\n');
     writer.write_all(&line)?;
     writer.flush()
@@ -836,7 +875,7 @@ pub fn write_msg<W: Write, T: Serialize>(writer: &mut W, msg: &T) -> io::Result<
 
 /// Lit le message suivant. `Ok(None)` : connexion fermée.
 pub fn read_msg<R: BufRead, T: DeserializeOwned>(reader: &mut R) -> io::Result<Option<T>> {
-    let mut line = String::new();
+    let mut line = Zeroizing::new(String::new());
     loop {
         line.clear();
         if reader.read_line(&mut line)? == 0 {

@@ -299,6 +299,7 @@ impl Browser {
         layers.extend(self.render_install_dialog(window, cx).map(IntoElement::into_any_element));
         layers.extend(self.render_update_toast(window, cx));
         layers.extend(self.render_popup_notice(window, cx));
+        layers.extend(self.render_password_layers(window, cx));
 
         let mut root = root.id("window-root").on_drag_move::<DraggedTab>(cx.listener(|this, _, _, cx| {
             if this.tab_drop.is_none() {
@@ -416,7 +417,7 @@ impl Browser {
 
     // --- Onglets ---------------------------------------------------------
 
-    fn tab_icon(tab: &Tab, theme: &Theme, active: bool, tint_color: Option<gpui::Hsla>) -> AnyElement {
+    pub(super) fn tab_icon(tab: &Tab, theme: &Theme, active: bool, tint_color: Option<gpui::Hsla>) -> AnyElement {
         let color = tint_color.unwrap_or(if active { theme.on_secondary_container } else { theme.on_surface_variant });
         let size = ic(16.);
         if tab.loading {
@@ -443,6 +444,7 @@ impl Browser {
             TabContent::Page(InternalPage::Downloads) => Icon::Download,
             TabContent::Page(InternalPage::Extensions) => Icon::Extension,
             TabContent::Page(InternalPage::SyncedTabs) => Icon::Cloud,
+            TabContent::Page(InternalPage::Passwords) => Icon::Key,
             TabContent::Web if tab.crashed.is_some() => Icon::Error,
             TabContent::Web if tab.hibernated => Icon::Bedtime,
             TabContent::Web => Icon::Public,
@@ -743,6 +745,7 @@ impl Browser {
                 .group_hover(group_name.clone(), move |style| style.bg(hover));
         }
         pill = pill.child(Self::tab_icon(tab, &theme, active, active.then_some(page_fg).flatten()));
+        pill = pill.children(self.split_mark(id, &theme));
         if let Some(swatch) = group_swatch {
             let accent = if vertical {
                 div().absolute().top(px(5.)).bottom(px(5.)).left(px(0.)).w(px(3.)).rounded_full().bg(swatch)
@@ -1749,6 +1752,16 @@ impl Browser {
                     .on_click(cx.listener(|this, _, window, cx| this.start_install(window, cx))),
             );
         }
+        if let Some(open) = self.reader_button() {
+            let (color, tip) =
+                if open { (theme.primary, "Quitter le mode lecture (F9)") } else { (theme.on_surface_variant, "Mode lecture (F9)") };
+            bar = bar.child(
+                small_button("reader", Icon::MenuBook, color, tip)
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_reader(window, cx))),
+            );
+        }
+        bar = bar.children(self.render_translate_button(cx));
+        let tab = &self.tabs[self.active];
         if tab.is_web() && is_web_url(&tab.url) {
             let (glyph, color) = if self.is_bookmarked(&tab.url) {
                 (Icon::StarFill, theme.primary)
@@ -1957,12 +1970,56 @@ impl Browser {
         }
     }
 
-    fn render_content(&mut self, beside_rail: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    /// La page de l'onglet `index` : page de TitanFox, message, ou zone
+    /// laissée au moteur.
+    pub(super) fn render_pane(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let theme = Theme::get(cx);
         let (content, crashed) = {
-            let tab = &self.tabs[self.active];
+            let tab = &self.tabs[index];
             (tab.content.clone(), tab.crashed.clone())
         };
+        let panel = div().relative().size_full();
+        match (&content, &self.engine_state.clone()) {
+            (TabContent::Page(page), _) => panel.child(self.render_page(*page, window, cx)),
+            // Un dialogue recouvre la page : le moteur, dessiné au-dessus de
+            // la fenêtre, est masqué pendant ce temps.
+            (TabContent::Web, _) if self.install.is_some() || self.page_dialog.is_some() || self.rename_bookmark.is_some() => panel,
+            (TabContent::Web, EngineState::Failed(reason)) => panel.child(Self::message_panel(
+                &theme,
+                Icon::Error,
+                "Le moteur de rendu s'est arrêté",
+                reason.clone(),
+                filled_button("restart-engine", "Relancer le moteur", &theme)
+                    .on_click(cx.listener(|this, _, window, cx| this.spawn_engine(window, cx))),
+            )),
+            (TabContent::Web, _) if crashed.is_some() => panel.child(Self::message_panel(
+                &theme,
+                Icon::Error,
+                "Cette page a planté",
+                crashed.clone().unwrap_or_default(),
+                filled_button("reload-crashed", "Recharger la page", &theme)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if index != this.active {
+                            this.activate(index, window, cx);
+                        }
+                        this.reload(cx);
+                    })),
+            )),
+            (TabContent::Web, EngineState::Starting) => panel.flex().items_center().justify_center().child(
+                div().body_medium().text_color(theme.on_surface_variant).child("Démarrage du moteur…"),
+            ),
+            // macOS : la page WebKit est un élément ; ailleurs, le moteur la
+            // pose lui-même sur la fenêtre, à la place mesurée ci-dessus.
+            #[cfg(target_os = "macos")]
+            (TabContent::Web, EngineState::Ready) => panel.children(self.native_page(index)),
+            #[cfg(not(target_os = "macos"))]
+            (TabContent::Web, EngineState::Ready) => panel,
+        }
+    }
+
+    fn render_content(&mut self, beside_rail: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let theme = Theme::get(cx);
+        let content = self.tabs[self.active].content.clone();
         let radius = if self.fullscreen.is_some() { px(0.) } else { shape::SMALL };
         let scale = window.scale_factor();
         let measured = self.content_rect.clone();
@@ -1992,36 +2049,9 @@ impl Browser {
                 .size_full(),
             );
 
-        let inner = match (&content, &self.engine_state.clone()) {
-            (TabContent::Page(page), _) => panel.child(self.render_page(*page, window, cx)),
-            // Un dialogue recouvre la page : le moteur, dessiné au-dessus de
-            // la fenêtre, est masqué pendant ce temps.
-            (TabContent::Web, _) if self.install.is_some() || self.page_dialog.is_some() || self.rename_bookmark.is_some() => panel,
-            (TabContent::Web, EngineState::Failed(reason)) => panel.child(Self::message_panel(
-                &theme,
-                Icon::Error,
-                "Le moteur de rendu s'est arrêté",
-                reason.clone(),
-                filled_button("restart-engine", "Relancer le moteur", &theme)
-                    .on_click(cx.listener(|this, _, window, cx| this.spawn_engine(window, cx))),
-            )),
-            (TabContent::Web, _) if crashed.is_some() => panel.child(Self::message_panel(
-                &theme,
-                Icon::Error,
-                "Cette page a planté",
-                crashed.clone().unwrap_or_default(),
-                filled_button("reload-crashed", "Recharger la page", &theme)
-                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
-            )),
-            (TabContent::Web, EngineState::Starting) => panel.flex().items_center().justify_center().child(
-                div().body_medium().text_color(theme.on_surface_variant).child("Démarrage du moteur…"),
-            ),
-            // macOS : la page WebKit est un élément ; ailleurs, le moteur la
-            // pose lui-même sur la fenêtre, à la place mesurée ci-dessus.
-            #[cfg(target_os = "macos")]
-            (TabContent::Web, EngineState::Ready) => panel.children(self.active_native_page()),
-            #[cfg(not(target_os = "macos"))]
-            (TabContent::Web, EngineState::Ready) => panel,
+        let inner = match self.shown_split() {
+            Some(split) => panel.child(self.render_split(split, window, cx)),
+            None => panel.child(self.render_pane(self.active, window, cx)),
         };
 
         // Zone de page et inspecteur, l'un sous l'autre.

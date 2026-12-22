@@ -27,7 +27,7 @@
 <details>
 <summary><b>Sommaire</b></summary>
 
-[Une seule ligne](#1-une-seule-ligne-pour-ladresse-et-les-onglets) · [Onglets](#2-des-onglets-qui-se-rangent-et-se-retrouvent) · [Publicités](#3-les-publicités-et-les-onglets-quelles-ouvrent) · [Mode sombre](#4-le-mode-sombre-sur-tous-les-sites) · [Téléphone](#5-un-téléphone-dans-un-panneau) · [Téléchargements](#6-des-téléchargements-en-morceaux-et-les-torrents) · [Addons](#7-des-addons-qui-changent-les-sites) · [Accueil](#8-un-accueil-utile-une-recherche-qui-trouve) · [Synchronisation](#9-la-synchronisation-chez-vous) · [Android](#10-sur-android-même-pliable) · [Tout le reste](#tout-le-reste) · [Comparatif](#comparatif) · [Performances](#performances) · [Installer](#installer)
+[Une seule ligne](#1-une-seule-ligne-pour-ladresse-et-les-onglets) · [Onglets](#2-des-onglets-qui-se-rangent-et-se-retrouvent) · [Publicités](#3-les-publicités-et-les-onglets-quelles-ouvrent) · [Mode sombre](#4-le-mode-sombre-sur-tous-les-sites) · [Téléphone](#5-un-téléphone-dans-un-panneau) · [Téléchargements](#6-des-téléchargements-en-morceaux-et-les-torrents) · [Addons](#7-des-addons-qui-changent-les-sites) · [Accueil](#8-un-accueil-utile-une-recherche-qui-trouve) · [Synchronisation](#9-la-synchronisation-chez-vous) · [Lire et traduire](#10-lire-traduire-se-connecter) · [Android](#11-sur-android-même-pliable) · [Tout le reste](#tout-le-reste) · [Comparatif](#comparatif) · [Performances](#performances) · [Installer](#installer)
 
 </details>
 
@@ -189,7 +189,35 @@ De petits modules propres à TitanFox, à installer depuis *Réglages › Addons
 
 > **Ailleurs** : les autres passent par leurs propres serveurs. Héberger soi-même celui de Firefox est possible, mais demande un compte Mozilla et des réglages cachés.
 
-## 10. Sur Android, même pliable
+## 10. Lire, traduire, se connecter
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/traduction.webp" alt="Une page de Wikipédia traduite, à côté de l'originale"></td>
+    <td width="50%"><img src="docs/screenshots/lecture.webp" alt="Un article en mode lecture"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Traduite à gauche, l'originale à droite</sub></td>
+    <td align="center"><sub>Mode lecture</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/cote-a-cote.webp" alt="Deux sites côte à côte"></td>
+    <td width="50%"><img src="docs/screenshots/mots-de-passe.webp" alt="Identifiant proposé sous le champ de connexion"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Deux pages côte à côte</sub></td>
+    <td align="center"><sub>Mots de passe, remplis au clic</sub></td>
+  </tr>
+</table>
+
+- **Traduction sur votre ordinateur**, vers le français ou une cinquantaine d'autres langues. Le moteur et les modèles sont ceux de Firefox, téléchargés une fois (environ 25 Mo par langue) : le texte des pages ne part nulle part.
+- **Mode lecture** (F9) : l'article seul, thème, police et largeur au choix, lecture à voix haute, impression, et « toujours » pour un site.
+- **Deux pages côte à côte** : la séparation se glisse, les pages s'inversent, la paire revient au lancement suivant.
+- **Mots de passe** : coffre chiffré, clé gardée par Windows ou le Trousseau du Mac, remplissage au clic seulement, import depuis Chrome, Edge, Firefox et Bitwarden. Si une extension comme Bitwarden est active, TitanFox lui laisse la place.
+
+> **Ailleurs** : ces quatre fonctions existent partout. Pour traduire, Chrome, Edge et Brave envoient le texte à des serveurs ; Firefox et TitanFox le font sur place.
+
+## 11. Sur Android, même pliable
 
 <table>
   <tr>
@@ -264,12 +292,13 @@ Fonctions **intégrées** à la version ordinateur, sans extension, en décembre
 | Torrents | ✅ | ❌ | ❌ | ❌ | ❌ ³ |
 | Téléchargement en plusieurs connexions | ✅ | ❌ ² | ✅ | ❌ | ❌ ² |
 | Synchronisation sur son serveur, depuis les réglages | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Traduction sans envoyer le texte des pages | ✅ | ❌ | ❌ | ✅ | ❌ ⁵ |
 | Extensions du Chrome Web Store | ✅ ⁴ | ✅ | ✅ | ❌ | ✅ |
 | Onglets sur le côté, groupes d'onglets | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Deux pages côte à côte | ❌ ⁵ | ✅ | ✅ | ✅ | ✅ |
-| Mode lecture | ❌ ⁵ | ✅ | ✅ | ✅ | ✅ |
-| Traduction des pages | ❌ | ✅ | ✅ | ✅ | ✅ |
-| Gestionnaire de mots de passe | ❌ ⁶ | ✅ | ✅ | ✅ | ✅ |
+| Deux pages côte à côte | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Mode lecture | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Traduction des pages | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Gestionnaire de mots de passe | ✅ | ✅ | ✅ | ✅ | ✅ |
 | iPhone et Linux | ❌ | ✅ | ✅ | ✅ | ✅ |
 
 <sub>
@@ -277,8 +306,7 @@ Fonctions **intégrées** à la version ordinateur, sans extension, en décembre
 ² Option expérimentale cachée (<a href="https://windowsreport.com/chrome-scraps-plans-to-ship-auto-dark-mode-for-pages-flag-will-remain-indefinitely/">mode sombre</a>, <a href="https://textslashplain.com/2024/11/22/parallel-downloading/">téléchargements</a>).
 ³ <a href="https://community.brave.app/t/why-would-you-remove-webtorrent-from-this-browswer/639990">Retirés en 2025</a>.
 ⁴ Windows et macOS 15.4 ou plus récent, à activer dans les réglages.
-⁵ Présent dans TitanFox pour Android.
-⁶ Par une extension comme Bitwarden.
+⁵ Sur les serveurs de Brave, qui dit <a href="https://support.brave.app/hc/en-us/articles/8963107404813-How-do-I-use-Brave-Translate">ne rien garder</a> ; Chrome, Edge et Firefox comparés par <a href="https://support.mozilla.org/en-US/kb/website-translation">Mozilla</a>.
 Autres sources : <a href="https://www.ghacks.net/2026/04/08/google-chrome-rolls-out-vertical-tabs-and-full-page-reading-mode-to-all-users/">Chrome</a>, <a href="https://betanews.com/article/microsoft-edge-explained/">Edge</a>, <a href="https://firefox.com/firefox/149.0/releasenotes">Firefox</a>, <a href="https://brave.com/whats-new/tab-split-view">Brave</a>. Une erreur ? <a href="https://github.com/loicdelaunay/TitanBrowser/issues">Dites-le</a>.
 </sub>
 

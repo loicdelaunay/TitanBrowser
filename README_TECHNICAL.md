@@ -95,6 +95,14 @@ Un addon = `addon.json` et des fichiers JS/CSS, livré (`addons/`, inclus dans l
 - Clé `browser` : superposée aux réglages (`effective_settings`), jamais enregistrée, limitée à la liste `OVERRIDABLE` de `shell/src/browser/addons.rs`.
 - Essai : `shared/addons/tests/essai.mjs` (Chromium, vrai côté Rust, fausse page YouTube Music), lancé par la CI.
 
+### Traduction des pages sur l'ordinateur (`shared/translate`, `shell/src/browser/translate.rs`)
+- Moteur et modèles de Firefox (Bergamot, MPL-2.0). Le texte des pages ne quitte pas l'ordinateur ; seuls les modèles sont téléchargés (Remote Settings de Mozilla, collection `translations-models-v2`, ≈ 25 Mo par langue, empreintes SHA-256 vérifiées avant et après décompression), après accord, dans `<profil>/traduction/`. Le module WebAssembly est la version 1.1 de `translations-wasm` : la dernière qui va avec la colle JavaScript publiée sur npm.
+- Tous les modèles ont l'anglais d'un côté : de l'allemand vers le français, deux modèles se suivent.
+- `assets/page.js`, lancé dans la page à la demande : unités de texte (suites de nœuds en ligne), lots envoyés en approchant de l'écran, pose sans HTML (ni CSP ni Trusted Types ne gênent), nœuds de la page jamais retirés ni changés de parent, `MutationObserver` pour ce qui change, retour à l'original à l'identique. Les cadres (`iframe`) ne sont pas traduits.
+- Le traducteur tourne dans un worker d'une page invisible (`webview/src/app/translator.rs`, `shell/src/webkit/translator.rs`), servie par le protocole `titanfox-traduction` ; le shell fait passer les lots de l'une à l'autre et la ferme après deux minutes et demie sans travail.
+- `assets/gemm.wat` : produit de matrices avec les instructions « relaxed SIMD » (x86), deux à trois fois plus vite que le repli du module ; essayé au démarrage, écarté s'il ne compte pas juste.
+- Essai avec les vrais modèles : `cargo build -p titanfox-translate --example pont && node shared/translate/tests/essai.mjs`.
+
 ### Extensions Chrome Web Store (`shell/src/extensions.rs` + `webview/`)
 - Téléchargement direct depuis les serveurs de mise à jour Google (`clients2.google.com/service/update2/crx`) avec version Chromium déclarée à jour, extraction des en-têtes CRX2/CRX3 vers ZIP puis décompression dans `data/extensions/<id>/`.
 - Chargement natif dans le profil WebView2 (`ICoreWebView2Profile7::AddBrowserExtension`) lorsque les extensions sont activées, épinglage dans la barre d'outils et ouverture des popups d'extensions (`action.default_popup`).
@@ -106,6 +114,16 @@ La couleur du site actif teinte légèrement, d'une couleur unie, le cadre de la
 3. **Couleur de page** (`<meta name="theme-color">` ou couleur de l'en-tête détectée).
 
 ---
+
+### Mots de passe (`shell/src/passwords/`, ordinateur)
+
+- Coffre : `<données>/passwords.db`, à part de `titanfox.db`. Chaque enregistrement est scellé seul et en entier (AES-256-GCM, nonce aléatoire, taille arrondie) ; les données authentifiées portent version, coffre, genre et numéro. Clé de 32 octets protégée par DPAPI (Windows) ou rangée dans le Trousseau (macOS) ; ailleurs, le coffre refuse de s'ouvrir. Un profil copié sur un autre ordinateur donne donc un coffre illisible : l'interface propose de le mettre de côté, sans l'effacer.
+- Pages : script `shared/pages/assets/passwords.js` (cadre principal et cadres de même origine), messages `__tf_pw:` lus par `titanfox_pages::passwords::parse` (hostiles : taille et champs vérifiés). L'origine est l'adresse que le moteur joint au message ; elle doit être celle de l'onglet (`browser/passwords_ui.rs`).
+- Remplissage : seulement au clic dans la liste dessinée par TitanFox (ignoré pendant 500 ms après son apparition), avec l'origine revérifiée trois fois : interface, moteur (`FillPassword`), page (`location.origin`, que la page ne peut pas redéfinir). `site.rs` : même schéma, hôte et port ; autres hôtes du même domaine enregistrable (liste des suffixes publics) à part, en https seulement.
+- Le script tourne dans le monde de la page : la page peut l'imiter ou le lire, mais il ne reçoit rien avant un clic. Une page piratée (XSS) sur le bon site lit, comme dans tout navigateur, ce qu'on y remplit.
+- Confirmation (afficher, copier, exporter) : Windows Hello, Touch ID ou mot de passe du Mac. Sans Windows Hello configuré, rien n'est demandé et la page le dit. Elle protège un ordinateur laissé ouvert, pas d'un programme lancé par l'utilisateur, qui peut demander la clé au système comme TitanFox.
+- Une extension de mots de passe active (`managers.rs`) met TitanFox en retrait. Pas couverts : Servo, panneaux latéraux et fenêtres popup des pages (connexions OAuth).
+- Essais : `cargo test -p titanfox passwords`, `cargo test -p titanfox-core password`, et `cargo build -p titanfox-pages --example pont_passwords && node shared/pages/tests/essai-mots-de-passe.mjs` (Chromium, faux sites).
 
 ### Synchronisation (`shell/src/sync/`, `server/`)
 - Protocole et chiffrement : [server/PROTOCOLE.md](server/PROTOCOLE.md). Le serveur C# (`server/`, .NET 10, exécutable unique élagué) ne stocke que des enregistrements chiffrés par collection, avec une révision par compte ; il prévient les appareils par WebSocket.
@@ -130,6 +148,13 @@ Cinq modes mémorisés par nom d'hôte (`SiteDarkRule` dans `settings.json`) :
 - **`Dim`** : atténuation douce de la luminosité sans inversion chromatique.
 - **Anti-flashs blancs** : fond sombre appliqué dès le démarrage du document (`document_start`) avant le premier paint, empêchant l'éclair blanc lors de l'ouverture de pages claires.
 - **Plage horaire automatique** : gère les créneaux diurnes comme nocturnes à cheval sur minuit (ex. `20:00 → 07:00`), vérifiée périodiquement dans le shell via `jiff::ZonedDateTime`.
+
+### Mode lecture (`shared/pages/src/reader.rs`, `shell/src/browser/reader.rs`)
+- Extraction par Readability, en un seul exemplaire dans les ressources d'Android (`android/app/src/main/assets/reader`). Ses trois écritures de `innerHTML` sont remplacées par des copies de nœuds : une page qui impose Trusted Types les refuserait.
+- Vue (`shared/pages/assets/reader.js`) : un `<dialog>` modal par-dessus la page, contenu reconstruit par liste blanche dans un Shadow DOM, styles par `adoptedStyleSheets`. La page n'est ni rechargée ni modifiée. Une feuille ajoutée au document le temps de la lecture bloque son défilement, annule ses filtres (mode sombre « Filtre ») et réserve l'impression à l'article.
+- Shell → page : `EvalJs` (contrôle léger après chaque chargement ou changement d'adresse, ouverture, réglages, sortie). Page → shell : `EngineMsg::ReaderMessage`, avec un jeton remis à la vue à son ouverture.
+- Réglages : `settings.json`, clé `reader`, synchronisée entre ordinateurs. Android garde les siens (`reader…` de `AppSettings`), propres à l'appareil.
+- Essai : `cargo run -q -p titanfox-pages --example lecture > scripts.json && node shared/pages/tests/lecture.mjs scripts.json` (Chromium, politique de sécurité stricte).
 
 ### Performances (`PerformanceConfig`)
 - Mode basse mémoire WebView2 (`COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW`).

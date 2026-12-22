@@ -27,11 +27,16 @@ mod sync_ui;
 mod tools;
 mod updates_page;
 mod hover_card;
+mod split;
 mod user_filters;
 mod windows_menu;
 mod addons;
 mod blocked_windows;
 mod web_apps;
+mod reader;
+mod translate;
+mod passwords_page;
+mod passwords_ui;
 
 pub(crate) use session::windows_to_restore;
 
@@ -103,6 +108,7 @@ actions!(
         OpenFile,
         NewPrivateWindow,
         ShowDownloads,
+        ToggleReader,
     ]
 );
 
@@ -111,7 +117,7 @@ actions!(
 /// [`EngineMsg::Shortcut`].
 pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
     // « secondary » : Commande sur macOS, Ctrl ailleurs.
-    let bindings: [(&str, Box<dyn Action>); 45] = [
+    let bindings: [(&str, Box<dyn Action>); 46] = [
         ("secondary-t", Box::new(NewTab)),
         ("secondary-w", Box::new(CloseTab)),
         ("secondary-f4", Box::new(CloseTab)),
@@ -157,6 +163,7 @@ pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
         ("secondary-o", Box::new(OpenFile)),
         ("secondary-shift-n", Box::new(NewPrivateWindow)),
         ("secondary-j", Box::new(ShowDownloads)),
+        ("f9", Box::new(ToggleReader)),
     ];
     bindings
         .into_iter()
@@ -671,6 +678,13 @@ pub struct Browser {
     tab_strip_revealed: Cell<Option<TabId>>,
     /// Carte au survol des onglets : onglet survolé, aperçus et mesures.
     hover_cards: hover_card::HoverCards,
+    /// Onglets affichés deux par deux (`split.rs`), et place mesurée des deux pages.
+    splits: Vec<split::Split>,
+    pane_rects: Rc<Cell<[Rect; 2]>>,
+    /// Dernière répartition envoyée au moteur, et l'onglet qu'il croit actif.
+    sent_beside: Option<(TabId, Rect, Rect)>,
+    saved_splits: String,
+    engine_active: Option<TabId>,
     /// Place de la carte au survol (découpée dans la fenêtre des pages).
     hover_card_rect: Rc<Cell<Option<Rect>>>,
     /// Avis « Onglet bloqué », sous le bouclier.
@@ -726,6 +740,12 @@ pub struct Browser {
     user_agent_input: Entity<TextInput>,
     sync_form: sync_ui::AccountForm,
     sync_confirm_delete: bool,
+    /// Mode lecture de chaque onglet.
+    reader: reader::ReaderState,
+    /// Traduction des pages.
+    translate: translate::TranslateState,
+    /// Mots de passe : liste, propositions et page de gestion.
+    passwords: passwords_ui::PasswordsState,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1017,6 +1037,11 @@ impl Browser {
             effective_settings: None,
             addons: addons::AddonsState::default(),
             hover_cards: hover_card::HoverCards::default(),
+            splits: Vec::new(),
+            pane_rects: Rc::default(),
+            saved_splits: "[]".into(),
+            sent_beside: None,
+            engine_active: None,
             hover_card_rect: Rc::default(),
             popup_notice: None,
             popup_notice_serial: 0,
@@ -1047,6 +1072,9 @@ impl Browser {
             user_agent_input,
             sync_form: sync_ui::AccountForm::default(),
             sync_confirm_delete: false,
+            reader: Default::default(),
+            translate: translate::TranslateState::default(),
+            passwords: passwords_ui::PasswordsState::default(),
             _subscriptions: subscriptions.into_iter().chain([user_agent_subscription]).collect(),
         };
         this._subscriptions.extend(Self::sync_subscriptions(window, cx));
@@ -1211,6 +1239,9 @@ impl Browser {
         self.tabs = tabs;
         self.active = active;
         self.session_restored = true;
+        if let Some(saved) = self.store.as_ref().zip(self.session_key.as_ref()).and_then(|(store, key)| store.get_value(&format!("split.{key}")).ok().flatten()) {
+            self.restore_splits(&saved);
+        }
         self.ensure_groups_contiguous();
         self.prune_empty_groups();
     }
@@ -1338,6 +1369,9 @@ impl Browser {
             self.apply_addons(window, cx);
         } else {
             self.refresh_effective_settings();
+        }
+        if old.reader != self.settings.settings.reader {
+            self.refresh_readers();
         }
         let new = &self.settings.settings;
         let options_changed = old.gpu != new.gpu
@@ -1783,6 +1817,7 @@ impl Browser {
         self.send_user_agent();
         self.send_performance_settings();
         self.send_dark_mode_settings();
+        self.send_password_settings();
         if let Some(tab) = self.inspector.as_ref().map(|i| i.tab) {
             self.send(ShellMsg::SetNetworkCapture { id: Some(tab) });
         }
@@ -1814,23 +1849,46 @@ impl Browser {
         for index in 0..self.tabs.len() {
             self.ensure_in_engine(index);
         }
-        if let Some(tab) = self.tabs.get(self.active).filter(|tab| tab.is_web()) {
-            self.send(ShellMsg::ActivateTab { id: tab.id });
-        }
+        self.engine_active = None;
+        self.sync_view();
         self.start_side_panels_in_engine();
     }
 
     /// Transmet au moteur l'emplacement de la zone de page, s'il a changé.
     fn sync_content(&mut self) {
-        let desired = (self.content_rect.get(), self.shows_web_content());
+        let view = self.engine_view();
+        let desired = (view.rect, view.visible);
         if self.sent_bounds != Some(desired) {
             self.sent_bounds = Some(desired);
             self.send(ShellMsg::SetBounds { rect: desired.0, visible: desired.1 });
+        }
+        if !self.pending_engine_tabs {
+            self.sync_view();
         }
         if self.pending_engine_tabs && self.engine_ready() && desired.0.width > 0 && desired.0.height > 0 {
             self.flush_initial_engine_tabs();
         }
         self.sync_side_panel_bounds();
+    }
+
+    /// Annonce au moteur l'onglet qui a la main et celui affiché à côté.
+    fn sync_view(&mut self) {
+        let view = self.engine_view();
+        if self.sent_beside != view.beside {
+            self.sent_beside = view.beside;
+            let (other, active_rect, other_rect) = match view.beside {
+                Some((other, mine, theirs)) => (Some(other), mine, theirs),
+                None => (None, Rect::default(), Rect::default()),
+            };
+            self.send(ShellMsg::SetBeside { other, active_rect, other_rect });
+        }
+        if let Some(id) = view.active
+            && self.engine_active != Some(id)
+            && self.tabs.iter().any(|tab| tab.id == id && tab.in_engine)
+        {
+            self.engine_active = Some(id);
+            self.send(ShellMsg::ActivateTab { id });
+        }
     }
 
     fn on_engine_event(&mut self, event: EngineEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1865,6 +1923,8 @@ impl Browser {
                     self.engine_state = EngineState::Failed(reason);
                 }
                 self.sent_bounds = None;
+                self.sent_beside = None;
+                self.engine_active = None;
                 for tab in &mut self.tabs {
                     tab.in_engine = false;
                     tab.loading = false;
@@ -1886,6 +1946,7 @@ impl Browser {
                 self.engine_gpu = (!gpu.is_empty()).then_some(gpu);
                 self.engine_name = (!engine.is_empty()).then_some(engine);
                 self.native_ui = native_ui;
+                self.reset_translation();
                 if native_ui {
                     // Les outils intégrés au moteur remplacent l'inspecteur.
                     self.close_inspector(cx);
@@ -1933,6 +1994,7 @@ impl Browser {
                 if index == self.active {
                     self.sync_address(window, cx);
                 }
+                self.reader_on_url(id, cx);
             },
             EngineMsg::TitleChanged { id, title } => {
                 let Some(index) = self.index_of(id) else { return };
@@ -1957,6 +2019,8 @@ impl Browser {
             },
             EngineMsg::LoadStateChanged { id, state } => {
                 self.sleep_on_load_state(id, state);
+                self.translate_on_load_state(id, state);
+                self.passwords_on_load(id, state, window, cx);
                 if let Some(index) = self.index_of(id) {
                     self.tabs[index].loading = state != LoadState::Complete;
                     if state == LoadState::Started {
@@ -1968,6 +2032,7 @@ impl Browser {
                 if state == LoadState::Complete && self.find.as_ref().is_some_and(|find| find.tab == id) {
                     self.refresh_find(cx);
                 }
+                self.reader_on_load_state(id, state, cx);
             },
             EngineMsg::HistoryChanged { id, can_go_back, can_go_forward } => {
                 if let Some(index) = self.index_of(id) {
@@ -1980,6 +2045,11 @@ impl Browser {
             // Rien de visible : retenu pour la mise en veille.
             EngineMsg::PageState { id, scroll_x, scroll_y, form_dirty } => {
                 self.on_page_state(id, scroll_x, scroll_y, form_dirty);
+                return;
+            },
+            // Jamais redessiné ici : seul un panneau ouvert ou fermé le demande.
+            EngineMsg::PasswordMessage { id, source, body } => {
+                self.on_password_message(id, &source, &body, window, cx);
                 return;
             },
             EngineMsg::TabOpened { id, opener, background } => {
@@ -2030,12 +2100,20 @@ impl Browser {
                     }
                 }
             },
+            EngineMsg::ReaderMessage { id, body } => self.on_reader_message(id, &body, cx),
             EngineMsg::AddonMessage { id, body } => self.on_addon_message(id, &body, window, cx),
+            EngineMsg::TranslateMessage { id, body } => return self.on_translate_message(id, &body, cx),
+            EngineMsg::TranslatorReply { body } => return self.on_translator_reply(&body, cx),
             EngineMsg::WindowBlocked { id, url, .. } => self.on_window_blocked(id, url, cx),
             EngineMsg::AdblockStatus { enabled, rules } => {
                 self.adblock_rules = enabled.then_some(rules);
             },
             EngineMsg::ElementPicked { id, selector } => self.on_element_picked(id, selector, cx),
+            EngineMsg::PageFocused { id } => self.on_page_focused(id, window, cx),
+            EngineMsg::OpenBeside { id, url } if self.tabs.get(self.active).is_some_and(|tab| tab.id == id) => {
+                self.open_beside(Some(url), window, cx);
+            },
+            EngineMsg::OpenBeside { .. } => {},
             EngineMsg::ContentFocused => {
                 // La page a pris le clavier : la barre d'adresse le perd.
                 window.focus(&self.focus_handle, cx);
@@ -2229,6 +2307,7 @@ impl Browser {
             Shortcut::Print => self.print(cx),
             Shortcut::OpenFile => self.open_file(window, cx),
             Shortcut::ShowDownloads => self.show_downloads(window, cx),
+            Shortcut::ReaderMode => self.toggle_reader(window, cx),
 
         }
     }
@@ -2357,6 +2436,10 @@ impl Browser {
                 store.apps().map(|apps| self.page_data.apps = apps)
             },
             InternalPage::Updates | InternalPage::Downloads | InternalPage::SyncedTabs => Ok(()),
+            InternalPage::Passwords => {
+                self.refresh_passwords_page();
+                Ok(())
+            },
             InternalPage::Extensions => {
                 self.refresh_extensions();
                 Ok(())
@@ -3019,6 +3102,7 @@ impl Browser {
             }
         }
         self.tabs = remaining;
+        self.prune_splits();
         self.prune_empty_groups();
         self.clear_tab_selection();
         if self.tabs.is_empty() {
@@ -3034,6 +3118,7 @@ impl Browser {
             self.activate(0, window, cx);
         } else if let Some(new_active) = active_id.and_then(|aid| self.index_of(aid)) {
             self.active = new_active;
+            self.sync_content();
             self.save_session(true);
             cx.notify();
         } else {
@@ -3113,6 +3198,13 @@ impl Browser {
             window.remove_window();
             return;
         }
+        // Deux pages côte à côte : celle qui reste prend la main.
+        if let Some(beside) = self.beside_index()
+            && id_set.contains(&self.tabs[self.active].id)
+            && !id_set.contains(&self.tabs[beside].id)
+        {
+            self.activate(beside, window, cx);
+        }
         let active_id = self.tabs.get(self.active).map(|t| t.id);
         let old_active = self.active;
         let mut remaining = Vec::with_capacity(self.tabs.len());
@@ -3134,6 +3226,7 @@ impl Browser {
             }
         }
         self.tabs = remaining;
+        self.prune_splits();
         self.prune_empty_groups();
         if self.selected_tabs.len() <= 1 {
             self.clear_tab_selection();
@@ -3145,6 +3238,7 @@ impl Browser {
             self.activate(0, window, cx);
         } else if let Some(new_active) = active_id.and_then(|aid| self.index_of(aid)) {
             self.active = new_active;
+            self.sync_content();
             self.save_session(true);
             cx.notify();
         } else {
@@ -3243,15 +3337,20 @@ impl Browser {
         self.active = index;
         self.tabs[index].last_active = Instant::now();
         self.confirm_clear_history = false;
+        self.leave_passwords_page(cx);
+        self.close_password_popup(cx);
         self.notice = None;
         self.close_overlay(cx);
         self.close_suggestions(cx);
         self.retarget_inspector(window, cx);
         self.ensure_in_engine(index);
-        let tab = &self.tabs[index];
-        if tab.is_web() {
-            self.send(ShellMsg::ActivateTab { id: tab.id });
+        if let Some(beside) = self.beside_index() {
+            self.tabs[beside].last_active = Instant::now();
+            self.ensure_in_engine(beside);
         }
+        // Un onglet recréé dans le moteur doit être réaffiché.
+        self.engine_active = None;
+        let tab = &self.tabs[index];
         let is_new_tab = tab.content == TabContent::Page(InternalPage::NewTab);
         self.sync_content();
 
@@ -3431,7 +3530,7 @@ impl Browser {
             self.send(ShellMsg::CloseTab { id });
             self.tabs[index].in_engine = false;
             self.ensure_in_engine(index);
-            self.send(ShellMsg::ActivateTab { id });
+            self.engine_active = None;
             self.sync_content();
         } else if let Some(tab) = self.active_web_tab() {
             self.send(ShellMsg::Reload { id: tab.id });
@@ -3565,7 +3664,13 @@ impl Browser {
     /// macOS : la page de l'onglet actif, telle que GPUI l'affiche.
     #[cfg(target_os = "macos")]
     pub(crate) fn active_native_page(&self) -> Option<gpui::NativeView> {
-        self.native_pages.get(&self.tabs.get(self.active)?.id).cloned()
+        self.native_page(self.active)
+    }
+
+    /// macOS : la page de l'onglet `index` (celle d'à côté comprise).
+    #[cfg(target_os = "macos")]
+    pub(crate) fn native_page(&self, index: usize) -> Option<gpui::NativeView> {
+        self.native_pages.get(&self.tabs.get(index)?.id).cloned()
     }
 
     /// Remet l'adresse de l'onglet actif dans la barre, sauf si l'utilisateur
@@ -3734,6 +3839,7 @@ impl Render for Browser {
             .on_action(cx.listener(|this, _: &ShowDownloads, window, cx| {
                 this.on_shortcut(Shortcut::ShowDownloads, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &ToggleReader, window, cx| this.toggle_reader(window, cx)))
             .on_action(cx.listener(|this, _: &DismissOverlay, _, cx| {
                 if this.overlay.is_some() {
                     this.close_overlay(cx);

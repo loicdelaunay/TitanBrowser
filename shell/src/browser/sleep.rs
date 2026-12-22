@@ -160,6 +160,7 @@ impl Browser {
                 index,
                 idle: now.saturating_duration_since(tab.last_active),
                 protected: index == self.active
+                    || self.beside_index() == Some(index)
                     || tab.content != TabContent::Web
                     || !tab.in_engine
                     || tab.keep_awake

@@ -358,6 +358,7 @@ impl Default for HomeSettings {
 }
 
 pub use titanfox_pages::dark::DarkModeSettings;
+pub use titanfox_pages::reader::{ReaderLook, ReaderSettings, ReaderTheme};
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
@@ -498,6 +499,34 @@ pub struct Settings {
     /// Conservation de l'historique, en jours (0 : sans limite) ; au-delà,
     /// les pages sont oubliées, sur les autres appareils aussi.
     pub history_retention_days: u32,
+    /// Mode lecture : présentation, sites toujours ouverts ainsi.
+    pub reader: ReaderSettings,
+    /// Traduction des pages, faite sur l'ordinateur.
+    pub translate: TranslateSettings,
+    /// Gestionnaire de mots de passe (le coffre est à part, chiffré).
+    pub passwords: crate::passwords::PasswordSettings,
+}
+
+/// Traduction des pages (voir `browser/translate.rs`). Langues : codes des modèles (`en`, `zh-Hans`).
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct TranslateSettings {
+    /// Icône dans la barre d'adresse quand la page est dans une autre langue.
+    pub suggest: bool,
+    /// Langue de l'utilisateur.
+    pub target: String,
+    /// Langues traduites sans demander.
+    pub always: Vec<String>,
+    /// Langues jamais proposées.
+    pub never: Vec<String>,
+    /// Sites où rien n'est proposé ni traduit.
+    pub never_sites: Vec<String>,
+}
+
+impl Default for TranslateSettings {
+    fn default() -> Self {
+        Self { suggest: true, target: "fr".to_owned(), always: Vec::new(), never: Vec::new(), never_sites: Vec::new() }
+    }
 }
 
 impl Default for Settings {
@@ -576,6 +605,9 @@ impl Default for Settings {
             dark_mode: DarkModeSettings::default(),
             sync: SyncSettings::default(),
             history_retention_days: crate::store::DEFAULT_HISTORY_RETENTION_DAYS,
+            reader: ReaderSettings::default(),
+            translate: TranslateSettings::default(),
+            passwords: crate::passwords::PasswordSettings::default(),
         }
     }
 }
@@ -712,6 +744,7 @@ mod tests {
         let file = SettingsFile::load(&dir);
         assert_eq!(file.settings.tab_layout, TabLayout::Vertical);
         assert_eq!(file.settings.search_engine, SearchEngine::DuckDuckGo);
+        assert_eq!(file.settings.reader, ReaderSettings::default());
         fs::remove_dir_all(dir).unwrap();
     }
 

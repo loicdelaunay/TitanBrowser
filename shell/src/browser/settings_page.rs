@@ -169,7 +169,11 @@ impl Browser {
         vec![
             Category { title: "Apparence", icon: Icon::Palette, blocks: vec![self.appearance_block(&theme, cx)] },
             Category { title: "Onglets", icon: Icon::Tab, blocks: vec![self.tabs_block(&theme, cx)] },
-            Category { title: "Navigation", icon: Icon::SwipeVertical, blocks: vec![self.navigation_block(&theme, cx)] },
+            Category {
+                title: "Navigation",
+                icon: Icon::SwipeVertical,
+                blocks: vec![self.navigation_block(&theme, cx), self.reader_block(&theme, cx), self.translate_block(&theme, cx)],
+            },
             Category { title: "Moteur de rendu", icon: Icon::Web, blocks: vec![self.engine_block(&theme, cx)] },
             Category {
                 title: "Recherche",
@@ -220,6 +224,7 @@ impl Browser {
                     self.privacy_shields_block(&theme, window, cx),
                     self.blocker_block(&theme, cx),
                     self.permissions_block(&theme, cx),
+                    self.passwords_block(&theme, cx),
                 ],
             },
             Category {

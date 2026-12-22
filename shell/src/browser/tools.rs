@@ -23,6 +23,8 @@ pub(super) enum Pending {
     Inspector(super::inspector::Query),
     /// Recherche dans la page.
     Find,
+    /// Mode lecture.
+    Reader(super::reader::Query),
 }
 
 impl Browser {
@@ -81,6 +83,7 @@ impl Browser {
             Some(Pending::PageInfo) => self.on_page_info(result, window, cx),
             Some(Pending::Inspector(query)) => self.on_inspector_result(query, result, cx),
             Some(Pending::Find) => self.on_find_result(result, cx),
+            Some(Pending::Reader(query)) => self.on_reader_result(query, result, cx),
             None => {},
         }
     }
@@ -95,7 +98,7 @@ impl Browser {
                         dialog.fail(reason.to_owned());
                     }
                 },
-                Pending::Inspector(_) | Pending::Find => {},
+                Pending::Inspector(_) | Pending::Find | Pending::Reader(_) => {},
             }
         }
         cx.notify();
@@ -192,6 +195,7 @@ impl Browser {
                     "adblock_enabled": self.settings().adblock_enabled,
                     "adblock_rules": self.adblock_rules,
                     "tab_layout": self.settings().tab_layout,
+                    "beside": self.beside_index().map(|index| self.tabs[index].id),
                     "dark": Theme::get(cx).dark,
                     "tab_count": self.tabs.len(),
                     "active_tab": self.tab_json(self.active),
@@ -263,6 +267,18 @@ impl Browser {
             "open_private_window" => {
                 let urls = args.get("url").and_then(Value::as_str).map(|url| vec![url.to_owned()]).unwrap_or_default();
                 crate::open_private_window(urls, cx);
+            },
+            "split_tab" => {
+                let active = self.tabs[self.active].id;
+                match args.get("id").and_then(Value::as_u64) {
+                    Some(id) => self.split_tabs(active, id, active, window, cx),
+                    None => self.unsplit(active, cx),
+                }
+            },
+            "translate_page" => {
+                let index = self.target_tab(args)?;
+                let id = self.tabs[index].id;
+                self.translate_from_tool(id, args.get("original").and_then(Value::as_bool).unwrap_or(false), cx)?;
             },
             "shortcut" => {
                 let name = args.get("name").cloned().ok_or("paramètre « name » manquant")?;

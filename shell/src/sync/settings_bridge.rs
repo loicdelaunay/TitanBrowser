@@ -44,6 +44,8 @@ pub const SHARED_SETTINGS: &[&str] = &[
     "dark_mode",
     "clear_cache_on_exit",
     "history_retention_days",
+    "reader",
+    "translate",
 ];
 
 /// Les réglages du profil de bureau.
