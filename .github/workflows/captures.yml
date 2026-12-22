@@ -1,0 +1,45 @@
+name: Captures
+
+# Captures du README, prises sur la version publiée, sous un vrai Windows.
+# Le résultat est à télécharger et à trier : rien n'est ajouté au dépôt.
+on:
+  push:
+    branches: [develop]
+    paths: ["tools/captures/**", ".github/workflows/captures.yml"]
+  workflow_dispatch:
+    inputs:
+      scenes:
+        description: "Scènes, séparées par des virgules (vide : toutes)"
+        default: ""
+
+concurrency:
+  group: captures
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  captures:
+    name: Windows
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dernière version publiée
+        run: |
+          gh release download -p TitanFox-windows-x64.zip
+          7z x TitanFox-windows-x64.zip -oversion > /dev/null
+      - name: Captures
+        run: node tools/captures/captures.mjs version/TitanFox/titanfox.exe captures "${{ inputs.scenes }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: captures
+          path: captures
+          if-no-files-found: ignore
