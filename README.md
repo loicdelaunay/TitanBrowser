@@ -162,20 +162,17 @@ De petits modules propres à TitanFox, à installer depuis *Réglages › Addons
 
 ## 8. Un accueil utile, une recherche qui trouve
 
-<table>
-  <tr>
-    <td width="50%"><img src="docs/screenshots/accueil.webp" alt="Page d'accueil : applications, météo, accès rapides, horloge, tâches"></td>
-    <td width="50%"><img src="docs/screenshots/recherche.webp" alt="Barre d'adresse proposant une application installée"></td>
-  </tr>
-  <tr>
-    <td align="center"><sub>Accueil</sub></td>
-    <td align="center"><sub>Recherche</sub></td>
-  </tr>
-</table>
+<p align="center">
+  <img src="docs/screenshots/accueil.webp" alt="Page d'accueil : applications, météo, accès rapides, horloge, tâches" width="92%">
+</p>
 
 - **Accueil** : applications, météo, accès rapides, horloge, tâches. Chaque carte se retire.
 - **Applications web** : un site devient une application, avec son icône dans la barre des tâches, le bloqueur et vos extensions. Elle s'ouvre depuis l'accueil ou la barre d'adresse.
 - **Barre d'adresse** : historique, favoris, onglets ouverts, applications et fichiers de l'ordinateur (collez un chemin).
+
+<p align="center">
+  <img src="docs/screenshots/recherche.webp" alt="Barre d'adresse proposant un site, une application installée et une recherche" width="92%">
+</p>
 
 > **Ailleurs** : Edge, Firefox et Brave affichent d'office des actualités, des raccourcis ou des images sponsorisés. L'accueil de TitanFox n'en a aucun.
 
