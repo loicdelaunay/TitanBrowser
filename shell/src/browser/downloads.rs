@@ -9,9 +9,12 @@ use gpui::{
     Anchor, Bounds, ClickEvent, Context, Div, PathPromptOptions, Pixels, Stateful, Window, canvas, div, point,
     prelude::*, px, relative,
 };
-use titanfox_downloads::{DownloadInfo, HttpRequest, Kind, Manager, State, TorrentSource};
+use serde_json::{Value, json};
+use titanfox_addons::{MediaAsk, Reply};
+use titanfox_downloads::{DownloadInfo, HttpRequest, Kind, Manager, MediaRequest, State, TorrentSource};
 
 use super::Browser;
+use super::TabId;
 use super::overlay::OverlayKind;
 use super::settings_page::human_size;
 use crate::assets::Icon;
@@ -39,6 +42,9 @@ fn human_duration(seconds: u64) -> String {
 
 /// Ligne d'état : taille, vitesse, temps restant ou fin.
 fn status_line(info: &DownloadInfo) -> String {
+    if let (State::Running, Some(stage)) = (&info.state, &info.stage) {
+        return if stage.fraction > 0. { format!("{} · {} %", stage.label, (stage.fraction * 100.) as u32) } else { format!("{}…", stage.label) };
+    }
     let size = match info.total {
         Some(total) => format!("{} sur {}", human_size(info.received), human_size(total)),
         None => human_size(info.received),
@@ -73,6 +79,9 @@ fn status_line(info: &DownloadInfo) -> String {
 }
 
 fn progress(info: &DownloadInfo) -> Option<f32> {
+    if let Some(stage) = &info.stage {
+        return Some(stage.fraction.clamp(0., 1.));
+    }
     let total = info.total.filter(|total| *total > 0)?;
     Some((info.received as f32 / total as f32).clamp(0., 1.))
 }
@@ -102,6 +111,57 @@ impl Browser {
         self.downloads_seen = true;
         self.open_downloads_panel(window, cx);
         cx.notify();
+    }
+
+    /// Un addon demande les qualités d'une vidéo, ou son téléchargement.
+    pub(super) fn on_addon_media(&mut self, id: TabId, ask: MediaAsk, reply: Reply, window: &Window, cx: &mut Context<Self>) {
+        let manager = manager(cx);
+        match ask {
+            MediaAsk::Status => {
+                let (ready, received, total) = manager.media_status();
+                self.run_in_page(id, reply.script(Ok(json!({ "ready": ready, "received": received, "total": total }))));
+            },
+            MediaAsk::Info { url } => {
+                cx.spawn(async move |this, cx| {
+                    let found = cx.background_executor().spawn(async move { manager.media_info(&url) }).await;
+                    let _ = this.update(cx, |this, _| this.run_in_page(id, reply.script(found)));
+                })
+                .detach();
+            },
+            MediaAsk::Download { url, mut value } => {
+                value["url"] = Value::String(url);
+                // Le dossier ne se choisit jamais depuis une page.
+                value["dir"] = Value::Null;
+                let request = serde_json::from_value::<MediaRequest>(value).map_err(|error| format!("demande illisible : {error}"));
+                let request = match request.and_then(|request| request.check().map(|()| request)) {
+                    Ok(request) => request,
+                    Err(error) => return self.run_in_page(id, reply.script(Err(error))),
+                };
+                if !self.settings().download_ask {
+                    let added = manager.add_media(request).map(|id| json!(id));
+                    self.run_in_page(id, reply.script(added));
+                    self.downloads_seen = true;
+                    self.open_downloads_panel(window, cx);
+                    cx.notify();
+                    return;
+                }
+                // « Toujours demander où enregistrer » : le nom vient de la vidéo, seul le dossier se choisit.
+                let receiver = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Enregistrer ici".into()) });
+                cx.spawn(async move |this, cx| {
+                    let folder = receiver.await.ok().and_then(Result::ok).flatten().and_then(|paths| paths.into_iter().next());
+                    let _ = this.update(cx, |this, cx| {
+                        let added = match folder {
+                            Some(dir) => manager.add_media(MediaRequest { dir: Some(dir), ..request }).map(|id| json!(id)),
+                            None => Err("téléchargement annulé".into()),
+                        };
+                        this.downloads_seen |= added.is_ok();
+                        this.run_in_page(id, reply.script(added));
+                        cx.notify();
+                    });
+                })
+                .detach();
+            },
+        }
     }
 
     /// Demande où enregistrer le fichier, puis le télécharge là (rien si on annule).
@@ -277,6 +337,7 @@ impl Browser {
         let finished = matches!(info.state, State::Completed | State::Seeding);
         let glyph = match info.kind {
             Kind::Torrent => Icon::Sensors,
+            Kind::Media => Icon::PlayArrow,
             Kind::Http if info.name.to_ascii_lowercase().ends_with(".pdf") => Icon::Pdf,
             Kind::Http => Icon::Description,
         };
@@ -287,7 +348,7 @@ impl Browser {
         let bar = (!finished).then(|| {
             let mut bar = div().relative().w_full().h(px(6.)).rounded_full().overflow_hidden().bg(theme.surface_container_highest);
             let fill = if matches!(info.state, State::Running) { theme.primary } else { theme.outline };
-            match (info.total, info.segments.is_empty()) {
+            match (info.total, info.segments.is_empty() || info.stage.is_some()) {
                 (Some(total), false) if total > 0 => {
                     for (start, end, received) in &info.segments {
                         let left = *start as f32 / total as f32;
@@ -364,7 +425,7 @@ impl Browser {
             .gap(sp(12.))
             .rounded(shape::SMALL)
             .hover(move |style| style.bg(hover))
-            .when(finished && info.kind == Kind::Http, |row| {
+            .when(finished && info.kind != Kind::Torrent, |row| {
                 row.cursor_pointer().on_click(move |_: &ClickEvent, _, _| platform::open_file(&open))
             })
             .child(icon(glyph, ic(if compact { 22. } else { 28. }), theme.on_surface_variant))
@@ -501,6 +562,7 @@ mod tests {
             speed,
             state,
             segments: Vec::new(),
+            stage: None,
             peers: None,
             uploaded: None,
             created_at: 0,
@@ -515,6 +577,9 @@ mod tests {
         assert!(running.contains("1,0 Mo/s") && running.contains("9 s restantes"), "{running}");
         assert!(status_line(&info(State::Paused, 0, None, 0)).starts_with("En pause"));
         assert_eq!(status_line(&info(State::Failed("404".into()), 0, None, 0)), "Échec : 404");
+        let converting = DownloadInfo { stage: Some(titanfox_downloads::Stage { label: "Conversion en MP3".into(), fraction: 0.43 }), ..info(State::Running, 5, Some(5), 0) };
+        assert_eq!(status_line(&converting), "Conversion en MP3 · 43 %");
+        assert_eq!(progress(&converting), Some(0.43));
         assert_eq!(human_duration(3725), "1 h 02 min");
         assert_eq!(human_duration(75), "1 min 15 s");
     }

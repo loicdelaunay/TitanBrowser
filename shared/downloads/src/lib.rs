@@ -3,12 +3,17 @@
 //! - HTTP : segments parallèles (plages HTTP), reprise après pause ou redémarrage,
 //!   nouvelles tentatives, file d'attente bornée (`max_concurrent`).
 //! - Torrents : librqbit, sur un runtime tokio créé à la demande.
+//! - Vidéos et musiques des sites (ordinateur) : yt-dlp et ffmpeg, voir `media.rs`.
 //!
 //! L'état est enregistré dans `state_dir/downloads.json`.
 
 mod http;
+#[cfg(not(target_os = "android"))]
+mod media;
 mod names;
 mod state;
+#[cfg(not(target_os = "android"))]
+mod tools;
 mod torrent;
 
 use std::collections::VecDeque;
@@ -21,6 +26,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(not(target_os = "android"))]
+pub use crate::media::{Compression, MediaRequest, Output};
+/// Sans objet sur Android.
+#[cfg(target_os = "android")]
+pub type MediaRequest = serde_json::Value;
+
 use crate::state::{SavedDownload, SavedFile, SavedSource, Segment};
 
 /// Identifiant d'un téléchargement.
@@ -31,6 +42,16 @@ pub type DownloadId = u64;
 pub enum Kind {
     Http,
     Torrent,
+    /// Vidéo ou musique d'un site, convertie.
+    Media,
+}
+
+/// Étape sans octets à compter (installation, conversion).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stage {
+    pub label: String,
+    /// De 0 à 1.
+    pub fraction: f32,
 }
 
 /// État d'un téléchargement.
@@ -80,6 +101,8 @@ pub struct DownloadInfo {
     pub state: State,
     /// (début, fin exclusive, octets reçus du segment).
     pub segments: Vec<(u64, u64, u64)>,
+    /// Étape en cours, quand ce n'est pas la réception du fichier.
+    pub stage: Option<Stage>,
     pub peers: Option<u32>,
     pub uploaded: Option<u64>,
     /// Horodatage Unix (secondes).
@@ -115,6 +138,8 @@ pub(crate) struct JobData {
     pub resumable: bool,
     pub created_at: i64,
     pub request: HttpRequest,
+    pub media: Option<MediaRequest>,
+    pub stage: Option<Stage>,
     pub torrent: Option<torrent::TorrentData>,
     /// Octets reçus (torrents ; pour HTTP on additionne les segments).
     pub received: u64,
@@ -142,6 +167,8 @@ impl JobData {
             resumable: false,
             created_at: now_unix(),
             request: HttpRequest::default(),
+            media: None,
+            stage: None,
             torrent: None,
             received: 0,
             uploaded: None,
@@ -157,7 +184,7 @@ impl JobData {
     pub(crate) fn received_total(&self, kind: Kind) -> u64 {
         match kind {
             Kind::Http => self.segments.iter().map(|s| s.received).sum(),
-            Kind::Torrent => self.received,
+            Kind::Torrent | Kind::Media => self.received,
         }
     }
 
@@ -187,6 +214,8 @@ pub(crate) struct Inner {
     save_lock: Mutex<()>,
     ticker: Mutex<Option<JoinHandle<()>>>,
     engine: Mutex<Option<torrent::Engine>>,
+    #[cfg(not(target_os = "android"))]
+    tools: tools::Installer,
 }
 
 /// Gestionnaire de téléchargements (clonable, partageable entre threads).
@@ -207,6 +236,8 @@ impl Manager {
             jobs.push(Arc::new(job_from_saved(s)));
         }
         let inner = Arc::new(Inner {
+            #[cfg(not(target_os = "android"))]
+            tools: tools::Installer::new(&state_dir),
             state_dir,
             config: Mutex::new(Config { default_dir, max_segments: 8, max_concurrent: 3 }),
             jobs: Mutex::new(jobs),
@@ -297,6 +328,49 @@ impl Manager {
         id
     }
 
+    /// Les vidéos des sites se téléchargent-elles sur ce système ?
+    pub fn media_supported() -> bool {
+        #[cfg(not(target_os = "android"))]
+        return tools::Installer::supported();
+        #[cfg(target_os = "android")]
+        false
+    }
+
+    /// Outils des vidéos : prêts, octets reçus et attendus de leur installation.
+    #[cfg(not(target_os = "android"))]
+    pub fn media_status(&self) -> (bool, u64, u64) {
+        let (received, total) = self.inner.tools.progress();
+        (self.inner.tools.is_ready(), received, total)
+    }
+
+    /// Qualités proposées pour une vidéo. Bloquant ; installe les outils la première fois.
+    #[cfg(not(target_os = "android"))]
+    pub fn media_info(&self, url: &str) -> Result<serde_json::Value, String> {
+        if !url::Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https")) {
+            return Err("adresse de vidéo refusée".into());
+        }
+        let tools = self.inner.tools.ensure(false)?;
+        media::probe(&tools, url).or_else(|reason| {
+            // Les sites changent : une version plus récente de yt-dlp répare souvent.
+            let newer = if media::is_final(&reason) { None } else { self.inner.tools.ensure(true).ok() };
+            newer.filter(|newer| newer.version != tools.version).map_or(Err(reason), |newer| media::probe(&newer, url))
+        })
+    }
+
+    /// Ajoute une vidéo ou une musique à convertir.
+    #[cfg(not(target_os = "android"))]
+    pub fn add_media(&self, request: MediaRequest) -> Result<DownloadId, String> {
+        request.check()?;
+        let id = self.inner.next_id.fetch_add(1, Ordering::SeqCst);
+        let mut data = JobData::new(request.url.clone(), request.file_name(&request.title), State::Queued);
+        data.resumable = true;
+        data.media = Some(request);
+        lock(&self.inner.jobs).push(Arc::new(Job { id, kind: Kind::Media, data: Mutex::new(data) }));
+        self.inner.dirty.store(true, Ordering::SeqCst);
+        self.inner.schedule();
+        Ok(id)
+    }
+
     /// Met en pause (la progression est conservée).
     pub fn pause(&self, id: DownloadId) {
         let Some(job) = self.inner.find(id) else { return };
@@ -320,7 +394,7 @@ impl Manager {
     pub fn resume(&self, id: DownloadId) {
         let Some(job) = self.inner.find(id) else { return };
         match job.kind {
-            Kind::Http => {
+            Kind::Http | Kind::Media => {
                 let mut d = lock(&job.data);
                 if !matches!(d.state, State::Paused | State::Failed(_)) {
                     return;
@@ -377,6 +451,16 @@ impl Manager {
                     } else if d.workers == 0 {
                         let _ = fs::remove_file(names::part_path(&d.path));
                     }
+                }
+                drop(d);
+            }
+            Kind::Media => {
+                if d.state == State::Completed {
+                    if delete_files {
+                        let _ = fs::remove_file(&d.path);
+                    }
+                } else if d.workers == 0 {
+                    let _ = fs::remove_dir_all(self.inner.state_dir.join("media").join(id.to_string()));
                 }
                 drop(d);
             }
@@ -476,7 +560,7 @@ fn info(job: &Job) -> DownloadInfo {
                 (s.start, end, s.received)
             })
             .collect(),
-        Kind::Torrent => d.total.map(|t| vec![(0, t, received.min(t))]).unwrap_or_default(),
+        Kind::Torrent | Kind::Media => d.total.map(|t| vec![(0, t, received.min(t))]).unwrap_or_default(),
     };
     let speed = if matches!(d.state, State::Running | State::Seeding) { d.speed } else { 0 };
     DownloadInfo {
@@ -490,6 +574,7 @@ fn info(job: &Job) -> DownloadInfo {
         speed,
         state: d.state.clone(),
         segments,
+        stage: d.stage.clone(),
         peers: d.peers,
         uploaded: d.uploaded,
         created_at: d.created_at,
@@ -514,7 +599,8 @@ fn job_from_saved(s: SavedDownload) -> Job {
         filename: s.filename,
         dir: s.dir.clone(),
     };
-    if s.kind == Kind::Http && data.state == State::Running {
+    data.media = s.media;
+    if s.kind != Kind::Torrent && data.state == State::Running {
         data.state = State::Queued;
     }
     if let (Kind::Torrent, Some(src)) = (s.kind, s.torrent_source) {
@@ -547,6 +633,7 @@ fn saved_from_job(job: &Job) -> SavedDownload {
         filename: d.request.filename.clone(),
         dir,
         torrent_source,
+        media: d.media.clone(),
         received: d.received,
         uploaded: d.uploaded,
     }
@@ -593,7 +680,7 @@ impl Inner {
                 d.speed = 0;
                 continue;
             }
-            let received = d.received_total(Kind::Http);
+            let received = d.received_total(job.kind);
             d.samples.push_back((now, received));
             while d.samples.len() > 2 && now.duration_since(d.samples[0].0) > Duration::from_millis(2000) {
                 d.samples.pop_front();
@@ -615,7 +702,7 @@ impl Inner {
             let c = lock(&self.config);
             (c.max_concurrent, c.max_segments, c.default_dir.clone())
         };
-        let jobs: Vec<Arc<Job>> = self.snapshot().into_iter().filter(|j| j.kind == Kind::Http).collect();
+        let jobs: Vec<Arc<Job>> = self.snapshot().into_iter().filter(|j| j.kind != Kind::Torrent).collect();
         let mut running = jobs.iter().filter(|j| lock(&j.data).state == State::Running).count();
         for job in jobs {
             if running >= max {
@@ -633,6 +720,19 @@ impl Inner {
                 d.samples.clear();
             }
             running += 1;
+            #[cfg(not(target_os = "android"))]
+            if job.kind == Kind::Media {
+                let ctx = media::Ctx {
+                    job: job.clone(),
+                    stop,
+                    inner: Arc::downgrade(self),
+                    default_dir: default_dir.clone(),
+                    state_dir: self.state_dir.clone(),
+                };
+                let spawned = thread::Builder::new().name(format!("tf-media-{}", job.id)).spawn(move || media::run(ctx));
+                self.check_spawned(&job, spawned, &mut running);
+                continue;
+            }
             let ctx = http::Ctx {
                 job: job.clone(),
                 stop,
@@ -642,15 +742,19 @@ impl Inner {
                 default_dir: default_dir.clone(),
             };
             let spawned = thread::Builder::new().name(format!("tf-dl-{}", job.id)).spawn(move || http::run(ctx));
-            if let Err(e) = spawned {
-                let mut d = lock(&job.data);
-                d.workers = d.workers.saturating_sub(1);
-                d.run = None;
-                d.state = State::Failed(format!("Impossible de démarrer le téléchargement : {e}"));
-                running -= 1;
-            }
-            self.dirty.store(true, Ordering::SeqCst);
+            self.check_spawned(&job, spawned, &mut running);
         }
+    }
+
+    fn check_spawned(&self, job: &Job, spawned: std::io::Result<JoinHandle<()>>, running: &mut usize) {
+        if let Err(e) = spawned {
+            let mut d = lock(&job.data);
+            d.workers = d.workers.saturating_sub(1);
+            d.run = None;
+            d.state = State::Failed(format!("Impossible de démarrer le téléchargement : {e}"));
+            *running -= 1;
+        }
+        self.dirty.store(true, Ordering::SeqCst);
     }
 
     /// Réserve un chemin final libre (disque et autres téléchargements) et l'attribue au job.

@@ -22,7 +22,7 @@ use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-pub use host::{Action, FetchRequest, MESSAGE_PREFIX, Storage};
+pub use host::{Action, FetchRequest, MESSAGE_PREFIX, MediaAsk, Reply, Storage};
 pub use install::{install, pack_folder, remove};
 pub use manifest::{Manifest, Setting, SettingKind};
 
@@ -261,6 +261,7 @@ impl Registry {
         let data = json!({
             "id": manifest.id, "name": manifest.name, "version": manifest.version, "token": active.token, "door": active.door,
             "platform": self.context.platform, "app": self.context.app, "private": self.context.private,
+            "media": manifest.permissions.contains(&manifest::Permission::Media) && self.context.platform != "android",
             "pages": pages, "settings": settings, "values": active.values, "commands": commands,
         });
         let code: Vec<String> = manifest

@@ -179,6 +179,8 @@ impl Addons {
             Action::SaveSetting { addon, key, value } => AddonAction::SaveSetting { addon, key, value: value.to_string() },
             Action::OpenTab(url) => AddonAction::OpenTab { url },
             Action::Toast(text) => AddonAction::Toast { text },
+            // yt-dlp et ffmpeg ne peuvent pas être lancés par une application Android.
+            Action::Media { reply, .. } => AddonAction::Run { script: reply.script(Err("téléchargement de vidéos indisponible sur Android".into())) },
             Action::Ignore => AddonAction::Nothing,
         }
     }

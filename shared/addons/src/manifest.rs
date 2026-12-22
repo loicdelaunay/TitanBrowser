@@ -45,9 +45,19 @@ pub struct Manifest {
     /// Comportement du navigateur sur certains sites.
     #[serde(default)]
     pub sites: Vec<SiteOptions>,
+    /// Fonctions du navigateur à demander : `media` (`titan.media`).
+    #[serde(default)]
+    pub permissions: Vec<Permission>,
     /// Réglages du navigateur imposés tant que l'addon est actif (ordinateur).
     #[serde(default)]
     pub browser: Map<String, Value>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Permission {
+    /// Télécharger et convertir les vidéos des sites de l'addon.
+    Media,
 }
 
 #[derive(Clone, Debug, Deserialize)]

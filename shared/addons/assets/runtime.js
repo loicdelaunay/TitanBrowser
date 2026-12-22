@@ -394,6 +394,16 @@ function titanfoxAddon(D, code) {
       const answer = await ask({ m: 'fetch', url: String(address), method: options.method || 'GET', headers: options.headers || {}, body: options.body ?? null }, 40);
       return { ok: answer.status >= 200 && answer.status < 300, status: answer.status, url: answer.url, text: async () => answer.body, json: async () => native.parse(answer.body) };
     },
+    /** Vidéos des sites de l'addon, sur ordinateur (`"permissions": ["media"]`). */
+    media: Object.freeze({
+      available: !!D.media && top,
+      /** `{ ready, received, total }` : outils prêts, ou avancement de leur installation. */
+      status: () => ask({ m: 'media_status' }),
+      /** Qualités proposées ; installe les outils la première fois (≈ 100 Mo). */
+      info: (address) => ask({ m: 'media_info', url: absolute(address) }, 1800),
+      /** Ajoute aux téléchargements : `{ title, output }`, voir README-IA.md. */
+      download: (address, { title = '', output }) => ask({ m: 'media_download', url: absolute(address), value: { title, output } }, 600),
+    }),
     commands: Object.freeze({ on(id, fn) { handlers.set(id, fn); return () => handlers.delete(id); } }),
     browser: Object.freeze({
       openTab: (address) => { send({ m: 'tab', url: absolute(address) }); },
