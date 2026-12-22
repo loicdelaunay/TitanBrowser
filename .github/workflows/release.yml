@@ -165,6 +165,12 @@ jobs:
           Copy-Item target/release/titanfox.exe, target/release/titanfox-engine.exe, target/release/titanfox-webview.exe, README.md, README_TECHNICAL.md, CHANGELOG.md dist/TitanFox/
           Compress-Archive -Path dist/TitanFox -DestinationPath TitanFox-windows-x64.zip
 
+      # Dernier contrôle avant publication : cette version s'ouvre plusieurs
+      # fois et affiche une page à chaque fois. Rien n'est publié sinon.
+      - name: Essai du navigateur
+        timeout-minutes: 15
+        run: node tools/bench/essai.mjs dist/TitanFox/titanfox.exe 60
+
       - uses: actions/upload-artifact@v4
         with:
           name: titanfox-windows

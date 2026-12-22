@@ -108,6 +108,21 @@ jobs:
           path: dist/TitanFox
           if-no-files-found: error
 
+      # Pour lire une pile d'appels (voir `tools/bench/essai.mjs`).
+      - uses: actions/upload-artifact@v4
+        with:
+          name: symboles-windows
+          path: |
+            target/release/titanfox.pdb
+            target/release/titanfox_webview.pdb
+          if-no-files-found: warn
+
+      # Les tests ne lancent pas le navigateur : ici il s'ouvre vraiment,
+      # plusieurs fois, et doit afficher une page à chaque fois.
+      - name: Essai du navigateur
+        timeout-minutes: 15
+        run: node tools/bench/essai.mjs dist/TitanFox/titanfox.exe 60
+
   server:
     name: Serveur de synchronisation
     runs-on: ubuntu-latest

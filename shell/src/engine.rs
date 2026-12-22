@@ -106,7 +106,7 @@ impl Engine {
                     Some(status.to_string())
                 };
                 let reason = match connect(&listener, &token, exited) {
-                    Ok(stream) => serve(stream, outgoing_rx, &events_tx),
+                    Ok(reader) => serve(reader, outgoing_rx, &events_tx),
                     Err(error) => format!("{error:#}"),
                 };
                 let _ = events_tx.unbounded_send(EngineEvent::Exited(reason));
@@ -228,7 +228,10 @@ pub(crate) fn random_token() -> String {
 /// Attend la connexion du moteur et vérifie son jeton. Une connexion qui ne
 /// présente pas le bon jeton est fermée et l'attente continue.
 /// `exited` renvoie le code de sortie du moteur s'il s'est déjà arrêté.
-fn connect(listener: &TcpListener, token: &str, exited: impl Fn() -> Option<String>) -> Result<TcpStream> {
+///
+/// Renvoie le lecteur qui a lu le message de bienvenue : son tampon peut
+/// déjà contenir les messages suivants.
+fn connect(listener: &TcpListener, token: &str, exited: impl Fn() -> Option<String>) -> Result<BufReader<TcpStream>> {
     listener.set_nonblocking(true)?;
     let deadline = Instant::now() + CONNECT_TIMEOUT;
     loop {
@@ -236,12 +239,12 @@ fn connect(listener: &TcpListener, token: &str, exited: impl Fn() -> Option<Stri
             Ok((stream, peer)) if peer.ip().is_loopback() => {
                 stream.set_nonblocking(false)?;
                 stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-                let mut reader = BufReader::new(stream.try_clone()?);
+                let mut reader = BufReader::new(stream);
                 let hello = read_msg::<_, EngineMsg>(&mut reader);
                 if matches!(&hello, Ok(Some(EngineMsg::Hello { token: t, .. })) if t == token) {
-                    stream.set_read_timeout(None)?;
-                    stream.set_nodelay(true).ok();
-                    return Ok(stream);
+                    reader.get_ref().set_read_timeout(None)?;
+                    reader.get_ref().set_nodelay(true).ok();
+                    return Ok(reader);
                 }
                 log::warn!("connexion locale refusée : jeton absent ou incorrect");
             },
@@ -262,11 +265,11 @@ fn connect(listener: &TcpListener, token: &str, exited: impl Fn() -> Option<Stri
 /// Relaie les messages dans les deux sens jusqu'à la fermeture de la
 /// connexion. Renvoie la raison de l'arrêt.
 fn serve(
-    stream: TcpStream,
+    mut reader: BufReader<TcpStream>,
     outgoing: Receiver<ShellMsg>,
     events: &UnboundedSender<EngineEvent>,
 ) -> String {
-    match stream.try_clone() {
+    match reader.get_ref().try_clone() {
         Ok(write_half) => {
             let spawned = thread::Builder::new().name("titanfox-engine-out".into()).spawn(move || {
                 let mut writer = BufWriter::new(write_half);
@@ -284,7 +287,6 @@ fn serve(
         Err(error) => return format!("connexion au moteur : {error}"),
     }
 
-    let mut reader = BufReader::new(stream);
     loop {
         match read_msg::<_, EngineMsg>(&mut reader) {
             Ok(Some(msg)) => {
@@ -304,6 +306,27 @@ fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Le moteur annonce souvent qu'il est prêt dans le même paquet que son
+    /// message de bienvenue : perdu, l'interface l'attendait indéfiniment.
+    #[test]
+    fn messages_sent_with_the_greeting_are_not_lost() {
+        use std::io::Write;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut packet = Vec::new();
+        write_msg(&mut packet, &EngineMsg::Hello { token: "jeton".into(), pid: 1 }).unwrap();
+        write_msg(&mut packet, &EngineMsg::Ready { gpu: String::new(), engine: "essai".into(), native_ui: true }).unwrap();
+        let mut client = TcpStream::connect(address).unwrap();
+        client.write_all(&packet).unwrap();
+        drop(client);
+
+        let connection = connect(&listener, "jeton", || None).unwrap();
+        let (events, mut received) = unbounded();
+        let (_outgoing, orders) = mpsc::channel();
+        serve(connection, orders, &events);
+        assert!(matches!(received.try_recv(), Ok(EngineEvent::Msg(EngineMsg::Ready { .. }))));
+    }
 
     #[test]
     fn tokens_are_long_and_differ() {

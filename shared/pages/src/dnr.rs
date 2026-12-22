@@ -838,28 +838,16 @@ function envoyer() {
   attente.clear();
 }
 
-function noter(onglet, url) {
-  if (onglet < 0) return;
-  let hote = '';
-  try { hote = new URL(url).hostname; } catch (_) {}
-  const hotes = attente.get(onglet) || [];
-  if (hotes.length < 500) hotes.push(hote);
-  attente.set(onglet, hotes);
-  if (!minuteur) minuteur = setTimeout(envoyer, 300);
-}
-
-// `onErrorOccurred` n'est émis que pour les requêtes en échec. À défaut,
-// `onRuleMatchedDebug`, émis pour chaque règle appliquée : l'en-tête Sec-GPC
-// en fait un message par requête de chaque page, bien plus coûteux.
-const echecs = chrome.webRequest && chrome.webRequest.onErrorOccurred;
 const debogage = chrome.declarativeNetRequest && chrome.declarativeNetRequest.onRuleMatchedDebug;
-if (echecs) {
-  echecs.addListener(({ tabId, url, error }) => {
-    if (error === 'net::ERR_BLOCKED_BY_CLIENT') noter(tabId, url);
-  }, { urls: ['<all_urls>'] });
-} else if (debogage) {
+if (debogage) {
   debogage.addListener(({ request, rule }) => {
-    if (estBlocage(rule)) noter(request.tabId, request.url);
+    if (request.tabId < 0 || !estBlocage(rule)) return;
+    let hote = '';
+    try { hote = new URL(request.url).hostname; } catch (_) {}
+    const hotes = attente.get(request.tabId) || [];
+    if (hotes.length < 500) hotes.push(hote);
+    attente.set(request.tabId, hotes);
+    if (!minuteur) minuteur = setTimeout(envoyer, 300);
   });
 }
 "#;
@@ -905,7 +893,7 @@ fn manifest() -> String {
         "version": "1.0",
         "description": "Bloqueur de publicités de TitanFox, appliqué par le moteur (declarativeNetRequest).",
         "key": EXTENSION_KEY,
-        "permissions": ["declarativeNetRequest", "declarativeNetRequestFeedback", "webRequest"],
+        "permissions": ["declarativeNetRequest", "declarativeNetRequestFeedback"],
         "host_permissions": ["<all_urls>"],
         "background": { "service_worker": "background.js" },
         "content_scripts": [{

@@ -15,12 +15,14 @@ démarrage et à chaque requête.
 - Windows : bouton « Forcer (administrateur) » quand une mise à jour ne peut pas s'installer. TitanFox demande les droits à Windows, arrête ses anciens processus, installe, puis se relance sans ces droits.
 
 ### Corrections
+- Windows : au lancement, le moteur pouvait ne jamais démarrer (roue qui tourne sans fin) quand il se déclarait prêt trop vite, surtout sur un PC rapide.
+- Windows : la page en cours de chargement pouvait rester blanche pour toujours quand le bloqueur s'installait ou recevait de nouvelles listes (première page d'une nouvelle installation, notamment).
 - Windows : « Accès refusé » à l'installation d'une mise à jour quand un moteur de la version précédente tournait encore.
 - Une installation qui échoue garde le téléchargement : elle est retentée au lancement suivant.
 
 ### Changements
 - Windows : les listes du bloqueur ne sont plus reconverties à chaque lancement quand elles n'ont pas changé, et une vérification attend la fin du démarrage.
-- Windows : le compteur du bouclier n'écoute plus que les requêtes en échec, au lieu de chaque requête de chaque page.
+- Windows : les en-têtes de confidentialité (Sec-GPC, DNT) ne font plus qu'une règle du bloqueur au lieu de deux.
 
 ## 0.5.14 — 2026-12-21
 
