@@ -310,6 +310,45 @@ class ScreenshotTest {
         shot("phone_dark_settings")
     }
 
+    private fun problem(tab: Tab?, problem: io.github.loicdelaunay.titanfox.browser.PageProblem) {
+        tab!!.problem = problem
+        tab.url = problem.url
+        tab.themeColor = null
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-xxhdpi")
+    fun phone_problem_insecure() {
+        val m = model()
+        problem(m.browser.active, io.github.loicdelaunay.titanfox.browser.PageProblem.insecure("http://exemple.fr/connexion", m.browser.exceptions, false)!!)
+        show(m)
+        shot("phone_problem_insecure")
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-night-xxhdpi")
+    fun phone_problem_offline() {
+        val m = model(AppSettings(themeMode = "dark"))
+        problem(m.browser.active, io.github.loicdelaunay.titanfox.browser.PageProblem.network("https://www.lemonde.fr/", "net::ERR_INTERNET_DISCONNECTED"))
+        show(m)
+        shot("phone_problem_offline")
+    }
+
+    @Test
+    @Config(qualifiers = "w841dp-h701dp-night-xhdpi")
+    fun unfolded_problem_certificate() {
+        val m = model(AppSettings(themeMode = "dark"))
+        problem(
+            m.browser.active,
+            io.github.loicdelaunay.titanfox.browser.PageProblem(
+                io.github.loicdelaunay.titanfox.browser.ProblemKind.CERTIFICATE, "https://nas.exemple.fr:8443/", "ERR_CERT_INVALID",
+                "Son certificat n'est pas signé par une autorité reconnue, ce qui est courant pour une box ou un serveur personnel.", "cert:nas.exemple.fr:ab",
+            ),
+        )
+        show(m)
+        shot("unfolded_problem_certificate")
+    }
+
     @Test
     @Config(qualifiers = "w411dp-h891dp-xxhdpi")
     fun phone_site_sheet() {

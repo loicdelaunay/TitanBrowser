@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""Essai de TitanFox sur un appareil ou un émulateur Android (adb).
+
+    python3 android/essai/essai.py <apk> [dossier des captures]
+
+Les tests ordinaires ne font pas tourner la vraie WebView. Ici l'application
+est installée et ouvre de vraies pages : réseau local, site en http,
+certificat refusé, adresse introuvable, redirection vers un site en http.
+"""
+import http.server
+import re
+import subprocess
+import sys
+import threading
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+APK = sys.argv[1]
+OUT = Path(sys.argv[2] if len(sys.argv) > 2 else "essai-android")
+PACKAGE = "io.github.loicdelaunay.titanfox.debug"
+# L'ordinateur, vu de l'émulateur.
+LOCAL = "http://10.0.2.2:8123"
+CONTINUE = "Continuer quand même"
+
+
+def adb(*args, check=True, **options):
+    return subprocess.run(["adb", *args], check=check, capture_output=True, timeout=120, **options)
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/vers-http":
+            self.send_response(302)
+            self.send_header("Location", "http://example.org/")
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.end_headers()
+        self.wfile.write("<!doctype html><title>Essai</title><h1>Page locale affichée</h1>".encode())
+
+    def log_message(self, *_):
+        pass
+
+
+def nodes():
+    """Textes à l'écran (interface et page) et leur milieu."""
+    adb("shell", "uiautomator", "dump", "/sdcard/ecran.xml", check=False)
+    raw = adb("exec-out", "cat", "/sdcard/ecran.xml", check=False).stdout.decode("utf-8", "replace")
+    try:
+        tree = ET.fromstring(raw[raw.index("<?xml") :])
+    except (ValueError, ET.ParseError):
+        return []
+    found = []
+    for node in tree.iter("node"):
+        bounds = [int(v) for v in re.findall(r"-?\d+", node.get("bounds", ""))]
+        text = node.get("text") or node.get("content-desc")
+        if text and len(bounds) == 4:
+            found.append((text, (bounds[0] + bounds[2]) // 2, (bounds[1] + bounds[3]) // 2))
+    return found
+
+
+def find(text, seen):
+    return next((node for node in seen if text.lower() in node[0].lower()), None)
+
+
+def wait(text, seconds=45):
+    """Attend un texte à l'écran ; renvoie tout ce qui s'y trouve."""
+    end = time.time() + seconds
+    seen = []
+    while time.time() < end:
+        seen = nodes()
+        if find(text, seen):
+            return seen
+        # Fenêtres d'Android qui peuvent couvrir l'application (émulateur lent).
+        for button in ("Wait", "Attendre"):
+            if node := find(button, seen):
+                adb("shell", "input", "tap", str(node[1]), str(node[2]))
+        time.sleep(1.5)
+    raise AssertionError(f"« {text} » absent de l'écran, qui montre : {[n[0][:60] for n in seen]}")
+
+
+def tap(text):
+    node = find(text, wait(text, 10))
+    adb("shell", "input", "tap", str(node[1]), str(node[2]))
+
+
+def open_url(url):
+    adb("shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", url, "-p", PACKAGE)
+
+
+def absent(text):
+    assert not find(text, nodes()), f"« {text} » ne devrait pas être à l'écran"
+
+
+def local_network():
+    open_url(f"{LOCAL}/ui/sessions/signin")
+    wait("Page locale affichée")
+    absent(CONTINUE)
+
+
+def insecure_site():
+    open_url("http://example.com/")
+    wait("Ce site n'est pas sécurisé")
+    shot("http-avertissement")
+    absent("Example Domain")
+    tap(CONTINUE)
+    wait("Example Domain")
+    absent(CONTINUE)
+
+
+def accepted_site_opens_again():
+    open_url("http://example.com/?encore")
+    wait("Example Domain")
+    absent(CONTINUE)
+
+
+def redirect_to_http():
+    open_url(f"{LOCAL}/vers-http")
+    wait("Ce site n'est pas sécurisé")
+
+
+def bad_certificate():
+    open_url("https://self-signed.badssl.com/")
+    wait("Connexion non fiable")
+    shot("certificat")
+    tap(CONTINUE)
+    # Texte de la page elle-même, une fois l'avertissement parti.
+    end = time.time() + 45
+    while time.time() < end and find("Connexion non fiable", nodes()):
+        time.sleep(1)
+    absent("Connexion non fiable")
+    wait("self-signed")
+
+
+def unknown_site():
+    open_url("https://nom-qui-n-existe-pas.invalid/")
+    wait("Site introuvable")
+    absent(CONTINUE)
+    shot("introuvable")
+    tap("Retour")
+    time.sleep(3)
+    absent("Site introuvable")
+
+
+def page_after_an_error():
+    open_url(f"{LOCAL}/apres")
+    wait("Page locale affichée")
+    absent("Site introuvable")
+
+
+def shot(name):
+    OUT.mkdir(parents=True, exist_ok=True)
+    (OUT / f"{name}.png").write_bytes(adb("exec-out", "screencap", "-p").stdout)
+
+
+def main():
+    server = http.server.ThreadingHTTPServer(("0.0.0.0", 8123), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    adb("install", "-r", "-g", APK)
+    adb("logcat", "-c", check=False)
+    failures = 0
+    for step in (local_network, insecure_site, accepted_site_opens_again, redirect_to_http, bad_certificate, unknown_site, page_after_an_error):
+        start = time.time()
+        try:
+            step()
+            print(f"ok     {step.__name__} ({time.time() - start:.0f} s)", flush=True)
+        except (AssertionError, subprocess.SubprocessError) as error:
+            failures += 1
+            print(f"ÉCHEC  {step.__name__} : {error}", flush=True)
+            shot(f"echec-{step.__name__}")
+    crashes = adb("logcat", "-d", "-b", "crash", check=False).stdout.decode("utf-8", "replace")
+    if PACKAGE in crashes:
+        failures += 1
+        print("ÉCHEC  plantage de l'application :\n" + crashes[-6000:])
+    sys.exit(1 if failures else 0)
+
+
+main()

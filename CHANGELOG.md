@@ -3,6 +3,20 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.16 — 2026-12-22
+
+Sur Android, les adresses en http s'ouvrent enfin, dont celles du réseau
+local (box, NAS, serveur), et une page de TitanFox remplace l'écran
+d'erreur brut d'Android.
+
+### Nouveautés
+- Android : page « Ce site n'est pas sécurisé » pour les sites publics en http et les certificats refusés, avec « Essayer en HTTPS », « Retour » et « Continuer quand même ». Le choix est gardé 30 jours pour ce site (oublié avec les onglets privés) et se retire dans le panneau du bouclier.
+- Android : pages claires quand on est hors ligne, que le site est introuvable, ne répond pas ou met trop de temps, avec « Réessayer ».
+
+### Corrections
+- Android : les adresses en http affichaient « ERR_CLEARTEXT_NOT_PERMITTED ». Celles du réseau local s'ouvrent directement.
+- Android : un serveur personnel avec un certificat non signé peut être ouvert, après avertissement.
+
 ## 0.5.15 — 2026-12-21
 
 Les mises à jour ne restent plus bloquées par un ancien processus, et une

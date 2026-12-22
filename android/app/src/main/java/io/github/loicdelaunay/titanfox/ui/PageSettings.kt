@@ -54,7 +54,13 @@ fun SiteSheet(model: AppModel, ui: UiState, tab: Tab) {
                 Spacer(Modifier.width(14.dp))
                 Column {
                     Text(host, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(if (tab.isSecure) "Connexion sécurisée" else "Connexion non chiffrée", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    Text(
+                        when {
+                            tab.isSecure -> "Connexion sécurisée"
+                            tab.certificateAccepted -> "Certificat non vérifié, accepté par vous"
+                            else -> "Connexion non chiffrée"
+                        },
+                        style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 }
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
@@ -125,6 +131,13 @@ fun SiteSheet(model: AppModel, ui: UiState, tab: Tab) {
                 model.settings.update { it.toggleSiteBlock(host) }
                 ui.siteSheet = false
                 model.browser.reload()
+            }
+            // Avertissement passé (http, certificat) : on peut revenir dessus.
+            if (tab.problem == null && model.browser.exceptions.hasAny(android.net.Uri.parse(tab.url).host.orEmpty(), tab.incognito)) {
+                ActionRow("Ne plus faire confiance à ce site", "L'avertissement de sécurité reviendra", R.drawable.ic_gpp_maybe) {
+                    ui.siteSheet = false
+                    model.browser.forgetExceptions(tab)
+                }
             }
             ActionRow("Réglages du bloqueur", icon = R.drawable.ic_tune) { ui.siteSheet = false; ui.open(Screen.SETTINGS, "adblock") }
             ActionRow("Réglages du mode sombre", icon = R.drawable.ic_tune) { ui.siteSheet = false; ui.open(Screen.SETTINGS, "dark") }

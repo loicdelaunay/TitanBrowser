@@ -98,3 +98,10 @@ Télécharger `TitanFox-android.apk` depuis la page des Releases avec le
 téléphone, l'ouvrir et autoriser l'installation depuis le navigateur
 utilisé. Les mises à jour suivantes se font depuis TitanFox (Android
 demande une fois l'autorisation d'installer des applications).
+
+## Essai sur un appareil ou un émulateur
+
+Les tests ordinaires remplacent la WebView. `android/essai/essai.py` installe
+l'APK de test (adb) et ouvre de vraies pages : réseau local en http, site
+public en http, certificat refusé, adresse introuvable. La CI le lance sur un
+téléphone émulé quand Android est demandé (`[android]`).
