@@ -138,6 +138,7 @@ icons! {
     VolumeUp => "volume_up",
     Web => "web",
     ZoomIn => "zoom_in",
+    Translate => "translate",
 }
 
 pub struct Assets;

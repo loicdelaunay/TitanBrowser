@@ -150,6 +150,8 @@ pub(super) enum OverlayKind {
     Windows,
     /// Éditeur flottant d'un groupe d'onglets (nom, couleur, actions).
     GroupEditor(super::groups::GroupId),
+    /// Panneau de la traduction de la page.
+    Translate,
 }
 
 /// Famille de panneau : un second clic sur le bouton qui l'a ouvert le ferme.
@@ -162,6 +164,7 @@ pub(super) enum Tag {
     Extensions,
     Windows,
     Other,
+    Translate,
 }
 
 impl OverlayKind {
@@ -173,6 +176,7 @@ impl OverlayKind {
             Self::Downloads => Tag::Downloads,
             Self::Extensions => Tag::Extensions,
             Self::Windows => Tag::Windows,
+            Self::Translate => Tag::Translate,
             _ => Tag::Other,
         }
     }
@@ -321,6 +325,7 @@ impl Browser {
             OverlayKind::Extensions => self.render_extensions_panel(cx),
             OverlayKind::GroupEditor(gid) => self.render_group_editor(*gid, cx),
             OverlayKind::Select(_) => self.render_select_popup(window, cx),
+            OverlayKind::Translate => self.render_translate_panel(cx),
             _ => {
                 let entries = self.menu_entries(window, cx);
                 Self::render_menu(entries, cx)
@@ -364,7 +369,8 @@ impl Browser {
             | OverlayKind::Select(_)
             | OverlayKind::Downloads
             | OverlayKind::Extensions
-            | OverlayKind::GroupEditor(_) => Vec::new(),
+            | OverlayKind::GroupEditor(_)
+            | OverlayKind::Translate => Vec::new(),
         }
     }
 

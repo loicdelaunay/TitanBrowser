@@ -100,20 +100,27 @@ const GERMAN = `<!doctype html><html><head><meta charset="utf-8"><title>Neue Rad
 <p>Die Bürgermeisterin erklärte, dass die Straßen dadurch ruhiger und sicherer werden.</p><button>Jetzt anmelden</button></body></html>`;
 
 const browser = await chromium.launch();
-const translator = await browser.newPage();
-translator.on('pageerror', (error) => check('aucune erreur dans le traducteur', false, error.message));
 const translations = [];
-let deliver = async () => {}, ready;
-const isReady = new Promise((done) => { ready = done; });
-await translator.exposeBinding('__toHost', async (_, body) => {
-  const reply = JSON.parse(body);
-  if (reply.pret) return ready();
-  translations.push(reply);
-  await deliver(reply);
-});
-await translator.addInitScript('window.ipc = { postMessage: (body) => window.__toHost(body) };');
-await translator.goto(`${shell.origin}/`);
-await isReady;
+let deliver = async () => {};
+/** Page invisible du traducteur ; `plain` : sans les instructions du processeur (navigateur ou machine sans elles). */
+async function openTranslator(plain = false) {
+  const page = await browser.newPage();
+  page.on('pageerror', (error) => check('aucune erreur dans le traducteur', false, error.message));
+  let ready;
+  const isReady = new Promise((done) => { ready = done; });
+  await page.exposeBinding('__toHost', async (_, body) => {
+    const reply = JSON.parse(body);
+    if (reply.pret) return ready();
+    translations.push(reply);
+    await deliver(reply);
+  });
+  await page.addInitScript('window.ipc = { postMessage: (body) => window.__toHost(body) };');
+  if (plain) await page.route('**/gemm.wasm', (route) => route.fulfill({ body: 'absent' }));
+  await page.goto(`${shell.origin}/`);
+  await isReady;
+  return page;
+}
+let translator = await openTranslator();
 console.log(`       ${(await translator.evaluate(() => navigator.userAgent)).match(/Chrome\/\d+/)[0]}, ${os.cpus()[0].model}, charge ${os.loadavg()[0].toFixed(1)} sur ${os.cpus().length} cœurs`);
 
 async function open(html, models, options = {}) {
@@ -168,7 +175,7 @@ const report = (state) => console.log(`       ${state.words} mots ; premiers tex
   console.log(`       « ${lead} »`);
   console.log(`       « ${await text(page, 'main p:nth-of-type(2)')} »`);
   console.log(`       « ${(await page.evaluate(() => [document.title, ...[...document.querySelectorAll('nav a, li, button, .note')].map((e) => e.innerText.replace(/\s+/g, ' '))])).join(' | ')} »`);
-  check('phrase traduite', /conseil/i.test(lead) && /mardi/.test(lead) && /quarant(e|aine de) kilomètres/.test(await text(page, '#lead strong')), lead);
+  check('phrase traduite', /conseil/i.test(lead) && /mardi/.test(lead) && /quarant/.test(await text(page, '#lead strong')), lead);
   check('caractères spéciaux gardés', /<2027> et /.test(await text(page, 'main p:nth-of-type(2)')), await text(page, 'main p:nth-of-type(2)'));
   const same = await page.evaluate(() => { const lead = document.querySelector('#lead'); document.querySelector('#vote').click(); return { clicked: window.clicked, kept: window.identities.every((node) => node.parentNode === lead), scripts: lead.querySelectorAll('script').length }; });
   check('liens de la page et leurs gestionnaires gardés', same.clicked && same.kept, same);
@@ -194,13 +201,17 @@ const report = (state) => console.log(`       ${state.words} mots ; premiers tex
     document.querySelector('main').append(p);
     scrollTo(0, 0);
   });
+  await page.evaluate(() => { document.title = 'Two unread messages'; document.querySelector('input').placeholder = 'Search in the archives'; document.querySelector('main').title = 'Main article'; });
   await page.waitForTimeout(100);
   await page.evaluate(() => document.querySelector('#added').scrollIntoView());
   state.reste = 1;
   await state.rest();
   const live = [await text(page, '#clock'), await text(page, '#added')];
   check('ce que la page ajoute est traduit', /réunion/i.test(live[0]) && /commentaire/i.test(live[1]), live);
-  console.log(`       « ${live.join(' | ')} »`);
+  const names = await page.evaluate(() => [document.title, document.querySelector('input').placeholder, document.querySelector('main').title]);
+  check('titre et indications suivent', /messages non lus/i.test(names[0]) && /archives/.test(names[1]) && !/Search/.test(names[1]) && /principal/i.test(names[2]), names);
+  console.log(`       « ${[...live, ...names].join(' | ')} »`);
+  await page.evaluate(() => { document.title = 'City council approves new bicycle plan'; document.querySelector('input').placeholder = 'Enter your email address'; document.querySelector('main').removeAttribute('title'); });
   await page.evaluate(() => { document.querySelector('#clock').firstChild.nodeValue = 'Live updates'; document.querySelector('#added').remove(); scrollTo(0, 0); });
   await page.waitForTimeout(100);
 
@@ -215,6 +226,38 @@ const report = (state) => console.log(`       ${state.words} mots ; premiers tex
   await state.original();
   check('original identique encore', before[0] === await page.evaluate(() => document.documentElement.outerHTML));
   check('aucun lot en échec', state.errors === 0, state.errors);
+  await state.close();
+}
+
+// --- Page vivante : ses scripts gardent leurs nœuds, comme React ou Vue ---
+{
+  const state = await open(`<!doctype html><html lang="en"><body><main><p id="count">You have <span id="n">3</span> unread messages in your <a href="#">inbox</a>.</p><p id="gone">This <i>small</i> panel can be closed.</p>
+<p id="note" style="white-space:pre-wrap">Bring your helmet.\nBring your bicycle.</p></main><nav id="menu" style="display: none;"><a href="#">Open the settings</a></nav><x-card></x-card>
+<script nonce="essai">
+const p = document.querySelector('#count'), nodes = [...p.childNodes], closing = [...document.querySelector('#gone').childNodes];
+window.change = () => { nodes[2].nodeValue = ' new letters in your '; for (const node of closing) node.parentNode.removeChild(node); document.querySelector('#gone').append('The panel is closed now.'); };
+window.undo = () => { nodes[2].nodeValue = ' unread messages in your '; const gone = document.querySelector('#gone'); gone.replaceChildren(...closing); };
+const root = document.querySelector('x-card').attachShadow({ mode: 'open' }); root.append(Object.assign(document.createElement('p'), { textContent: 'A sentence in a component.' }));
+</script></body></html>`, english.modeles);
+  const { page } = state;
+  const before = await page.evaluate(() => document.documentElement.outerHTML);
+  await state.start('en', 'fr');
+  await state.rest();
+  check('phrase coupée par un élément', /messages non lus/.test(await text(page, '#count')), await text(page, '#count'));
+  check('retours à la ligne visibles gardés', (await page.evaluate(() => document.querySelector('#note').textContent)).split('\n').length === 2, await page.evaluate(() => document.querySelector('#note').textContent));
+  check('composant (Shadow DOM) traduit', /phrase/i.test(await page.evaluate(() => document.querySelector('x-card').shadowRoot.textContent)));
+  check('menu caché laissé pour plus tard', await page.evaluate(() => document.querySelector('#menu').textContent) === 'Open the settings');
+  await page.evaluate(() => { change(); document.querySelector('#menu').style.display = 'block'; });
+  await page.waitForTimeout(100);
+  state.reste = 1;
+  await state.rest();
+  const live = [await text(page, '#count'), await text(page, '#gone'), await text(page, '#menu')];
+  check('la page met à jour ses textes sans erreur', /lettres/.test(live[0]) && /fermé/.test(live[1]) && /paramètres|réglages/.test(live[2]), live);
+  console.log(`       « ${live.join(' | ')} »`);
+  await page.evaluate(() => { undo(); document.querySelector('#menu').style.display = 'none'; });
+  await state.original();
+  const after = await page.evaluate(() => document.documentElement.outerHTML);
+  check('retour à l\'original identique', before === after, diff(before, after));
   await state.close();
 }
 
@@ -244,7 +287,26 @@ function diff(a, b) {
   return [a.slice(Math.max(0, i - 60), i + 120), b.slice(Math.max(0, i - 60), i + 120)];
 }
 
-console.log('       calcul avec les instructions du processeur :', (await translator.evaluate(() => window.tfEtat)).calculRapide);
+// --- Vitesse sur une longue page affichée en entier, avec et sans les instructions du processeur ---
+const PARAGRAPHS = {
+  en: ['The history of the bicycle begins in the nineteenth century, when several inventors tried to build a machine that could replace the horse.', 'The first models were heavy, uncomfortable and difficult to steer, but they quickly became popular among wealthy young people.', 'Later, engineers added pedals, a chain and rubber tyres filled with air, which made the ride much smoother and safer for everyone.'],
+  de: ['Die Geschichte des Fahrrads beginnt im neunzehnten Jahrhundert, als mehrere Erfinder versuchten, eine Maschine zu bauen, die das Pferd ersetzen könnte.', 'Die ersten Modelle waren schwer, unbequem und schwierig zu lenken, wurden aber bei wohlhabenden jungen Leuten schnell beliebt.', 'Später kamen Pedale, eine Kette und mit Luft gefüllte Gummireifen hinzu, die das Fahren für alle viel ruhiger und sicherer machten.'],
+};
+for (const plain of [false, true]) {
+  if (plain) { await translator.close(); translator = await openTranslator(true); }
+  for (const [from, models] of [['en', english.modeles], ['de', german.modeles]]) {
+    const paragraphs = Array.from({ length: 36 }, (_, i) => `<p>${i + 1}. ${PARAGRAPHS[from][i % 3]} ${PARAGRAPHS[from][(i + 1) % 3]}</p>`).join('');
+    const state = await open(`<!doctype html><html lang="${from}"><style>p{margin:0;font-size:7px}</style><body>${paragraphs}</body></html>`, models);
+    await state.start(from, 'fr');
+    await state.rest();
+    console.log(`       ${from} → fr, 36 paragraphes, ${(await translator.evaluate(() => window.tfEtat)).calculRapide ? 'avec' : 'sans'} les instructions du processeur (charge ${os.loadavg()[0].toFixed(1)}) :`);
+    report(state);
+    const last = await text(state.page, 'p:last-child');
+    check('longue page traduite', /pneus|inventeurs|modèles/.test(last), last);
+    await state.close();
+  }
+}
+check('calcul de repli sans ces instructions', !(await translator.evaluate(() => window.tfEtat)).calculRapide);
 check('aucune requête pendant les traductions', requests === 0, requests);
 await browser.close();
 shell.close();

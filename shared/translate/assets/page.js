@@ -18,6 +18,8 @@
     + 'OBJECT EMBED VIDEO AUDIO CANVAS PICTURE IMG PROGRESS METER HR WBR BR HEAD TITLE LINK META MAP AREA').split(' '));
   const EN_LIGNE = new Set('A ABBR ACRONYM B BDI BDO BIG CITE DATA DEL DFN EM FONT I INS LABEL MARK Q S SMALL SPAN STRIKE STRONG SUB SUP TIME TT U'.split(' '));
   const ATTRIBUTS = ['placeholder', 'title', 'alt', 'aria-label'];
+  /** Retour à la ligne d'un texte `white-space: pre-wrap`, parmi les éléments d'une unité. */
+  const SAUT = '\n';
   const LETTRE = /\p{L}/u;
   const ADRESSE = /^(https?:\/\/|www\.|[@#])\S*$|^\S+@\S+\.\S+$/;
   const DROITE_A_GAUCHE = new Set(['ar', 'fa', 'he', 'ug', 'ur']);
@@ -28,8 +30,8 @@
   let unites = new Set(), deNoeud = new WeakMap(), deParent = new Map(), deAttribut = new WeakMap();
   let vus = new WeakSet(), reprises = new WeakMap(), racines = new Set(), cibles = new Map();
   let urgentes = new Set(), proches = new Set(), attente = new Map(), enVol = new Map();
-  let faites = 0, demandees = 0, premier = true, prevu = false, langue = null, direction = new Map();
-  let observateur = null, vigie = null;
+  let faites = 0, premier = true, prevu = false, langue = null, direction = new Map();
+  let observateur = null, vigie = null, titrePose = null;
   /** Reprise en cours : les écritures observées sont les nôtres. */
   let occupe = false;
 
@@ -106,7 +108,7 @@
     }
     const connue = suite.map((noeud) => deNoeud.get(noeud)).find(Boolean);
     if (connue && connue.noeuds.length === suite.length && connue.noeuds.every((noeud, i) => noeud === suite[i])) return;
-    const unite = { parent, noeuds: suite, elements: [], origine: null, crees: [], traduite: null, posee: false };
+    const unite = { parent, noeuds: suite, elements: [], origine: null, crees: [], posee: false };
     unite.source = serialiser(suite, unite).trim();
     if (!LETTRE.test(unite.source) || ADRESSE.test(unite.source)) return;
     let deCeParent = deParent.get(parent);
@@ -120,7 +122,13 @@
     let html = '';
     for (const noeud of noeuds) {
       deNoeud.set(noeud, unite);
-      if (noeud.nodeType === 3) { html += proteger(noeud.nodeValue.replace(/\s+/g, ' ')); continue; }
+      if (noeud.nodeType === 3) {
+        // Retours à la ligne qui se voient (commentaires, messages) : gardés à leur place.
+        const visibles = noeud.nodeValue.trim().includes('\n') && noeud.parentElement && /^(pre|break)/.test(getComputedStyle(noeud.parentElement).whiteSpace);
+        const morceaux = visibles ? noeud.nodeValue.split('\n') : [noeud.nodeValue];
+        html += morceaux.map((texte) => proteger(texte.replace(/\s+/g, ' '))).reduce((avant, texte) => `${avant}<br i="${unite.elements.push(SAUT) - 1}">${texte}`);
+        continue;
+      }
       if (noeud.nodeType !== 1) continue;
       const numero = unite.elements.push(noeud) - 1;
       if (noeud.tagName === 'BR') html += `<br i="${numero}">`;
@@ -141,7 +149,7 @@
         if (!valeur || valeur.length > 600 || !LETTRE.test(valeur) || ADRESSE.test(valeur.trim())) continue;
         const deja = deAttribut.get(element) || {};
         if (deja[nom]) continue;
-        const unite = { element, attribut: nom, valeur, source: proteger(valeur.replace(/\s+/g, ' ').trim()), traduite: null, posee: false };
+        const unite = { element, attribut: nom, valeur, source: proteger(valeur.replace(/\s+/g, ' ').trim()), posee: false };
         deja[nom] = unite;
         deAttribut.set(element, deja);
         inscrire(unite, element);
@@ -150,9 +158,9 @@
   }
 
   function titre() {
-    const valeur = document.title;
-    if (!LETTRE.test(valeur)) return;
-    const unite = { titre: true, valeur, source: proteger(valeur.trim()), traduite: null, posee: false };
+    const element = document.querySelector('head > title');
+    if (!element || !LETTRE.test(element.textContent)) return;
+    const unite = { titre: true, element, valeur: element.textContent, source: proteger(document.title), posee: false };
     unites.add(unite);
     if (!deCache(unite)) { urgentes.add(unite); planifier(); }
   }
@@ -228,7 +236,6 @@
       premier = false;
       const lot = ++serie;
       enVol.set(lot, textes);
-      demandees += textes.length;
       envoyer({ type: 'lot', page: options.page, lot, textes });
     }
     etat();
@@ -288,14 +295,15 @@
   }
 
   function poser(unite, html) {
-    unite.traduite = html;
-    unite.posee = true;
     sansBruit(() => {
-      if (unite.titre) document.title = liberer(html.replace(/<[^>]*>/g, ''));
+      if (!unites.has(unite)) return;
+      if (unite.titre || unite.attribut) unite.posee = true;
+      if (unite.titre) { unite.element.textContent = liberer(html.replace(/<[^>]*>/g, '')); titrePose = document.title; }
       else if (unite.attribut) unite.element.setAttribute(unite.attribut, liberer(html.replace(/<[^>]*>/g, '')));
       else {
         const { parent, noeuds } = unite;
         if (!parent.isConnected || noeuds.some((noeud) => noeud.parentNode !== parent)) return oublier(unite);
+        unite.posee = true;
         unite.origine = new Map();
         retenir(noeuds, unite.origine);
         const premierTexte = /^\s*/.exec(noeuds[0].nodeType === 3 ? noeuds[0].nodeValue : '')[0];
@@ -315,6 +323,7 @@
     const sortie = [];
     enfants.forEach((enfant, i) => {
       const element = typeof enfant === 'object' && unite.elements[enfant.numero];
+      if (element === SAUT) return void sortie.push(SAUT);
       if (!element || element.tagName === 'BR' || !opaque(element)) {
         if (element) enfant.enfants = espacer(enfant.enfants, unite);
         return void sortie.push(enfant);
@@ -414,7 +423,7 @@
   function restaurer(unite, changes = null) {
     if (!unite.posee) return;
     unite.posee = false;
-    if (unite.titre) { document.title = unite.valeur; return; }
+    if (unite.titre) { unite.element.textContent = unite.valeur; return; }
     if (unite.attribut) { unite.element.setAttribute(unite.attribut, unite.valeur); return; }
     for (const noeud of unite.crees) noeud.remove();
     unite.crees = [];
@@ -437,7 +446,7 @@
     restaurer(unite, changes);
     unites.delete(unite);
     for (const noeud of unite.noeuds || []) deNoeud.delete(noeud);
-    for (const element of unite.elements || []) { deNoeud.delete(element); for (const enfant of element.childNodes) deNoeud.delete(enfant); }
+    for (const element of unite.elements || []) { deNoeud.delete(element); for (const enfant of element.childNodes || []) deNoeud.delete(enfant); }
     deParent.get(unite.parent)?.delete(unite);
     if (unite.attribut) delete (deAttribut.get(unite.element) || {})[unite.attribut];
   }
@@ -451,13 +460,13 @@
   }
 
   function reprendre(liste) {
-    const aRevoir = new Set(), touchees = new Set(), changes = new Set();
+    const aRevoir = new Set(), attributsDe = new Set(), touchees = new Set(), changes = new Set();
     for (const { type, target, attributeName, addedNodes } of liste) {
       if (target.nodeName === 'TITLE' || target.parentNode?.nodeName === 'TITLE') { if (target.ownerSVGElement === undefined) aRevoir.add('titre'); continue; }
       if (type === 'attributes') {
         const unite = deAttribut.get(target)?.[attributeName];
         if (unite) { unite.posee = false; oublier(unite); }
-        aRevoir.add(target);
+        attributsDe.add(target);
         continue;
       }
       if (type === 'characterData') changes.add(target);
@@ -465,14 +474,17 @@
       if (unite) touchees.add(unite);
       else aRevoir.add(type === 'characterData' ? target.parentNode : target);
       if (type === 'childList') {
-        for (const autre of deParent.get(target) || []) touchees.add(autre);
         for (const noeud of addedNodes) if (noeud.nodeType === 1) vus.delete(noeud);
       }
     }
-    for (const unite of touchees) { aRevoir.add(unite.parent); oublier(unite, changes); }
+    for (const unite of touchees) aRevoir.add(unite.parent);
+    // Tout l'élément est relu depuis son original ; ce qui n'a pas changé est reposé aussitôt, sans se voir.
+    for (const noeud of [...aRevoir]) for (const unite of deParent.get(noeud) || []) touchees.add(unite);
+    for (const unite of touchees) oublier(unite, changes);
     const maintenant = Date.now();
     for (const noeud of aRevoir) {
       if (noeud === 'titre') {
+        if (document.title === titrePose) continue;
         for (const unite of unites) if (unite.titre) unites.delete(unite);
         titre();
         continue;
@@ -485,6 +497,7 @@
       parcourir(noeud);
       attributs(noeud);
     }
+    for (const element of attributsDe) if (element.isConnected && !horsPortee(element.parentElement || element)) attributs(element);
     // Éléments retirés par la page : leurs unités ne servent plus.
     if (unites.size > 400) for (const unite of unites) if (!unite.titre && !(unite.parent || unite.element).isConnected) { unites.delete(unite); deParent.delete(unite.parent); }
   }
@@ -503,7 +516,7 @@
     if (!options || options.de !== nouvelles.de || options.vers !== nouvelles.vers) connues.clear();
     options = nouvelles;
     actif = true;
-    faites = 0; demandees = 0; premier = true; dernierEtat = '';
+    faites = 0; premier = true; dernierEtat = '';
     observateur = new MutationObserver((liste) => { if (actif) changements(liste); });
     vigie = new IntersectionObserver(enVue, { rootMargin: '50% 0px 100% 0px' });
     langue = document.documentElement.getAttribute('lang');
@@ -523,6 +536,7 @@
     for (const unite of unites) restaurer(unite);
     for (const [element, valeur] of direction) valeur === null ? element.removeAttribute('dir') : element.setAttribute('dir', valeur);
     if (langue === null) document.documentElement.removeAttribute('lang'); else document.documentElement.setAttribute('lang', langue);
+    titrePose = null;
     unites = new Set(); deNoeud = new WeakMap(); deParent = new Map(); deAttribut = new WeakMap();
     vus = new WeakSet(); reprises = new WeakMap(); racines = new Set(); cibles = new Map(); direction = new Map();
     urgentes = new Set(); proches = new Set(); attente = new Map(); enVol = new Map();

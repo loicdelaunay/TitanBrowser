@@ -1749,6 +1749,8 @@ impl Browser {
                     .on_click(cx.listener(|this, _, window, cx| this.start_install(window, cx))),
             );
         }
+        bar = bar.children(self.render_translate_button(cx));
+        let tab = &self.tabs[self.active];
         if tab.is_web() && is_web_url(&tab.url) {
             let (glyph, color) = if self.is_bookmarked(&tab.url) {
                 (Icon::StarFill, theme.primary)

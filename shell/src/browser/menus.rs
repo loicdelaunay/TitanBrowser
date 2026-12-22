@@ -137,6 +137,7 @@ impl Browser {
                 .icon(Icon::Cloud)
                 .into(),
         );
+        entries.push(self.translate_menu_item().into());
         let active_url = self.tabs[self.active].is_web().then(|| self.tabs[self.active].url.clone());
         if let Some(url) = active_url.filter(|url| crate::sync::data::is_syncable_url(url)) {
             for (device, name) in self.sync_targets(cx) {
@@ -1068,6 +1069,7 @@ impl Browser {
             })
             .icon(Icon::ContentCopy)
             .into(),
+            self.translate_menu_item().into(),
             MenuEntry::Separator,
         ];
         let addons = self.addon_menu();
