@@ -3,7 +3,7 @@ name = "titanfox-downloads"
 version = "0.4.0"
 edition = "2024"
 license = "MPL-2.0"
-description = "Gestionnaire de téléchargements de TitanFox : HTTP segmenté avec reprise et torrents (librqbit)."
+description = "Gestionnaire de téléchargements de TitanFox : HTTP segmenté avec reprise, torrents (librqbit), vidéos et musiques (yt-dlp, ffmpeg)."
 
 [dependencies]
 # HTTP : client bloquant, un thread par segment. Pas de tokio côté HTTP.
@@ -16,3 +16,8 @@ log = "0.4"
 # sans l'API HTTP ni la webui (features « http-api » / « webui » non activées).
 librqbit = { version = "9.1", default-features = false, features = ["rust-tls"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+
+# Vidéos et musiques : outils téléchargés à la demande (ordinateur seulement).
+[target.'cfg(not(target_os = "android"))'.dependencies]
+sha2 = "0.11"
+zip = { version = "9", default-features = false, features = ["deflate"] }

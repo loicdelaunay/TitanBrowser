@@ -28,6 +28,9 @@ const OVERRIDABLE: &[&str] = &[
     "style",
     "contrast",
     "tab_layout",
+    "tabs_in_toolbar",
+    "tabs_side",
+    "tabs_share",
     "rail_collapsed",
     "density",
     "bookmarks_bar",
@@ -172,7 +175,7 @@ impl Browser {
         }
     }
 
-    fn run_in_page(&self, id: TabId, script: String) {
+    pub(super) fn run_in_page(&self, id: TabId, script: String) {
         self.send(ShellMsg::EvalJs { id, request: ADDON_REQUEST, script });
     }
 
@@ -195,6 +198,7 @@ impl Browser {
                 self.notice = Some(text);
                 cx.notify();
             },
+            Action::Media { ask, reply } => self.on_addon_media(id, ask, reply, window, cx),
             Action::Ignore => {},
         }
     }

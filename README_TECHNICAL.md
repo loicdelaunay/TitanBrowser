@@ -34,7 +34,7 @@ flowchart LR
 | `engine/` | `titanfox-engine.exe` | Hôte **Servo** (`servo 0.9`). Workspace Cargo séparé (voir ci-dessous), cache HTTP SQLite, défilement lissé, inspecteur DOM/console/réseau, serveur Firefox Remote DevTools. |
 | `shared/ipc/` | `titanfox-ipc` | Protocole JSON-Lines sur TCP local (`ShellMsg` / `EngineMsg`), structures de configuration (`PrivacyConfig`, `PerformanceConfig`, `DarkModeConfig`) et variables d'environnement partagées. |
 | `shared/host/` | `titanfox-host` | Code commun aux deux moteurs : fenêtre Win32 possédée, gestion des régions d'occlusion (`SetWindowRgn`), bloqueur `adblock-rust`, cache des listes de filtres dans SQLite, raccourcis clavier, classement des liens. |
-| `shared/downloads/` | `titanfox-downloads` | Gestionnaire de téléchargements asynchrone (`tokio` + `reqwest` + `librqbit`) : téléchargements HTTP multi-segments avec reprise (`Range`/`Content-Range`), file d'attente, liens `magnet:` et `.torrent`. |
+| `shared/downloads/` | `titanfox-downloads` | Gestionnaire de téléchargements asynchrone (`tokio` + `reqwest` + `librqbit`) : téléchargements HTTP multi-segments avec reprise (`Range`/`Content-Range`), file d'attente, liens `magnet:` et `.torrent`. Sur ordinateur, vidéos et musiques des sites (`media.rs`) avec yt-dlp, ffmpeg et deno, installés à la première utilisation (`tools.rs`, empreintes vérifiées) ; essai complet : `cargo test -p titanfox-downloads --test media -- --ignored`. |
 | `tools/icongen/` | `icongen` | Générateur d'icônes multi-résolutions (`.ico`, PNG) à partir de `shell/assets/logo.webp`. |
 
 > **Pourquoi `engine/` est-il un workspace Cargo indépendant ?**

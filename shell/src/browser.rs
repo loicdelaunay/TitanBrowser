@@ -662,6 +662,8 @@ pub struct Browser {
     title_bar_pressed: Rc<Cell<bool>>,
     /// Défilement horizontal de la barre d'onglets quand ils n'y tiennent plus.
     tab_strip_scroll: gpui::ScrollHandle,
+    /// Boutons de la barre d'outils laissés au menu, faute de place.
+    toolbar_hidden: Cell<usize>,
     /// Défilement de la colonne d'onglets (onglets sur le côté).
     tab_rail_scroll: gpui::ScrollHandle,
     /// Onglet amené dans la partie visible de la barre (on n'y revient qu'au
@@ -1009,6 +1011,7 @@ impl Browser {
             #[cfg(target_os = "macos")]
             title_bar_pressed: Rc::default(),
             tab_strip_scroll: gpui::ScrollHandle::new(),
+            toolbar_hidden: Cell::new(0),
             tab_rail_scroll: gpui::ScrollHandle::new(),
             tab_strip_revealed: Cell::new(None),
             effective_settings: None,

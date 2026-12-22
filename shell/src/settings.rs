@@ -10,6 +10,15 @@ pub use titanfox_ipc::{DarkModeMode, FingerprintLevel, PerformanceConfig, Privac
 use crate::platform::GpuPreference;
 use crate::theme::{ColorSource, Contrast, Density, ThemeMode, ThemeStyle};
 
+/// Barre unique : côté des onglets, l'adresse et ses outils occupant l'autre.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabsSide {
+    Left,
+    #[default]
+    Right,
+}
+
 /// Survol d'un onglet : carte d'aperçu ou infobulle simple.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -358,6 +367,12 @@ pub struct Settings {
     pub style: ThemeStyle,
     pub contrast: Contrast,
     pub tab_layout: TabLayout,
+    /// Onglets en haut sur la même ligne que la barre d'adresse. À part de
+    /// `tab_layout` : les versions plus anciennes l'ignorent sans rien perdre.
+    pub tabs_in_toolbar: bool,
+    pub tabs_side: TabsSide,
+    /// Part de la largeur donnée aux onglets, en pour cent.
+    pub tabs_share: u8,
     /// Rail des onglets verticaux réduit aux icônes.
     pub rail_collapsed: bool,
     pub search_engine: SearchEngine,
@@ -493,6 +508,9 @@ impl Default for Settings {
             style: ThemeStyle::default(),
             contrast: Contrast::default(),
             tab_layout: TabLayout::default(),
+            tabs_in_toolbar: false,
+            tabs_side: TabsSide::default(),
+            tabs_share: 45,
             rail_collapsed: false,
             search_engine: SearchEngine::default(),
             adblock_enabled: true,

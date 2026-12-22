@@ -39,7 +39,7 @@ pub(crate) enum SavedSource {
 }
 
 /// Un téléchargement tel qu'enregistré sur disque.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct SavedDownload {
     pub id: u64,
     pub kind: Kind,
@@ -67,6 +67,9 @@ pub(crate) struct SavedDownload {
     // Torrents.
     #[serde(default)]
     pub torrent_source: Option<SavedSource>,
+    /// Vidéo ou musique à convertir.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<crate::MediaRequest>,
     #[serde(default)]
     pub received: u64,
     #[serde(default)]
@@ -74,7 +77,7 @@ pub(crate) struct SavedDownload {
 }
 
 /// Contenu complet de `downloads.json`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct SavedFile {
     pub version: u32,
     pub next_id: u64,
@@ -130,6 +133,7 @@ mod tests {
                     filename: None,
                     dir: None,
                     torrent_source: None,
+                    media: None,
                     received: 10,
                     uploaded: None,
                 },
@@ -150,6 +154,7 @@ mod tests {
                     filename: None,
                     dir: Some(PathBuf::from("C:/dl")),
                     torrent_source: Some(SavedSource::Magnet("magnet:?xt=urn:btih:abc".into())),
+                    media: None,
                     received: 5,
                     uploaded: Some(9),
                 },

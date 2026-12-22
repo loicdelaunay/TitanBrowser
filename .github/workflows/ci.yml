@@ -67,6 +67,10 @@ jobs:
       - name: Tests du shell, du moteur WebView et du code partagé
         run: cargo test --workspace --release
 
+      # Installe yt-dlp, ffmpeg et deno comme chez l'utilisateur, puis télécharge un flux local.
+      - name: Vidéos et musiques (vrais outils)
+        run: cargo test --release -p titanfox-downloads --test media -- --ignored
+
       - name: Tests du moteur
         if: steps.servo.outputs.cache-hit != 'true'
         run: cargo test --release --manifest-path engine/Cargo.toml
@@ -296,6 +300,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: macos
+
+      # Installe yt-dlp, ffmpeg et deno comme chez l'utilisateur, puis télécharge un flux local.
+      - name: Vidéos et musiques (vrais outils)
+        run: cargo test --release -p titanfox-downloads --test media -- --ignored
 
       - name: Build
         run: cargo build --release -p titanfox

@@ -11,7 +11,7 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 
 use serde_json::{Value, json};
-use titanfox_addons::{Action, Addon, Context, MESSAGE_PREFIX, Registry, States, Storage};
+use titanfox_addons::{Action, Addon, Context, MESSAGE_PREFIX, MediaAsk, Registry, States, Storage};
 
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
@@ -42,6 +42,19 @@ fn main() -> anyhow::Result<()> {
             },
             Action::OpenTab(url) => json!({ "action": "tab", "url": url }),
             Action::Toast(text) => json!({ "action": "toast", "text": text }),
+            // Fausses réponses : les vraies viennent de titanfox-downloads.
+            Action::Media { ask, reply } => {
+                let answer = match &ask {
+                    MediaAsk::Status => json!({ "ready": true, "received": 0, "total": 0 }),
+                    MediaAsk::Info { .. } => message["info"].clone(),
+                    MediaAsk::Download { .. } => json!(1),
+                };
+                let asked = match ask {
+                    MediaAsk::Download { url, value } => json!({ "url": url, "value": value }),
+                    _ => Value::Null,
+                };
+                json!({ "action": "media", "asked": asked, "script": reply.script(Ok(answer)) })
+            },
             Action::Ignore => json!({ "action": "ignore" }),
         };
         writeln!(out, "{reply}")?;

@@ -28,6 +28,7 @@ JSON strict (ni commentaires, ni virgule finale).
 | `pages` | liste | non | Code et styles par adresse (voir plus bas) |
 | `settings` | liste | non | Réglages de l'utilisateur |
 | `commands` | liste | non | Entrées du menu ⋮ et raccourcis |
+| `permissions` | liste | non | `"media"` : donne `titan.media` (télécharger les vidéos des sites de l'addon) |
 | `hosts` | liste | non | Domaines que `titan.fetch` peut joindre : `"api.a.fr"` ou `"*.a.fr"` (avec ses sous-domaines) |
 | `filters` | liste | non | Règles de blocage, une par élément, syntaxe EasyList/uBlock : `"||pub.fr^$domain=site.fr"`, `"site.fr##.banniere"` |
 | `sites` | liste | non | Comportement du navigateur par site |
@@ -99,6 +100,7 @@ touche telle que `event.key` (une lettre en majuscule) : `"Ctrl+Shift+Y"`, `"Alt
 Réglages imposés tant que l'addon est actif, sans modifier ceux de l'utilisateur.
 Ignoré sur Android. Clés acceptées (les autres sont ignorées) :
 `theme_mode`, `color`, `style`, `contrast`, `tab_layout`, `rail_collapsed`, `density`,
+`tabs_in_toolbar`, `tabs_side`, `tabs_share`,
 `bookmarks_bar`, `bookmarks_bar_labels`, `address_bar_width`, `tab_theme_color`, `tab_hover`,
 `tab_hover_preview`, `tab_hover_resources`, `tab_close_on_hover`, `side_panel_visibility`,
 `side_panel_placement`, `search_suggestions`, `inline_autocomplete`, `default_zoom`, `home`, `dark_mode`.
@@ -141,6 +143,16 @@ titan.storage.remove(key): Promise<void>
 titan.fetch(url, { method?, headers?, body? }?): Promise<{ ok, status, url, text(), json() }>
 
 titan.commands.on(id, fn: () => void): () => void
+// Vidéos des sites de l'addon ; ordinateur seulement ; "permissions": ["media"], "min_titanfox": "0.5.18"
+titan.media.available: boolean                  // false sur Android et dans un cadre : ne rien proposer
+titan.media.status(): Promise<{ ready, received, total }>   // outils prêts, ou octets de leur installation
+titan.media.info(url): Promise<{ title, author, duration, audio: { kbps, codec } | null,
+                                 video: [{ id, label, height, codec, hdr, size }] }>   // installe les outils (≈ 100 Mo) si besoin
+titan.media.download(url, { title?, output }): Promise<number>   // rejoint les téléchargements de TitanFox
+//   output : { format: "mp3", kbps: 0|64|96|128|160|192|256|320, mono? }          0 : débit variable
+//          | { format: "mp4", height, id?, audio_kbps?, compression? }            height et id : ceux de info()
+//   compression : { codec: "none" } | { codec: "h264"|"h265", crf: 10 à 45 } | { codec: "size", mb }
+
 titan.browser.openTab(url): void                // http(s) seulement
 titan.browser.toast(text): void                 // message du navigateur, 200 caractères
 titan.browser.setColor("#rrggbb" | ""): void    // onglet et barre de titre ; "" : couleur du site

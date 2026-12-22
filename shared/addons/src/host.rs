@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use url::Url;
 
-use crate::manifest::Manifest;
+use crate::manifest::{Manifest, Permission};
 use crate::{Registry, call};
 
 /// Début des messages des addons, parmi ceux des pages.
@@ -32,8 +32,34 @@ pub enum Action {
     SaveSetting { addon: String, key: String, value: Value },
     OpenTab(String),
     Toast(String),
+    /// Vidéos des sites (`titan.media`) : le navigateur répond avec [`Reply::script`].
+    Media { ask: MediaAsk, reply: Reply },
     /// Message refusé ou sans suite.
     Ignore,
+}
+
+/// Demande de `titan.media`. L'adresse est celle d'un site de l'addon.
+#[derive(Debug, PartialEq)]
+pub enum MediaAsk {
+    /// Outils prêts ? Avancement de leur installation.
+    Status,
+    /// Qualités proposées.
+    Info { url: String },
+    /// `value` : la demande, à vérifier par le gestionnaire de téléchargements.
+    Download { url: String, value: Value },
+}
+
+/// De quoi répondre plus tard à la page.
+#[derive(Clone, Debug)]
+pub struct Reply {
+    door: String,
+    n: u64,
+}
+
+impl Reply {
+    pub fn script(&self, result: Result<Value, String>) -> String {
+        answer(&self.door, self.n, result.map_err(anyhow::Error::msg))
+    }
 }
 
 #[derive(Deserialize)]
@@ -101,6 +127,19 @@ impl Registry {
             })),
             "tab" if message.url.starts_with("https://") || message.url.starts_with("http://") => Action::OpenTab(message.url),
             "toast" => Action::Toast(message.text.chars().take(200).collect()),
+            "media_status" | "media_info" | "media_download" => {
+                if !manifest.permissions.contains(&Permission::Media) {
+                    return reply(Err(anyhow::anyhow!("« permissions » de addon.json ne contient pas « media »")));
+                }
+                let ask = match message.m.as_str() {
+                    "media_status" => MediaAsk::Status,
+                    // Un addon ne télécharge que sur les sites où il agit.
+                    _ if !manifest.runs_on(&message.url) => return reply(Err(anyhow::anyhow!("adresse hors des sites de l'addon"))),
+                    "media_info" => MediaAsk::Info { url: message.url },
+                    _ => MediaAsk::Download { url: message.url, value: message.value },
+                };
+                Action::Media { ask, reply: Reply { door: active.door.clone(), n: message.n } }
+            },
             _ => Action::Ignore,
         }
     }
@@ -289,6 +328,25 @@ mod tests {
         // Un addon n'ouvre que des adresses du web.
         let file = message(&registry, json!({ "m": "tab", "url": "file:///C:/x" }));
         assert!(matches!(registry.handle("https://a.fr/", &file, &storage), Action::Ignore));
+    }
+
+    #[test]
+    fn media_needs_a_permission_and_the_addon_site() {
+        let make = |permissions: Value| {
+            let manifest = json!({ "id": "essai", "name": "E", "version": "1", "permissions": permissions, "pages": [{ "matches": ["https://a.fr/*"] }] });
+            let addon = Addon::new(&manifest.to_string(), crate::Origin::User, None, |_| bail!("absent")).unwrap();
+            Registry::new(&[addon], &States::new(), Context { platform: "windows".into(), app: false, private: false }, None)
+        };
+        let storage = Storage::new(Path::new("absent"));
+        let ask = |registry: &Registry, url: &str| {
+            registry.handle("https://a.fr/", &message(registry, json!({ "m": "media_download", "url": url, "value": { "x": 1 } })), &storage)
+        };
+        let allowed = make(json!(["media"]));
+        let Action::Media { ask: MediaAsk::Download { url, value }, reply } = ask(&allowed, "https://a.fr/v") else { panic!("demande attendue") };
+        assert_eq!((url.as_str(), value), ("https://a.fr/v", json!({ "x": 1 })));
+        assert!(reply.script(Err("raison".into())).contains("raison"));
+        assert!(matches!(ask(&allowed, "https://ailleurs.fr/v"), Action::Reply(script) if script.contains("hors des sites")));
+        assert!(matches!(ask(&make(json!([])), "https://a.fr/v"), Action::Reply(script) if script.contains("permissions")));
     }
 
     #[test]
