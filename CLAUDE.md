@@ -14,7 +14,7 @@
 ## Addons
 - Sources dans `addons/<id>/`, publiées dans `addons/catalogue/v1/` : `cargo run -p titanfox-addons --example catalogue` après chaque changement. Une version publiée ne change plus : augmenter `version` dans son `addon.json`.
 - Les navigateurs lisent le catalogue sur `main` (au démarrage, puis toutes les six heures) et mettent à jour les addons livrés ou venus du catalogue.
-- « publie les addons » : sur `main`, `git checkout develop -- addons`, commit et poussée. Une poussée qui ne touche que `addons/` ne crée pas de version du navigateur.
+- « publie les addons » : sur `main`, `git checkout develop -- addons`, commit et poussée, puis ramener `main` dans `develop` (`git merge main`) pour éviter un conflit à la prochaine publication. Une poussée qui ne touche que `addons/` ne crée pas de version du navigateur.
 
 ## Versions
 - Sans rien changer, chaque Release prend la dernière version publiée + 1 (`0.4.1` → `0.4.2`) et ses notes sont la liste des commits.
