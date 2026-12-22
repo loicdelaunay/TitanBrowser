@@ -538,6 +538,11 @@ pub enum ShellMsg {
     /// Mémoire et processeur des onglets ; réponse : [`EngineMsg::TabStats`].
     RequestTabStats,
     Shutdown,
+    /// Traduction des pages : ouvre la page invisible du traducteur, qui lit
+    /// ses modèles dans `dir`, ou la ferme (`None`).
+    SetTranslator { dir: Option<String> },
+    /// Travail (JSON) pour la page du traducteur ; réponse : [`EngineMsg::TranslatorReply`].
+    TranslatorJob { job: String },
 }
 
 /// Ressources d'un onglet : celles de son processus de rendu.
@@ -824,6 +829,10 @@ pub enum EngineMsg {
     /// rechargé) et champ de formulaire modifié (l'onglet n'est alors jamais
     /// déchargé automatiquement).
     PageState { id: TabId, scroll_x: i32, scroll_y: i32, form_dirty: bool },
+    /// Message (JSON) du script de traduction de la page de l'onglet.
+    TranslateMessage { id: TabId, body: String },
+    /// Message (JSON) de la page du traducteur.
+    TranslatorReply { body: String },
 }
 
 /// Écrit un message sur une ligne et vide le tampon.

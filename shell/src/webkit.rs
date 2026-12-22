@@ -26,6 +26,7 @@ mod delegates;
 mod extensions;
 mod popups;
 mod rules;
+mod translator;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -407,6 +408,8 @@ struct State {
     active: Option<TabId>,
     /// Scripts des addons de TitanFox, pour chaque document.
     addon_scripts: Vec<String>,
+    /// Page invisible du traducteur (voir `translator`).
+    translator: Option<WebView>,
 }
 
 /// Moteur WebKit d'une fenêtre ; le détruire ferme ses pages.
@@ -470,6 +473,7 @@ impl WebKitEngine {
             extensions: false,
             active: None,
             addon_scripts: Vec::new(),
+            translator: None,
         }));
         ENGINES.with(|engines| engines.borrow_mut().insert(key, Rc::downgrade(&state)));
         // Extensions : WKWebExtension (macOS 15.4), jamais en navigation privée.
@@ -768,6 +772,8 @@ impl State {
                 self.emit(EngineMsg::TabStats { stats });
             },
             ShellMsg::Shutdown => self.shutdown(),
+            ShellMsg::SetTranslator { dir } => self.set_translator(dir),
+            ShellMsg::TranslatorJob { job } => self.translator_job(&job),
         }
     }
 
@@ -794,6 +800,7 @@ impl State {
         drop(permissions);
         self.pages.clear();
         self.new_pages.clear();
+        self.translator = None;
         self.shared.controllers.borrow_mut().clear();
         self.shared.unruled.borrow_mut().clear();
     }
@@ -1254,6 +1261,8 @@ fn on_page_message(emit: &Emit, id: TabId, body: &str) {
         }
     } else if let Some(message) = body.strip_prefix(titanfox_ipc::ADDON_MESSAGE_PREFIX) {
         emit(EngineMsg::AddonMessage { id, body: message.to_owned() });
+    } else if let Some(message) = body.strip_prefix(titanfox_translate::PAGE_PREFIX) {
+        emit(EngineMsg::TranslateMessage { id, body: message.to_owned() });
     } else if body == "__tf_pointerdown" {
         emit(EngineMsg::ContentPointerDown);
     } else if let Some(selector) = body.strip_prefix("__tf_pick:") {
