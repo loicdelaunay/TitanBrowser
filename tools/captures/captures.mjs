@@ -60,6 +60,12 @@ document.addEventListener('click', () => window.open('http://autre.localhost:' +
 const files = { 'photos-vacances.zip': [24, 9000], 'film-de-famille.mkv': [700, 2600], 'sauvegarde-projet.7z': [160, 700] };
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
+  if (url.pathname.startsWith('/espace')) {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    // Remèdes à la liste de saisie de Windows, qui recouvrirait celle de TitanFox.
+    const remedy = { 2: `for (const e of ['pointerdown', 'focusin']) document.addEventListener(e, (v) => { if (v.target.tagName === 'INPUT') v.target.setAttribute('autocomplete', 'off'); }, true)`, 3: `for (const i of document.querySelectorAll('input')) i.setAttribute('autocomplete', 'off')` }[url.searchParams.get('v')] || '';
+    return res.end(url.pathname === '/espace/membre' ? '<!doctype html><title>Mon espace</title><body style="font:20px system-ui;margin:60px"><h1>Bienvenue Camille</h1>' : `<!doctype html><html lang="fr"><title>Mon espace</title><style>body{margin:0;font:17px system-ui;background:#eef2f1;color:#1d2b27}main{width:380px;margin:70px auto;background:#fff;border-radius:16px;padding:32px 36px;box-shadow:0 6px 30px #0002}h1{font-size:26px;margin:0 0 22px}label{display:block;margin-top:16px;font-size:14px}input{box-sizing:border-box;width:100%;height:44px;margin-top:6px;padding:0 12px;border:1px solid #9bb0a9;border-radius:8px;font-size:16px}button{width:100%;height:46px;margin-top:150px;border:0;border-radius:8px;background:#1f6f54;color:#fff;font-size:16px}</style><main><h1>Mon espace</h1><form action="/espace/membre" method="post"><label>Adresse e-mail<input name="identifiant" autocomplete="username"></label><label>Mot de passe<input name="secret" type="password" autocomplete="current-password"></label><button>Se connecter</button></form></main><script>${remedy}</script>`);
+  }
   if (!url.pathname.startsWith('/fichiers/')) { res.setHeader('Content-Type', 'text/html; charset=utf-8'); return res.end(article); }
   // Fichier servi lentement, en plusieurs morceaux : la barre montre les segments.
   const [megabytes, speedKb] = files[path.basename(url.pathname)] || [1, 1000];
@@ -308,6 +314,64 @@ const scenes = {
     await go('titanfox://extensions');
     await sleep(1500);
     await shot('extensions');
+  },
+  async 'cote-a-cote'() {
+    await open({ tabs: [tab(WIKI, 'Petit panda — Wikipédia', null, true), tab('https://www.openstreetmap.org/#map=6/27.5/88.5', 'OpenStreetMap')], settings: { tab_theme_color: true } });
+    await visit();
+    const [left, right] = await tool('list_tabs');
+    await tool('activate_tab', { id: left.id });
+    await tool('split_tab', { id: right.id });
+    await sleep(6000);
+    await shot('cote-a-cote');
+  },
+  async lecture() {
+    await open({ tabs: [tab(WIKI, 'Petit panda — Wikipédia', null, true)] }, 9000);
+    await shot('lecture-avant');
+    await tool('shortcut', { name: 'reader_mode' });
+    await sleep(2500);
+    await shot('lecture');
+  },
+  async traduction() {
+    const english = 'https://en.wikipedia.org/wiki/Red_panda';
+    await open({ tabs: [tab(english, 'Red panda — Wikipedia', null, true), tab(english, 'Red panda — Wikipedia')] });
+    await visit();
+    const [left, right] = await tool('list_tabs');
+    await tool('activate_tab', { id: right.id });
+    await sleep(1500);
+    await tool('translate_page');
+    await sleep(25000);
+    await shot('traduction-seule');
+    await tool('split_tab', { id: left.id });
+    await sleep(4000);
+    await shot('traduction');
+  },
+  async 'mots-de-passe'() {
+    const field = async (name) => {
+      const answer = await tool('eval_js', { script: `(() => { const b = document.querySelector('[name=${name}]').getBoundingClientRect(); return JSON.stringify([b.left + 60, b.top + b.height / 2, innerWidth, innerHeight]); })()` });
+      const [x, y, w, h] = [answer].flat().length === 4 ? answer : JSON.parse(answer);
+      const margin = (WIDTH - w) / 2;
+      await click(Math.round(margin + x), Math.round(HEIGHT - margin - h + y));
+    };
+    await open({ settings: { theme_mode: 'light' } }, 2500);
+    await go(`${LOCAL}/espace`);
+    await sleep(2500);
+    await field('identifiant');
+    await type('camille@exemple.fr{TAB}Lavande-4821{ENTER}');
+    await sleep(4500);
+    await shot('mots-de-passe-proposition');
+    await click(601, 254);
+    await sleep(1200);
+    await shot('mots-de-passe-enregistre');
+    for (const variant of [1, 2, 3]) {
+      await go(`${LOCAL}/espace?v=${variant}`);
+      await sleep(2500);
+      await field('identifiant');
+      await sleep(1500);
+      await shot(`mots-de-passe-liste-${variant}`);
+    }
+    await go('titanfox://passwords');
+    await sleep(1500);
+    await shot('mots-de-passe-page');
   },
   async prive() {
     await open({}, 1500);
