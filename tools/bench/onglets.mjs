@@ -266,11 +266,11 @@ try {
     await sleep(3500);
     screenshot('lecture-avant');
     check('la page n\'est pas en lecture au départ', /false/.test(await shown()), await shown());
-    await tool('shortcut', { name: 'reader' });
+    await tool('shortcut', { name: 'reader_mode' });
     await sleep(1500);
     screenshot('lecture');
     check('F9 affiche l\'article', /true/.test(await shown()), await shown());
-    await tool('shortcut', { name: 'reader' });
+    await tool('shortcut', { name: 'reader_mode' });
     await sleep(900);
     check('F9 rend la page', /false/.test(await shown()), await shown());
     check('moteur toujours là', (await tool('get_state')).engine === 'ready');
