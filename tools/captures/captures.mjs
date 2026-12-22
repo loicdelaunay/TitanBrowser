@@ -140,6 +140,19 @@ async function shot(name) {
   console.log(`  ${name}.png`);
 }
 
+/** Débogueur sur le moteur (si les symboles sont à côté) : la pile d'appels d'un arrêt brutal va dans `journaux`. */
+function debug() {
+  const cdb = 'C:\\Program Files (x86)\\Windows Kits\\10\\Debuggers\\x64\\cdb.exe';
+  const symbols = path.dirname(path.resolve(exe));
+  if (!fs.existsSync(cdb) || !fs.readdirSync(symbols).some((file) => file.endsWith('.pdb'))) return;
+  const list = JSON.parse(execFileSync('powershell', ['-NoProfile', '-Command', "ConvertTo-Json @(Get-CimInstance Win32_Process -Filter \"Name like 'titanfox%'\" | Select-Object Name,ProcessId)"]).toString());
+  const engine = list.find((p) => p.Name.includes('webview'));
+  console.log('  processus :', JSON.stringify(list));
+  if (!engine) return;
+  fs.mkdirSync(path.join(out, 'journaux'), { recursive: true });
+  spawn(cdb, ['-p', String(engine.ProcessId), '-y', symbols, '-logo', path.join(out, 'journaux', 'pile.txt'), '-c', 'sxd ld; sxe -c "" epr; g; .lastevent; kn 45; r; ~*kn 6; q'], { stdio: 'ignore' });
+}
+
 /** Lance un profil neuf ; `tabs`, `groups`, `closed` (fenêtres fermées), `apps`, `history`. */
 async function open({ settings = {}, tabs = [tab('titanfox://newtab', '', null, true)], groups = [], closed = [], history = [], apps = [] } = {}, wait = 4000) {
   await stop();
@@ -203,6 +216,8 @@ const scenes = {
     await open({ tabs: sites, groups, settings: { tab_theme_color: true } });
     await visit();
     await shot('onglets-groupes');
+    debug();
+    await sleep(6000);
     await move(300, 21);
     await sleep(2500);
     await shot('onglets-carte');
