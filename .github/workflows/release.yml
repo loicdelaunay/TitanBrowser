@@ -42,8 +42,8 @@ name: Release
 on:
   push:
     branches: [main]
-    paths-ignore: ["addons/**"]
     paths-ignore:
+      - "addons/**"
       - "README.md"
       - "README_TECHNICAL.md"
       - "docs/**"
