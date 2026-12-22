@@ -99,6 +99,11 @@ impl Browser {
         self.apply_user_filters();
     }
 
+    /// « Mes filtres », suivis des règles des addons actifs.
+    pub(super) fn all_user_filters(&self) -> Vec<String> {
+        self.settings().user_filters.iter().cloned().chain(self.addon_filters()).collect()
+    }
+
     /// Les moteurs reçoivent les règles réseau (bloqueur) et cosmétiques (script des pages).
     pub(super) fn apply_user_filters(&mut self) {
         self.send_adblock_settings();

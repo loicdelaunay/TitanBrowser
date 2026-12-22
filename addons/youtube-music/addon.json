@@ -1,0 +1,49 @@
+{
+  "id": "youtube-music",
+  "name": "YouTube Music",
+  "version": "1.0",
+  "description": "Sans publicité, avec un grand lecteur : pochette, paroles synchronisées et fond aux couleurs du morceau.",
+  "author": "TitanFox",
+  "homepage": "https://github.com/loicdelaunay/TitanBrowser/tree/main/addons/youtube-music",
+  "pages": [
+    { "matches": ["https://music.youtube.com/*"], "js": ["page.js"], "css": ["style.css"], "run_at": "start" }
+  ],
+  "filters": [
+    "||youtube.com/api/stats/ads^",
+    "||youtube.com/pagead/^",
+    "||youtube.com/youtubei/v1/player/ad_break^",
+    "||googleads.g.doubleclick.net^$domain=music.youtube.com",
+    "||static.doubleclick.net^$domain=music.youtube.com"
+  ],
+  "hosts": ["lrclib.net"],
+  "sites": [{ "matches": ["https://music.youtube.com/*"], "dark_mode": false, "keep_awake": true }],
+  "commands": [{ "id": "player", "title": "Grand lecteur et paroles", "shortcut": "Alt+L" }],
+  "settings": [
+    { "key": "auto_player", "type": "toggle", "group": "Grand lecteur", "label": "Remplacer le lecteur du site", "description": "S'ouvre avec le lecteur. Sinon : bouton « Paroles » ou Alt+L.", "default": true },
+    { "key": "keep_clips", "type": "toggle", "group": "Grand lecteur", "label": "Laisser les clips à l'écran", "description": "Le grand lecteur ne s'ouvre pas seul sur une vidéo.", "default": true },
+    { "key": "online_lyrics", "type": "toggle", "group": "Paroles", "label": "Paroles synchronisées", "description": "Cherchées sur lrclib.net, qui reçoit le titre, l'artiste, l'album et la durée.", "default": true },
+    { "key": "lyrics_style", "type": "choice", "group": "Paroles", "label": "Style", "default": "fluid",
+      "options": [
+        { "value": "fluid", "label": "Fluide" },
+        { "value": "glow", "label": "Lumineux" },
+        { "value": "spotlight", "label": "Projecteur" },
+        { "value": "plain", "label": "Sobre" }
+      ] },
+    { "key": "lyrics_size", "type": "number", "group": "Paroles", "label": "Taille", "default": 34, "min": 18, "max": 60, "step": 1, "unit": "px" },
+    { "key": "lyrics_fill", "type": "toggle", "group": "Paroles", "label": "Remplir mot à mot", "description": "Le rythme des mots est estimé quand les paroles ne le donnent pas.", "default": true },
+    { "key": "lyrics_offset", "type": "number", "group": "Paroles", "label": "Décalage", "description": "Positif : les paroles arrivent plus tôt.", "default": 0, "min": -5, "max": 5, "step": 0.1, "unit": "s" },
+    { "key": "theme", "type": "choice", "group": "Apparence", "label": "Thème du site", "default": "cover",
+      "options": [
+        { "value": "cover", "label": "Couleurs de la pochette" },
+        { "value": "black", "label": "Noir" },
+        { "value": "site", "label": "D'origine" }
+      ] },
+    { "key": "backdrop", "type": "number", "group": "Apparence", "label": "Intensité du fond", "default": 55, "min": 10, "max": 100, "step": 5, "unit": "%" },
+    { "key": "motion", "type": "toggle", "group": "Apparence", "label": "Fond animé", "description": "Dans le grand lecteur seulement.", "default": true },
+    { "key": "window_color", "type": "toggle", "group": "Apparence", "label": "Colorer la fenêtre", "description": "L'onglet ou la barre de titre prend la couleur du morceau.", "default": true },
+    { "key": "block_ads", "type": "toggle", "group": "Site", "label": "Retirer les publicités", "default": true },
+    { "key": "hide_promos", "type": "toggle", "group": "Site", "label": "Masquer les offres Premium", "default": true },
+    { "key": "still_here", "type": "toggle", "group": "Site", "label": "Ne pas s'interrompre", "description": "Répond « oui » quand le site demande si vous écoutez toujours.", "default": true },
+    { "key": "even_volume", "type": "toggle", "group": "Son", "label": "Volume égalisé", "description": "Rapproche les passages forts et faibles.", "default": false }
+  ]
+}

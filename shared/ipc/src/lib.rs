@@ -84,6 +84,9 @@ pub fn chrono_line(step: &str) -> Option<String> {
     Some(format!("chrono {} {step}", now.as_millis()))
 }
 
+/// Début des messages des addons parmi ceux des pages (voir `titanfox-addons`).
+pub const ADDON_MESSAGE_PREFIX: &str = "__tf_addon:";
+
 /// Fenêtres et onglets que les pages peuvent ouvrir.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -433,6 +436,9 @@ pub enum ShellMsg {
         #[serde(default)]
         user_filters: String,
     },
+    /// Addons de TitanFox : `scripts` au début de chaque document à venir ;
+    /// `live` tout de suite dans les pages ouvertes (réglages changés).
+    SetAddons { scripts: Vec<String>, live: String },
     /// Fenêtres que les pages peuvent ouvrir ; `allowed` : sites (noms
     /// d'hôte) qui peuvent toutes les ouvrir, sauf celles des listes.
     SetPopupPolicy { level: PopupLevel, allowed: Vec<String> },
@@ -691,6 +697,8 @@ pub enum EngineMsg {
     /// Fenêtre ou onglet demandé par la page de l'onglet `id` et refusé ;
     /// `known` : son domaine est dans les listes (sinon, seulement suspect).
     WindowBlocked { id: TabId, url: String, known: bool },
+    /// Message d'un addon depuis la page de l'onglet (sans son préfixe).
+    AddonMessage { id: TabId, body: String },
     /// État du bloqueur après chargement des listes.
     AdblockStatus { enabled: bool, rules: u32 },
     /// Élément choisi avec le sélecteur ([`ShellMsg::PickElement`]) : sélecteur CSS.

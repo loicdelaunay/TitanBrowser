@@ -261,6 +261,8 @@ struct Shared {
     /// Dernier geste dans la page de chaque onglet.
     clicks: RefCell<HashMap<TabId, (popup::Click, Instant)>>,
     popup_policy: RefCell<(PopupLevel, Vec<String>)>,
+    /// Scripts des addons, à lancer au début de chaque document.
+    addon_scripts: RefCell<Vec<String>>,
     /// Dernière navigation commencée, par onglet (identifiant de WebView2).
     navigations: RefCell<HashMap<TabId, u64>>,
     environment: RefCell<Option<ICoreWebView2Environment>>,
@@ -781,7 +783,9 @@ fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) 
         .with_initialization_script(LINK_NEW_TAB_SCRIPT)
         .with_ipc_handler(move |request| {
             let body = request.body();
-            if let Some(click) = body.strip_prefix(popup::CLICK_MESSAGE) {
+            if let Some(message) = body.strip_prefix(titanfox_ipc::ADDON_MESSAGE_PREFIX) {
+                ipc_shared.send(&EngineMsg::AddonMessage { id, body: message.to_owned() });
+            } else if let Some(click) = body.strip_prefix(popup::CLICK_MESSAGE) {
                 ipc_shared.clicks.borrow_mut().insert(id, (popup::parse_click(click), Instant::now()));
             } else if let Some(url) = body.strip_prefix("__tf_open_tab:") {
                 let _ = ipc_proxy.send_event(UserEvent::OpenTab { opener: id, url: url.to_owned(), background: true });
@@ -1274,6 +1278,8 @@ struct Tab {
     webview: WebView,
     core: ICoreWebView2,
     runtime_script_id: Rc<RefCell<Option<String>>>,
+    /// Scripts des addons enregistrés dans la page (identifiants de WebView2).
+    addon_script_ids: Rc<RefCell<Vec<String>>>,
     suspended: bool,
     /// « Jamais mis en veille » (menu de l'onglet) : jamais suspendu.
     keep_awake: bool,
@@ -1373,6 +1379,7 @@ impl Engine {
             held_windows: RefCell::default(),
             clicks: RefCell::default(),
             popup_policy: RefCell::default(),
+            addon_scripts: RefCell::default(),
             navigations: RefCell::default(),
             environment: RefCell::default(),
             cpu_samples: RefCell::default(),
@@ -1579,7 +1586,11 @@ impl Engine {
         self.apply_user_agent(&core, false);
         let runtime_script_id = Rc::new(RefCell::new(None));
         Self::apply_controller_bounds(&webview, width, height);
-        self.tabs.insert(id, Tab { webview, core: core.clone(), runtime_script_id: runtime_script_id.clone(), suspended: false, keep_awake: false });
+        // Avant le script de TitanFox : la première navigation attend celui-ci,
+        // et WebView2 enregistre les scripts dans l'ordre.
+        let addon_script_ids = Rc::default();
+        self.install_addon_scripts(&core, &addon_script_ids);
+        self.tabs.insert(id, Tab { webview, core: core.clone(), runtime_script_id: runtime_script_id.clone(), addon_script_ids, suspended: false, keep_awake: false });
         if !background {
             self.activate(id);
         }
@@ -1732,6 +1743,30 @@ impl Engine {
             && let Some(url) = nav_fallback.as_deref()
         {
             let _ = unsafe { core.Navigate(&HSTRING::from(url)) };
+        }
+    }
+
+    /// Enregistre les scripts des addons pour les prochains documents, à la
+    /// place des précédents.
+    fn install_addon_scripts(&self, core: &ICoreWebView2, slot: &Rc<RefCell<Vec<String>>>) {
+        for old in slot.borrow_mut().drain(..) {
+            // SAFETY: appel COM sur une WebView vivante.
+            let _ = unsafe { core.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(old.as_str())) };
+        }
+        for script in self.shared.addon_scripts.borrow().iter() {
+            let slot = slot.clone();
+            // SAFETY: idem.
+            let _ = unsafe {
+                core.AddScriptToExecuteOnDocumentCreated(
+                    &HSTRING::from(script.as_str()),
+                    &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |result, id| {
+                        if result.is_ok() {
+                            slot.borrow_mut().push(id);
+                        }
+                        Ok(())
+                    })),
+                )
+            };
         }
     }
 
@@ -3138,7 +3173,9 @@ impl Engine {
         self.apply_reduced_motion(&core);
         let runtime_script_id = Rc::new(RefCell::new(None));
         self.install_runtime_script(&core, &runtime_script_id);
-        self.tabs.insert(id, Tab { webview, core, runtime_script_id, suspended: false, keep_awake: false });
+        let addon_script_ids = Rc::default();
+        self.install_addon_scripts(&core, &addon_script_ids);
+        self.tabs.insert(id, Tab { webview, core, runtime_script_id, addon_script_ids, suspended: false, keep_awake: false });
         self.openers.insert(id, request.opener);
         let opener_page = self.shared.documents.borrow().get(&request.opener).cloned().unwrap_or_default();
         self.shared.fresh_windows.borrow_mut().insert(id, (request.opener, opener_page));
@@ -3451,6 +3488,24 @@ impl Engine {
                     };
                     if let Err(error) = result {
                         eprintln!("titanfox-webview : cache non vidé : {error}");
+                    }
+                }
+            },
+            ShellMsg::SetAddons { scripts, live } => {
+                let changed = *self.shared.addon_scripts.borrow() != scripts;
+                *self.shared.addon_scripts.borrow_mut() = scripts;
+                for tab in self.tabs.values() {
+                    if changed {
+                        self.install_addon_scripts(&tab.core, &tab.addon_script_ids);
+                    }
+                    if !live.is_empty() {
+                        // SAFETY: appel COM sur une WebView vivante.
+                        let _ = unsafe {
+                            tab.core.ExecuteScript(
+                                &HSTRING::from(live.as_str()),
+                                &ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(()))),
+                            )
+                        };
                     }
                 }
             },

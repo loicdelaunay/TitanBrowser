@@ -29,7 +29,9 @@ mod updates_page;
 mod hover_card;
 mod user_filters;
 mod windows_menu;
+mod addons;
 mod blocked_windows;
+mod web_apps;
 
 pub(crate) use session::windows_to_restore;
 
@@ -502,6 +504,9 @@ pub struct Browser {
     visible: bool,
     profile: Profile,
     settings: SettingsFile,
+    /// Réglages en vigueur quand des addons en imposent certains.
+    effective_settings: Option<Settings>,
+    addons: addons::AddonsState,
     store: Option<Store>,
     /// Fils de fond de la base : écritures fréquentes en file, recherches de
     /// la barre d'adresse (voir `db`).
@@ -554,6 +559,8 @@ pub struct Browser {
     address: Entity<TextInput>,
     page_search: Entity<TextInput>,
     new_tab_search: Entity<TextInput>,
+    /// Applications web installées (accueil, barre de recherche).
+    web_apps: Vec<web_apps::WebApp>,
     settings_search: Entity<TextInput>,
     /// Adresse d'une liste de filtres à ajouter (réglages du bloqueur).
     filter_list_input: Entity<TextInput>,
@@ -929,6 +936,7 @@ impl Browser {
             address,
             page_search,
             new_tab_search,
+            web_apps: Vec::new(),
             settings_search,
             filter_list_input,
             user_filter_input,
@@ -990,6 +998,8 @@ impl Browser {
             tab_strip_scroll: gpui::ScrollHandle::new(),
             tab_rail_scroll: gpui::ScrollHandle::new(),
             tab_strip_revealed: Cell::new(None),
+            effective_settings: None,
+            addons: addons::AddonsState::default(),
             hover_cards: hover_card::HoverCards::default(),
             hover_card_rect: Rc::default(),
             popup_notice: None,
@@ -1029,6 +1039,7 @@ impl Browser {
         {
             this.page_data.apps = apps;
         }
+        this.load_addons();
         this.refresh_bar(cx);
         this.apply_theme(window, cx);
         // Chaque fenêtre du navigateur a sa session (comme Firefox) : celle
@@ -1270,13 +1281,14 @@ impl Browser {
     }
 
     fn settings(&self) -> &Settings {
-        &self.settings.settings
+        self.effective_settings.as_ref().unwrap_or(&self.settings.settings)
     }
 
     /// Modifie les réglages et les enregistre.
     fn update_settings(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings)) {
         change(&mut self.settings.settings);
         self.settings.save();
+        self.refresh_effective_settings();
         self.push_sync_settings(cx);
         self.share_settings(cx);
         cx.notify();
@@ -1305,7 +1317,12 @@ impl Browser {
             return;
         }
         let old = std::mem::replace(&mut self.settings.settings, settings);
-        let new = self.settings();
+        if old.addons != self.settings.settings.addons {
+            self.apply_addons(window, cx);
+        } else {
+            self.refresh_effective_settings();
+        }
+        let new = &self.settings.settings;
         let options_changed = old.gpu != new.gpu
             || old.smooth_scrolling != new.smooth_scrolling
             || old.engine_flags_env() != new.engine_flags_env()
@@ -1629,7 +1646,7 @@ impl Browser {
         let msg = ShellMsg::SetAdblock {
             enabled: settings.adblock_enabled,
             lists: settings.filter_lists.clone(),
-            user_filters: settings.user_filters.join("\n"),
+            user_filters: self.all_user_filters().join("\n"),
         };
         self.adblock_rules = None;
         self.send(msg);
@@ -1665,7 +1682,7 @@ impl Browser {
         if muted {
             self.send(ShellMsg::SetMuted { id, muted });
         }
-        if self.tabs[index].keep_awake {
+        if self.tabs[index].keep_awake || self.addon_keeps_awake(&self.tabs[index].url) {
             self.send_keep_awake(index);
         }
     }
@@ -1743,6 +1760,7 @@ impl Browser {
         for msg in msgs {
             self.send(msg);
         }
+        self.send_addons();
         self.send_popup_policy();
         self.send_privacy_settings();
         self.send_user_agent();
@@ -1883,6 +1901,8 @@ impl Browser {
                     self.tabs[index].favicon_color = None;
                     self.tabs[index].theme_color = None;
                     self.tabs[index].dark_report = None;
+                    // Site qu'un addon veut toujours éveillé (musique).
+                    self.send_keep_awake(index);
                     // Les demandes de l'ancien site n'ont plus lieu d'être.
                     self.drop_permission_prompts(id);
                     // Chaque site retrouve son zoom.
@@ -1993,6 +2013,7 @@ impl Browser {
                     }
                 }
             },
+            EngineMsg::AddonMessage { id, body } => self.on_addon_message(id, &body, window, cx),
             EngineMsg::WindowBlocked { id, url, .. } => self.on_window_blocked(id, url, cx),
             EngineMsg::AdblockStatus { enabled, rules } => {
                 self.adblock_rules = enabled.then_some(rules);
@@ -2303,7 +2324,11 @@ impl Browser {
             _ => return,
         };
         let result = match page {
-            InternalPage::NewTab => store.top_sites(8).map(|sites| self.page_data.top_sites = sites),
+            InternalPage::NewTab => {
+                let sites = store.top_sites(8).map(|sites| self.page_data.top_sites = sites);
+                self.refresh_web_apps();
+                sites
+            },
             InternalPage::History => {
                 store.history(&query, 300).map(|entries| self.page_data.history = entries)
             },
@@ -3563,7 +3588,10 @@ impl Browser {
                 let url = omnibox::display_url(&self.tabs[self.active].url).to_owned();
                 self.address.update(cx, |input, cx| input.set_text(url, cx));
             },
-            TextInputEvent::Changed(text) => self.on_address_typed(text.clone(), window, cx),
+            TextInputEvent::Changed(text) => {
+                self.suggest.home = false;
+                self.on_address_typed(text.clone(), window, cx);
+            },
             TextInputEvent::Up => self.move_suggestion(false, cx),
             TextInputEvent::Down => self.move_suggestion(true, cx),
         }
@@ -3576,8 +3604,26 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let TextInputEvent::Submit(text) = event {
-            self.navigate_input(&text.clone(), window, cx);
+        // Mêmes suggestions que la barre d'adresse, sous ce champ.
+        match event {
+            TextInputEvent::Submit(text) => self.submit_address(text.clone(), window, cx),
+            TextInputEvent::Changed(text) => {
+                self.suggest.home = true;
+                self.on_address_typed(text.clone(), window, cx);
+            },
+            TextInputEvent::Cancel if self.suggest.open => {
+                let typed = self.suggest.typed.clone();
+                self.close_suggestions(cx);
+                self.new_tab_search.update(cx, |input, cx| input.set_text(typed, cx));
+            },
+            TextInputEvent::Cancel => {},
+            TextInputEvent::Blurred => {
+                if self.suggest.home {
+                    self.close_suggestions(cx);
+                }
+            },
+            TextInputEvent::Up => self.move_suggestion(false, cx),
+            TextInputEvent::Down => self.move_suggestion(true, cx),
         }
     }
 

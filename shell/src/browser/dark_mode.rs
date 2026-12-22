@@ -37,7 +37,7 @@ impl Browser {
         privacy.block_video_ads = self.settings().adblock_enabled;
         // Éléments masqués de « Mes filtres » (sélecteur d'éléments, règles `##`).
         privacy.hidden_elements =
-            if self.settings().adblock_enabled { super::user_filters::cosmetic_rules(&self.settings().user_filters) } else { Vec::new() };
+            if self.settings().adblock_enabled { super::user_filters::cosmetic_rules(&self.all_user_filters()) } else { Vec::new() };
         self.send(ShellMsg::SetPrivacy(privacy));
     }
 
@@ -55,7 +55,8 @@ impl Browser {
         let now_min = current_day_minutes();
         let active_now = self.settings().dark_mode.is_active_at(now_min);
         self.dark_mode_active_cache = active_now;
-        let config = self.settings().dark_mode.to_ipc(now_min);
+        let mut config = self.settings().dark_mode.to_ipc(now_min);
+        self.add_addon_dark_rules(&mut config.sites);
         self.send(ShellMsg::SetDarkMode(config));
     }
 

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, Entity, Image, MouseButton, Stateful, Task, Window, div,
+    AnyElement, ClickEvent, Context, Div, Entity, Image, MouseButton, Stateful, Task, Window, canvas, div,
     img, prelude::*, px, rgb,
 };
 use serde::Deserialize;
@@ -443,8 +443,19 @@ impl Browser {
                 )
         });
 
+        let search_slot = self.suggest.home_bounds.clone();
         let search_bar = home_cfg.show_search.then(|| {
             div()
+                .relative()
+                // Page plus haute que la fenêtre : la barre garde sa hauteur.
+                .flex_none()
+                .child(
+                    canvas(move |bounds, _, _| search_slot.set(Some(bounds)), |_, _, _, _| {})
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                )
                 .w_full()
                 .max_w(px(580.))
                 .h(px(48.))
@@ -484,6 +495,9 @@ impl Browser {
         }
 
         let mut grid = div().w_full().max_w(px(1060.)).flex().flex_col().gap(px(16.));
+        if home_cfg.show_apps {
+            grid = grid.children(self.render_apps_card(&theme, cx));
+        }
         if !row1.is_empty() {
             grid = grid.child(div().w_full().flex().flex_wrap().gap(px(16.)).children(row1));
         }
@@ -568,7 +582,7 @@ impl Browser {
             .child(div().absolute().bottom(px(18.)).right(px(20.)).child(customize_btn))
     }
 
-    fn bento_card(theme: &Theme) -> Div {
+    pub(super) fn bento_card(theme: &Theme) -> Div {
         div()
             .rounded(px(22.))
             .bg(theme.surface_container_low)
@@ -1134,6 +1148,12 @@ impl Browser {
                         "Accès rapide",
                         cfg.show_shortcuts,
                         Box::new(|this, cx| this.update_settings(cx, |s| s.home.show_shortcuts = !s.home.show_shortcuts)),
+                    ))
+                    .child(toggle_row(
+                        "hw-apps",
+                        "Applications installées",
+                        cfg.show_apps,
+                        Box::new(|this, cx| this.update_settings(cx, |s| s.home.show_apps = !s.home.show_apps)),
                     ))
                     .child(toggle_row(
                         "hw-clock",

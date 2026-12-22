@@ -311,6 +311,9 @@ pub struct HomeSettings {
     pub weather_fahrenheit: bool,
     #[serde(default = "default_true")]
     pub show_shortcuts: bool,
+    /// Carte des applications web installées.
+    #[serde(default = "default_true")]
+    pub show_apps: bool,
     #[serde(default)]
     pub custom_shortcuts: Vec<HomeShortcut>,
     #[serde(default = "default_true")]
@@ -334,6 +337,7 @@ impl Default for HomeSettings {
             weather_city: default_weather_city(),
             weather_fahrenheit: false,
             show_shortcuts: true,
+            show_apps: true,
             custom_shortcuts: Vec::new(),
             show_clock: true,
             clock_note: String::new(),
@@ -436,6 +440,8 @@ pub struct Settings {
     /// « Mes filtres » : règles du bloqueur de l'utilisateur (sites bloqués,
     /// éléments masqués…), au format des listes.
     pub user_filters: Vec<String>,
+    /// Addons de TitanFox : actifs ou non, et leurs réglages.
+    pub addons: titanfox_addons::States,
     /// Fenêtres et onglets que les pages peuvent ouvrir.
     pub popup_level: titanfox_ipc::PopupLevel,
     /// Sites autorisés à ouvrir toutes leurs fenêtres.
@@ -527,6 +533,7 @@ impl Default for Settings {
             custom_user_agent: String::new(),
             web_payments: false,
             user_filters: Vec::new(),
+            addons: titanfox_addons::States::new(),
             popup_level: titanfox_ipc::PopupLevel::default(),
             popup_sites: Vec::new(),
             download_segments: 8,

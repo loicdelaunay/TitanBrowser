@@ -20,6 +20,7 @@ pub const SHARED_SETTINGS: &[&str] = &[
     "adblock_enabled",
     "filter_lists",
     "adblock_exceptions",
+    "addons",
     "popup_level",
     "popup_sites",
     "restore_session",

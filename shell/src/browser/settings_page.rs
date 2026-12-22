@@ -20,7 +20,7 @@ use crate::ui::{card, chip, divider, filled_button, icon, icon_button, segmented
 pub(super) const PRIVACY_CATEGORY: usize = 5;
 pub(super) const FEATURES_CATEGORY: usize = 6;
 pub(super) const BOOKMARKS_CATEGORY: usize = 7;
-pub(super) const SYNC_CATEGORY: usize = 13;
+pub(super) const SYNC_CATEGORY: usize = 14;
 
 /// Un réglage : libellé, description et commande.
 pub(super) struct Row {
@@ -234,6 +234,7 @@ impl Browser {
             Category { title: "Téléchargements", icon: Icon::Download, blocks: vec![self.downloads_block(&theme, cx)] },
             Category { title: "Données et cache", icon: Icon::Database, blocks: vec![self.data_block(&theme, cx)] },
             Category { title: "Applications", icon: Icon::Apps, blocks: vec![self.apps_block(&theme, cx)] },
+            Category { title: "Addons", icon: Icon::Extension, blocks: vec![self.addons_block(&theme, cx)] },
             Category { title: "Démarrage", icon: Icon::Rocket, blocks: vec![self.startup_block(&theme, cx)] },
             Category {
                 title: "Performance",

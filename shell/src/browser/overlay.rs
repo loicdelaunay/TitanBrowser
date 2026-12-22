@@ -30,7 +30,7 @@ pub(super) struct MenuItem {
     label: SharedString,
     icon: Option<Icon>,
     image: Option<Arc<Image>>,
-    shortcut: Option<&'static str>,
+    shortcut: Option<SharedString>,
     enabled: bool,
     checked: Option<bool>,
     /// Ouvre un sous-niveau (flèche à droite, le menu reste ouvert).
@@ -76,8 +76,8 @@ impl MenuItem {
         self
     }
 
-    pub fn shortcut(mut self, shortcut: &'static str) -> Self {
-        self.shortcut = Some(shortcut);
+    pub fn shortcut(mut self, shortcut: impl Into<SharedString>) -> Self {
+        self.shortcut = Some(shortcut.into());
         self
     }
 

@@ -134,6 +134,12 @@ impl Browser {
                 );
             }
         }
+        let addons = self.addon_menu();
+        if !addons.is_empty() {
+            entries.push(MenuEntry::Separator);
+            entries.extend(addons);
+            entries.push(MenuEntry::Separator);
+        }
         entries.push(
             MenuItem::new("Ouvrir un fichier…", |this, window, cx| this.open_file(window, cx))
                 .icon(Icon::FolderOpen)
@@ -1033,7 +1039,7 @@ impl Browser {
                 MenuItem::new("Annuler", |_, _, _| {}).icon(Icon::Close).into(),
             ];
         }
-        vec![
+        let mut entries: Vec<MenuEntry> = vec![
             MenuItem::new("Ouvrir dans TitanFox", |this, _, cx| {
                 let url = this.tabs[this.active].url.clone();
                 crate::open_in_main_window(url, cx);
@@ -1047,12 +1053,20 @@ impl Browser {
             .icon(Icon::ContentCopy)
             .into(),
             MenuEntry::Separator,
+        ];
+        let addons = self.addon_menu();
+        if !addons.is_empty() {
+            entries.extend(addons);
+            entries.push(MenuEntry::Separator);
+        }
+        entries.push(
             MenuItem::new(format!("Désinstaller « {name} »…"), move |this, _, cx| {
                 this.open_overlay(OverlayKind::AppWindow { confirm: true }, position, gpui::Anchor::TopRight, cx);
             })
             .icon(Icon::Delete)
             .into(),
-        ]
+        );
+        entries
     }
 
     /// Désinstalle l'application de cette fenêtre (raccourcis compris) et ferme la fenêtre.

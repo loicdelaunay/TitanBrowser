@@ -1,0 +1,84 @@
+/* Addon YouTube Music. Les attributs data-tf-* et les variables --tf-* sont posés par page.js. */
+
+/* --- Thèmes du site ------------------------------------------------------- */
+#tf-backdrop{display:none;position:fixed;inset:0;z-index:-1;pointer-events:none;background:#0c0c0f;overflow:hidden}
+/* Fonds : une petite image floue, agrandie. Flouter en grand coûterait cher à chaque image. */
+#tf-backdrop::before,#tf-player .tf-back i{content:"";position:absolute;left:50%;top:50%;width:160px;height:160px;margin:-80px;background:var(--tf-cover) center/cover;filter:blur(14px) saturate(1.6) brightness(.62);transform:scale(var(--tf-scale,14));will-change:transform}
+#tf-backdrop::before{opacity:var(--tf-strength,.55)}
+#tf-backdrop::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,hsl(var(--tf-hue,220) var(--tf-sat,12%) 10%/.45),rgba(8,8,11,.78))}
+html[data-tf-theme=cover] #tf-backdrop{display:block}
+html[data-tf-theme=cover]{background:#0c0c0f!important}
+html[data-tf-theme=cover] :is(body,ytmusic-app,ytmusic-app-layout,ytmusic-browse-response,ytmusic-search-page,ytmusic-player-page,ytmusic-nav-bar,ytmusic-guide-renderer,#nav-bar-background,#mini-guide-background,#guide-wrapper,#guide-content,#guide-spacer){background:transparent!important}
+html[data-tf-theme=cover] ytmusic-nav-bar{background:linear-gradient(180deg,hsl(var(--tf-hue,220) var(--tf-sat,12%) 9%/.92),hsl(var(--tf-hue,220) var(--tf-sat,12%) 9%/.6))!important}
+html[data-tf-theme=cover] #guide-wrapper{background:rgba(8,8,11,.32)!important;border-right:0!important}
+html[data-tf-theme=cover] :is(#player-bar-background,ytmusic-player-bar){background:rgba(9,9,12,.94)!important}
+html[data-tf-theme=black]{background:#000!important}
+html[data-tf-theme=black] :is(body,ytmusic-app,ytmusic-app-layout,ytmusic-browse-response,ytmusic-player-page,ytmusic-nav-bar,#nav-bar-background,#mini-guide-background,#guide-wrapper,#player-bar-background,ytmusic-player-bar){background:#000!important}
+html[data-tf-theme=black] :is(.background-gradient,.immersive-background){display:none!important}
+html:is([data-tf-theme=cover],[data-tf-theme=black]) ytmusic-carousel-shelf-basic-header-renderer .title{font-weight:800!important;letter-spacing:-.015em}
+html:is([data-tf-theme=cover],[data-tf-theme=black]) ytmusic-responsive-list-item-renderer:hover{background:rgba(255,255,255,.07);border-radius:10px}
+
+/* --- Publicités et offres --------------------------------------------------- */
+html[data-tf-no-promos] :is(ytmusic-mealbar-promo-renderer,ytmusic-statement-banner-renderer,ytmusic-guide-entry-renderer:has(a[href*="premium"])){display:none!important}
+
+/* --- Bouton de la barre du lecteur -------------------------------------------- */
+#tf-open{all:unset;box-sizing:border-box;width:40px;height:40px;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;color:#aaa;cursor:pointer}
+#tf-open:hover{color:#fff;background:rgba(255,255,255,.1)}
+html[data-tf-open] #tf-open{color:#fff}
+#tf-open:focus-visible{outline:2px solid #fff}
+
+/* --- Grand lecteur --------------------------------------------------------------- */
+#tf-player{position:fixed;inset:0 0 var(--tf-bar,72px);z-index:2000;overflow:hidden;color:#fff;background:#101014;font-family:"Inter","Segoe UI Variable Display","SF Pro Display",system-ui,Roboto,sans-serif;animation:tf-in .28s cubic-bezier(.2,.8,.2,1)}
+#tf-player[hidden]{display:none}
+@keyframes tf-in{from{opacity:0;transform:translateY(24px)}}
+#tf-player .tf-back{position:absolute;inset:0;overflow:hidden}
+#tf-player .tf-back i{opacity:calc(.35 + var(--tf-strength,.55)*.65)}
+#tf-player .tf-back i+i{opacity:.45;mix-blend-mode:screen;transform:scale(calc(var(--tf-scale,14)*-1),var(--tf-scale,14)) rotate(35deg)}
+#tf-player .tf-back::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,.1),rgba(0,0,0,.38))}
+html[data-tf-motion] #tf-player .tf-back i{animation:tf-drift 70s linear infinite}
+html[data-tf-motion] #tf-player .tf-back i+i{animation:tf-drift-back 95s linear infinite}
+@keyframes tf-drift{to{transform:scale(var(--tf-scale,14)) rotate(360deg)}}
+@keyframes tf-drift-back{to{transform:scale(calc(var(--tf-scale,14)*-1),var(--tf-scale,14)) rotate(395deg)}}
+#tf-player .tf-tools{position:absolute;inset:12px 14px auto;z-index:2;display:flex;gap:6px}
+#tf-player .tf-tools span{flex:1}
+#tf-player .tf-tools button{all:unset;box-sizing:border-box;width:40px;height:40px;display:flex;align-items:center;justify-content:center;border-radius:50%;color:rgba(255,255,255,.8);cursor:pointer}
+#tf-player .tf-tools button:hover{background:rgba(255,255,255,.14);color:#fff}
+#tf-player button:focus-visible{outline:2px solid #fff;outline-offset:2px}
+#tf-player .tf-main{position:absolute;inset:0;display:grid;grid-template-columns:minmax(260px,min(38vw,62vh)) minmax(0,1fr);gap:clamp(28px,5vw,88px);padding:clamp(56px,8vh,84px) clamp(28px,5.5vw,96px) clamp(24px,5vh,56px)}
+#tf-player .tf-now{display:flex;flex-direction:column;justify-content:center;gap:18px;min-width:0}
+#tf-player .tf-cover{width:100%;aspect-ratio:1;object-fit:cover;border-radius:14px;background:rgba(255,255,255,.06);box-shadow:0 22px 60px rgba(0,0,0,.42)}
+#tf-player .tf-title{font-size:clamp(18px,1.7vw,26px);font-weight:750;letter-spacing:-.01em;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+#tf-player .tf-artist{margin-top:4px;font-size:clamp(14px,1.15vw,18px);font-weight:600;color:rgba(255,255,255,.62);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#tf-player .tf-lyrics{position:relative;min-width:0;min-height:0;overflow:hidden;-webkit-mask:linear-gradient(transparent,#000 12%,#000 82%,transparent);mask:linear-gradient(transparent,#000 12%,#000 82%,transparent)}
+#tf-player .tf-list{transition:transform .65s cubic-bezier(.22,.8,.24,1);will-change:transform}
+#tf-player .tf-browsing .tf-list{transition-duration:.12s}
+#tf-player .tf-line{all:unset;display:block;box-sizing:border-box;width:100%;padding:.34em 0;font-size:var(--tf-size,34px);line-height:1.22;font-weight:780;letter-spacing:-.018em;color:rgba(255,255,255,.34);cursor:pointer;text-align:start;transform-origin:left center;transition:color .4s,filter .4s,opacity .4s,transform .45s cubic-bezier(.2,.8,.2,1)}
+#tf-player .tf-line:dir(rtl){transform-origin:right center}
+#tf-player button.tf-line:hover{color:rgba(255,255,255,.8);filter:none!important;opacity:1!important}
+#tf-player .tf-active{color:#fff}
+#tf-player .tf-note{position:absolute;inset:0;display:flex;align-items:center;font-size:18px;font-weight:600;color:rgba(255,255,255,.6);pointer-events:none}
+#tf-player .tf-note:empty{display:none}
+/* Paroles sans horaires : simple texte qui défile. */
+#tf-player .tf-still{overflow-y:auto;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.3) transparent}
+#tf-player .tf-still .tf-line{font-size:calc(var(--tf-size,34px)*.62);font-weight:600;color:rgba(255,255,255,.86);cursor:text;user-select:text;margin:0}
+/* Remplissage : le mot chanté passe du gris au blanc, de gauche à droite. */
+html[data-tf-fill] #tf-player .tf-active span{--p:0%;color:transparent;background:linear-gradient(90deg,#fff calc(var(--p) - 6%),rgba(255,255,255,.36) calc(var(--p) + 6%));-webkit-background-clip:text;background-clip:text}
+html[data-tf-fill] #tf-player .tf-active span:dir(rtl){background-image:linear-gradient(270deg,#fff calc(var(--p) - 6%),rgba(255,255,255,.36) calc(var(--p) + 6%))}
+/* Styles */
+html[data-tf-lyrics=fluid] #tf-player .tf-line:not(.tf-active){filter:blur(calc(var(--d,1)*.85px));transform:scale(.97)}
+html[data-tf-lyrics=fluid] #tf-player .tf-browsing .tf-line{filter:none}
+html[data-tf-lyrics=glow] #tf-player .tf-active{filter:drop-shadow(0 0 18px hsl(var(--tf-hue,220) 90% 72%/.75));transform:scale(1.03)}
+html[data-tf-lyrics=spotlight] #tf-player .tf-line:not(.tf-active){opacity:calc(.5 - var(--d,1)*.09)}
+html[data-tf-lyrics=spotlight] #tf-player .tf-browsing .tf-line{opacity:.9}
+html[data-tf-lyrics=plain] #tf-player .tf-line{font-weight:650;letter-spacing:0}
+html #tf-player .tf-still .tf-line{filter:none!important;opacity:1!important;transform:none!important}
+/* Fenêtre étroite, téléphone : la pochette devient un en-tête. */
+@media (max-width:820px){
+  #tf-player .tf-main{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);gap:16px;padding:60px 20px 12px}
+  #tf-player .tf-now{flex-direction:row;align-items:center;justify-content:flex-start;gap:14px}
+  #tf-player .tf-now>div{min-width:0;flex:1}
+  #tf-player .tf-cover{width:76px;border-radius:10px;box-shadow:none}
+  #tf-player .tf-line{font-size:min(var(--tf-size,34px),8vw)}
+}
+@media (max-height:460px) and (min-width:821px){#tf-player .tf-main{padding-block:48px 16px}}
+@media (prefers-reduced-motion:reduce){#tf-player,#tf-player .tf-back i{animation:none!important}#tf-player .tf-list,#tf-player .tf-line{transition:none}}

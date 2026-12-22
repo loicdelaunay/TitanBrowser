@@ -58,6 +58,22 @@ const server = http.createServer(async (req, res) => {
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const BASE = `http://127.0.0.1:${server.address().port}`;
 
+// Un addon posé dans le profil, comme le ferait l'utilisateur.
+const addon = path.join(dir, 'addons', 'essai');
+fs.mkdirSync(addon, { recursive: true });
+fs.writeFileSync(path.join(addon, 'addon.json'), JSON.stringify({
+  id: 'essai', name: 'Essai', version: '1', pages: [{ matches: ['http://127.0.0.1/addon*'], js: ['a.js'], css: ['a.css'] }],
+}));
+fs.writeFileSync(path.join(addon, 'a.css'), 'h1{color:rgb(1,2,3)!important}');
+fs.writeFileSync(path.join(addon, 'a.js'), `(async () => {
+  const early = document.readyState;
+  await titan.storage.set('vu', 'oui');
+  const kept = await titan.storage.get('vu');
+  const refused = await titan.fetch('https://ailleurs.test/').catch((error) => (/hosts/.test(error.message) ? 'refusé' : error.message));
+  await titan.dom.ready();
+  document.title = ['addon', titan.platform, titan.app, early, kept, refused, getComputedStyle(document.querySelector('h1')).color].join(' | ');
+})();`);
+
 let calls = 0;
 async function tool(name, args = {}) {
   const token = fs.readFileSync(path.join(dir, 'mcp-token'), 'utf8').trim();
@@ -160,6 +176,12 @@ try {
     const ok = page.title === 'Fichier local' && page.url.startsWith('file:///') && !page.loading;
     console.log(`${ok ? 'ok    ' : 'ÉCHEC '} chemin local dans la barre d'adresse : ${page.title} (${page.url})`);
     if (!ok) failures.push('fichier local');
+    await tool('navigate', { url: `${BASE}/addon` });
+    await sleep(2500);
+    const wanted = 'addon | windows | false | loading | oui | refusé | rgb(1, 2, 3)';
+    const { title } = (await tabs())[0];
+    console.log(`${title === wanted ? 'ok    ' : 'ÉCHEC '} addon du profil : ${title}`);
+    if (title !== wanted) failures.push('addon');
     await tool('navigate', { url: `${BASE}/accueil` });
     await sleep(800);
   }

@@ -362,6 +362,8 @@ struct Page {
     /// Script des pages (tous les cadres, comme avec WebView2), remplacé
     /// quand les réglages changent.
     script: Retained<WKUserScript>,
+    /// Scripts des addons de TitanFox.
+    addon_scripts: Vec<Retained<WKUserScript>>,
     /// Délégués de TitanFox posés devant ceux de wry (la WKWebView ne les
     /// retient pas).
     _navigation: Option<Retained<delegates::Navigation>>,
@@ -403,6 +405,8 @@ struct State {
     extensions: bool,
     /// Onglet affiché ; les autres sont en arrière-plan.
     active: Option<TabId>,
+    /// Scripts des addons de TitanFox, pour chaque document.
+    addon_scripts: Vec<String>,
 }
 
 /// Moteur WebKit d'une fenêtre ; le détruire ferme ses pages.
@@ -465,6 +469,7 @@ impl WebKitEngine {
             cpu_samples: HashMap::new(),
             extensions: false,
             active: None,
+            addon_scripts: Vec::new(),
         }));
         ENGINES.with(|engines| engines.borrow_mut().insert(key, Rc::downgrade(&state)));
         // Extensions : WKWebExtension (macOS 15.4), jamais en navigation privée.
@@ -726,6 +731,7 @@ impl State {
                 self.performance = performance;
                 self.update_scripts();
             },
+            ShellMsg::SetAddons { scripts, live } => self.set_addons(scripts, &live),
             ShellMsg::SetDarkMode(dark) => {
                 self.dark = dark;
                 self.update_scripts();
@@ -940,6 +946,40 @@ impl State {
         }
     }
 
+    fn addon_user_scripts(&self, mtm: MainThreadMarker) -> Vec<Retained<WKUserScript>> {
+        self.addon_scripts.iter().map(|source| user_script(&NSString::from_str(source), false, mtm)).collect()
+    }
+
+    /// Addons changés : leurs scripts sont remplacés pour les prochains
+    /// documents, et `live` est lancé dans les pages ouvertes.
+    fn set_addons(&mut self, scripts: Vec<String>, live: &str) {
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        if self.addon_scripts != scripts {
+            self.addon_scripts = scripts;
+            let new = self.addon_user_scripts(mtm);
+            for page in self.pages.values_mut() {
+                let controller = page.view.manager();
+                // SAFETY: contrôleur et scripts vivants, sur le fil principal.
+                unsafe {
+                    let all = controller.userScripts();
+                    controller.removeAllUserScripts();
+                    for script in all.iter().filter(|script| !page.addon_scripts.iter().any(|old| std::ptr::eq(&**script, &**old))) {
+                        controller.addUserScript(&script);
+                    }
+                    for script in &new {
+                        controller.addUserScript(script);
+                    }
+                }
+                page.addon_scripts = new.clone();
+            }
+        }
+        if !live.is_empty() {
+            for page in self.pages.values() {
+                let _ = page.view.evaluate_script(live);
+            }
+        }
+    }
+
     fn create(&mut self, id: TabId, url: &str) {
         self.create_page(id, url, false);
     }
@@ -1075,6 +1115,11 @@ impl State {
             controller.addUserScript(&bridge);
             controller.addUserScript(&script);
         }
+        let addon_scripts = self.addon_user_scripts(mtm);
+        for script in &addon_scripts {
+            // SAFETY: idem.
+            unsafe { controller.addUserScript(script) };
+        }
         // Règles du bloqueur avant le premier chargement.
         shared.attach_rules(id, controller);
         if let Some(dark) = self.dark_scheme {
@@ -1088,6 +1133,7 @@ impl State {
             Page {
                 view,
                 script,
+                addon_scripts,
                 _navigation: navigation,
                 _ui: ui,
                 _url_observer: url_observer,
@@ -1206,6 +1252,8 @@ fn on_page_message(emit: &Emit, id: TabId, body: &str) {
             }
             extensions::perform_key_command(key, flags);
         }
+    } else if let Some(message) = body.strip_prefix(titanfox_ipc::ADDON_MESSAGE_PREFIX) {
+        emit(EngineMsg::AddonMessage { id, body: message.to_owned() });
     } else if body == "__tf_pointerdown" {
         emit(EngineMsg::ContentPointerDown);
     } else if let Some(selector) = body.strip_prefix("__tf_pick:") {

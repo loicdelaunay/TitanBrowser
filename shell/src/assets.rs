@@ -118,6 +118,7 @@ icons! {
     Rocket => "rocket_launch",
     Search => "search",
     SelectAll => "select_all",
+    SelectWindow => "select_window",
     Sensors => "sensors",
     Settings => "settings",
     Shield => "shield",

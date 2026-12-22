@@ -164,7 +164,7 @@ impl Browser {
             },
             Effect::SettingsChanged => {
                 self.settings = SettingsFile::load(&self.profile.data_dir);
-                self.apply_theme(window, cx);
+                self.apply_addons(window, cx);
                 self.send_privacy_settings();
                 self.send_performance_settings();
                 self.send_dark_mode_settings();

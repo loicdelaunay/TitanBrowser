@@ -582,6 +582,7 @@ impl Engine {
             | ShellMsg::SetUserAgent(_)
             | ShellMsg::PickElement { .. }
             | ShellMsg::SetPopupPolicy { .. }
+            | ShellMsg::SetAddons { .. }
             | ShellMsg::CaptureTabPreview { .. }
             | ShellMsg::RequestTabStats
             | ShellMsg::SetPerformance(_)

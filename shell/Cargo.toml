@@ -10,6 +10,7 @@ description = "TitanFox : navigateur web léger, interface Material Design 3 (GP
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
 titanfox-ipc = { path = "../shared/ipc" }
+titanfox-addons = { path = "../shared/addons" }
 titanfox-pages = { path = "../shared/pages" }
 # Gestionnaire de téléchargements (HTTP segmenté, torrents).
 titanfox-downloads = { path = "../shared/downloads" }

@@ -1,0 +1,225 @@
+// Essai des addons dans un vrai Chromium, avec le vrai côté navigateur (Rust)
+// mais une fausse page YouTube Music : aucun accès au site.
+//
+//   cargo build -p titanfox-addons --example pont && node shared/addons/tests/essai.mjs [dossier des captures]
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const { chromium } = createRequire(import.meta.url)('playwright');
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.join(here, '../../..');
+const shots = process.argv[2];
+const PONT = process.env.PONT || path.join(root, 'target/debug/examples/pont');
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'titanfox-addons-'));
+let failures = 0;
+const check = (what, ok, detail = '') => { console.log(`${ok ? 'ok    ' : 'ÉCHEC '} ${what}${ok ? '' : ' : ' + JSON.stringify(detail)}`); if (!ok) failures++; };
+
+// --- Le navigateur, côté Rust ---
+async function bridge(folder, app) {
+  const child = spawn(PONT, [path.join(temp, 'data'), ...(folder ? [folder] : [])], { stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, ...(app ? { TITANFOX_APP: '1' } : {}) } });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const { scripts } = JSON.parse((await lines.next()).value);
+  let queue = Promise.resolve();
+  const actions = [];
+  const send = (page, body) => (queue = queue.then(async () => {
+    child.stdin.write(JSON.stringify({ page, body }) + '\n');
+    const action = JSON.parse((await lines.next()).value);
+    actions.push(action);
+    return action;
+  }));
+  return { scripts, send, actions, close: () => child.kill() };
+}
+
+async function open(browser, host, url, routes, options = {}) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, ...options });
+  const page = await context.newPage();
+  page.on('pageerror', (error) => check('aucune erreur dans la page', false, error.message));
+  const colors = [];
+  await page.exposeBinding('__toHost', async (source, body) => {
+    if (!body.startsWith('__tf_addon:')) return void colors.push(body);
+    const action = await host.send(page.url(), body);
+    if (action.script) await page.evaluate(action.script).catch(() => {});
+  });
+  await page.addInitScript('window.ipc = { postMessage: (body) => window.__toHost(body) };');
+  for (const script of host.scripts) await page.addInitScript(script);
+  await page.route('**/*', async (route) => {
+    const answer = await routes(new URL(route.request().url()), route.request());
+    return answer ? route.fulfill(answer) : route.abort();
+  });
+  await page.goto(url);
+  return { page, colors, close: () => context.close() };
+}
+
+// --- Fausse page : mêmes éléments que le site, et sa politique de sécurité ---
+function wav(seconds) {
+  const rate = 8000, size = rate * seconds, data = Buffer.alloc(44 + size, 128);
+  data.write('RIFF', 0); data.writeUInt32LE(36 + size, 4); data.write('WAVEfmt ', 8); data.writeUInt32LE(16, 16); data.writeUInt16LE(1, 20); data.writeUInt16LE(1, 22);
+  data.writeUInt32LE(rate, 24); data.writeUInt32LE(rate, 28); data.writeUInt16LE(1, 32); data.writeUInt16LE(8, 34); data.write('data', 36); data.writeUInt32LE(size, 40);
+  return data;
+}
+const cover = fs.readFileSync(path.join(here, 'pochette.png'));
+const PLAYER = { videoDetails: { title: 'Essai' }, adPlacements: [1], playerAds: [2], adSlots: [3] };
+const card = (i) => `<ytmusic-two-row-item-renderer style="display:inline-block;width:150px;margin:0 22px 0 0"><img src="https://lh3.googleusercontent.com/c${i}=w226-h226-l90-rj" style="width:150px;border-radius:8px;filter:hue-rotate(${i * 55}deg)"><p>Album ${i + 1}<br><small style="color:#aaa">Artiste • 2026</small></p></ytmusic-two-row-item-renderer>`;
+const PAGE = `<!doctype html><title>YouTube Music</title><style>body{margin:0;background:#000;color:#fff;font:14px Roboto,sans-serif}ytmusic-app,ytmusic-app-layout,ytmusic-browse-response{display:block;background:#000;min-height:100vh}
+ytmusic-nav-bar{display:flex;position:fixed;top:0;left:0;right:0;height:64px;background:#000;align-items:center;padding-left:24px;font-size:20px}#guide-wrapper{position:fixed;top:64px;bottom:72px;left:0;width:240px;background:#030303;border-right:1px solid #222}#guide-wrapper p{margin:26px 34px;font-size:16px}
+main{padding:110px 40px 90px 300px}ytmusic-carousel-shelf-basic-header-renderer .title{font-size:28px;font-weight:700;margin:26px 0 18px}ytmusic-mealbar-promo-renderer{display:block;position:fixed;bottom:80px;right:20px;background:#fff;color:#000;padding:20px}
+ytmusic-player-bar{display:flex;position:fixed;bottom:0;left:0;right:0;height:72px;background:#212121;align-items:center;justify-content:space-between;padding:0 24px;z-index:3000}</style>
+<ytmusic-app><ytmusic-app-layout><ytmusic-nav-bar>Music</ytmusic-nav-bar><div id="guide-wrapper"><p>Accueil</p><p>Explorer</p><p>Bibliothèque</p></div>
+<ytmusic-browse-response><main>${['À réécouter', 'Mixés pour vous'].map((t) => `<ytmusic-carousel-shelf-basic-header-renderer><div class="title">${t}</div></ytmusic-carousel-shelf-basic-header-renderer>${[0, 1, 2, 3, 4].map(card).join('')}`).join('')}</main></ytmusic-browse-response>
+<ytmusic-mealbar-promo-renderer>Essayez Premium</ytmusic-mealbar-promo-renderer>
+<ytmusic-player-bar><span>⏮ ⏸ ⏭ &nbsp; 0:12</span><b id="now"></b><div class="right-controls-buttons"><button class="toggle-player-page-button">▲</button></div></ytmusic-player-bar></ytmusic-app-layout></ytmusic-app><video></video>
+<script>
+const video = document.querySelector('video');
+window.play = (title, artist, album, art, audio) => { video.src = audio; navigator.mediaSession.metadata = new MediaMetadata({ title, artist, album, artwork: [{ src: art, sizes: '544x544' }] }); document.querySelector('#now').textContent = title; video.muted = true; return video.play(); };
+document.querySelector('.toggle-player-page-button').addEventListener('click', () => history.pushState({}, '', location.pathname === '/watch' ? '/' : '/watch?v=1'));
+</script>`;
+const music = (url, request) => {
+  if (url.host === 'music.youtube.com') {
+    if (url.pathname.startsWith('/youtubei/v1/player')) return { json: PLAYER };
+    if (url.pathname.startsWith('/audio')) {
+      // Par morceaux, comme un vrai serveur : sans cela, pas de déplacement dans le morceau.
+      const data = wav(Number(url.searchParams.get('s')));
+      const from = Number(/bytes=(\d+)/.exec(request.headers().range || '')?.[1] || 0);
+      return { status: 206, body: data.subarray(from), contentType: 'audio/wav', headers: { 'accept-ranges': 'bytes', 'content-range': `bytes ${from}-${data.length - 1}/${data.length}` } };
+    }
+    return { body: PAGE, contentType: 'text/html; charset=utf-8', headers: { 'content-security-policy': "require-trusted-types-for 'script'; style-src 'self' 'unsafe-inline'; connect-src 'self'" } };
+  }
+  if (url.host === 'lh3.googleusercontent.com') return { body: cover, contentType: 'image/png', headers: { 'access-control-allow-origin': '*' } };
+  return null;
+};
+const LYRICS = `[00:01.00] Le soir descend sur la ville endormie
+[00:05.00] Et je marche sans savoir où je vais
+[00:09.00] <00:09.00> Une <00:10.00> lumière <00:11.50> au <00:12.00> loin
+[00:14.00] Les rues me parlent tout bas
+[00:18.00]
+[00:24.00] On verra bien demain matin
+[00:28.00] Si la mer est toujours là`;
+
+const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
+const started = Date.now();
+
+async function runtime() {
+  // Les adresses : mêmes cas que `pattern.rs`.
+  const source = fs.readFileSync(path.join(here, '../assets/runtime.js'), 'utf8');
+  const page = await browser.newPage();
+  const wrong = await page.evaluate(([code, cases]) => {
+    const matches = new Function(`${code}; return titanfoxAddon({ test: true }, []);`)();
+    return cases.filter(([pattern, url, expected]) => matches(pattern, url) !== expected);
+  }, [source, JSON.parse(fs.readFileSync(path.join(here, 'patterns.json'), 'utf8'))]);
+  check('adresses : même résultat en JavaScript et en Rust', !wrong.length, wrong);
+  await page.close();
+
+  // Un petit addon qui se sert de tout, à côté d'un addon cassé.
+  const folder = path.join(temp, 'outils');
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, 'addon.json'), JSON.stringify({
+    id: 'outils', name: 'Outils', version: '1', hosts: ['exemple.test'],
+    pages: [{ matches: ['https://site.test/*'], exclude: ['https://site.test/non*'], js: ['a.js'], css: ['a.css'], when: 'actif' }, { matches: ['https://site.test/*'], js: ['casse.js'] }],
+    settings: [{ key: 'actif', type: 'toggle', label: 'Actif', default: true }, { key: 'taille', type: 'number', label: 'Taille', default: 3, min: 1, max: 9 }],
+    commands: [{ id: 'dire', title: 'Dire', shortcut: 'Alt+K' }],
+  }));
+  fs.writeFileSync(path.join(folder, 'a.css'), 'h1{color:rgb(1,2,3)}');
+  fs.writeFileSync(path.join(folder, 'casse.js'), 'throw new Error("exprès")');
+  fs.writeFileSync(path.join(folder, 'a.js'), `
+    window.out = { early: document.readyState, changes: [] };
+    titan.dom.each('h1', (h) => { h.dataset.seen = (h.dataset.seen || '') + 'x'; });
+    titan.net.json('https://site.test/api*', (data) => { data.ajout = 1; });
+    titan.settings.onChange((all, changed) => out.changes.push([changed[0], all.taille]));
+    titan.commands.on('dire', () => titan.browser.toast('coucou'));
+    titan.onNavigate((to) => { out.to = to; });
+    window.essai = async () => {
+      await titan.storage.set('k', { a: [1, 'é'] });
+      out.stored = await titan.storage.get('k');
+      out.refused = await titan.fetch('https://ailleurs.test/').catch((e) => e.message);
+      titan.settings.set('taille', 50);
+    };`);
+  const host = await bridge(folder);
+  const routes = (url) => (url.pathname.startsWith('/api') ? { json: { base: 1 } } : { body: '<!doctype html><h1>Un</h1>', contentType: 'text/html', headers: { 'content-security-policy': "default-src 'self'; style-src 'none'; script-src 'self' 'unsafe-eval'; require-trusted-types-for 'script'" } });
+  const { page: site, close } = await open(browser, host, 'https://site.test/oui', routes);
+  await site.evaluate(() => essai());
+  await site.evaluate(() => { const h = document.createElement('h1'); document.body.append(h); history.pushState({}, '', '/suite'); });
+  await site.waitForTimeout(300);
+  await site.keyboard.press('Alt+k');
+  const result = await site.evaluate(async () => {
+    const xhr = (type) => new Promise((done) => { const x = new XMLHttpRequest(); x.open('GET', '/api/x'); x.responseType = type; x.onload = () => done(type === 'json' ? x.response : JSON.parse(x.responseText)); x.send(); });
+    return { ...out, color: getComputedStyle(document.querySelector('h1')).color, seen: [...document.querySelectorAll('h1')].map((h) => h.dataset.seen), fetched: await (await fetch('/api/y')).json(), text: await xhr(''), json: await xhr('json') };
+  });
+  check('code lancé avant la page', result.early === 'loading', result.early);
+  check('style appliqué malgré la politique du site', result.color === 'rgb(1, 2, 3)', result.color);
+  check('dom.each : une fois par élément, même ajouté', result.seen.join() === 'x,x', result.seen);
+  check('net.json : fetch et XMLHttpRequest modifiés', [result.fetched, result.text, result.json].every((d) => d.base === 1 && d.ajout === 1), result);
+  check('storage : valeur relue', JSON.stringify(result.stored) === '{"a":[1,"é"]}', result.stored);
+  check('fetch : domaine non déclaré refusé', /hosts/.test(result.refused), result.refused);
+  check('réglage ramené dans ses bornes et transmis', result.changes.at(-1)?.[1] === 9 && result.changes.length === 2, result.changes);
+  check('changement d\'adresse sans rechargement', result.to === 'https://site.test/suite', result.to);
+  check('raccourci et message du navigateur', host.actions.some((a) => a.action === 'toast' && a.text === 'coucou'), host.actions);
+  // Panneau : couper « Actif » retire le style tout de suite.
+  await close();
+  const other = await open(browser, host, 'https://site.test/non', routes);
+  check('adresse exclue : rien', (await other.page.evaluate(() => typeof window.out)) === 'undefined');
+  await other.close();
+  host.close();
+}
+
+async function youtube() {
+  const host = await bridge(null, true);
+  fs.mkdirSync(path.join(temp, 'data/addons-data'), { recursive: true });
+  const art = 'https://lh3.googleusercontent.com/c0=w544-h544-l90-rj';
+  fs.writeFileSync(path.join(temp, 'data/addons-data/youtube-music.json'), JSON.stringify({ ['l:' + ['Ville endormie', 'Essai', 'Démo'].join('\n')]: { synced: LYRICS, plain: '', at: 1 } }));
+  const { page, colors, close } = await open(browser, host, 'https://music.youtube.com/', music);
+  const shot = async (name) => { if (shots) { fs.mkdirSync(shots, { recursive: true }); await page.screenshot({ path: path.join(shots, name + '.png') }); } };
+  await page.evaluate((art) => play('Ville endormie', 'Essai', 'Démo', art, '/audio?s=40'), art);
+  await page.waitForTimeout(1300);
+  const home = await page.evaluate(async () => ({ player: await (await fetch('/youtubei/v1/player?key=1')).json(), promo: getComputedStyle(document.querySelector('ytmusic-mealbar-promo-renderer')).display, open: document.documentElement.hasAttribute('data-tf-open') }));
+  check('YouTube Music : publicités retirées de la réponse du lecteur', !home.player.adPlacements && !home.player.playerAds && !home.player.adSlots && home.player.videoDetails, home.player);
+  check('YouTube Music : offre Premium masquée', home.promo === 'none', home.promo);
+  check('YouTube Music : fermé sur l\'accueil', !home.open);
+  check('YouTube Music : couleur de la fenêtre', colors.some((c) => /^__tf_pwa_color:[0-9a-f]{6}$/.test(c)), colors);
+  await shot('accueil');
+  await page.click('.toggle-player-page-button');
+  await page.waitForTimeout(400);
+  const seek = async (t) => { await page.evaluate((t) => new Promise((done) => { const v = document.querySelector('video'); v.pause(); v.addEventListener('seeked', done, { once: true }); v.currentTime = t; }), t); await page.waitForTimeout(900); };
+  await seek(10.6);
+  const now = () => page.evaluate(() => ({ open: document.documentElement.hasAttribute('data-tf-open'), line: document.querySelector('.tf-active')?.textContent, words: [...document.querySelectorAll('.tf-active span')].map((s) => parseInt(s.style.getPropertyValue('--p'))), bottom: Math.round(document.querySelector('#tf-player').getBoundingClientRect().bottom) }));
+  let state = await now();
+  check('YouTube Music : grand lecteur ouvert, au-dessus de la barre', state.open && state.bottom === 728, state);
+  check('YouTube Music : bonne ligne, mots remplis à leur moment', state.line === 'Une lumière au loin' && state.words[0] === 100 && state.words[1] > 0 && state.words[1] < 100 && state.words[3] === 0, state);
+  await shot('lecteur');
+  await page.click('.tf-line:nth-child(2)');
+  await page.waitForFunction(() => document.querySelector('.tf-active')?.textContent.startsWith('Et je'), null, { timeout: 4000 }).catch(() => {});
+  state = await now();
+  check('YouTube Music : clic sur une ligne', state.line === 'Et je marche sans savoir où je vais', state);
+  await page.click('[title="Réglages"]');
+  await page.waitForTimeout(400);
+  await shot('reglages');
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 412, height: 860 });
+  await page.waitForTimeout(900);
+  await shot('telephone');
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.click('[title="Réduire"]');
+  await page.waitForTimeout(300);
+  state = await page.evaluate(() => ({ open: document.documentElement.hasAttribute('data-tf-open'), path: location.pathname }));
+  check('YouTube Music : réduire ferme aussi le lecteur du site', !state.open && state.path === '/', state);
+  await page.keyboard.press('Alt+l');
+  await page.waitForTimeout(200);
+  check('YouTube Music : Alt+L', (await now()).open);
+  if (process.env.EN_LIGNE) {
+    await page.evaluate((art) => play('drivers license', 'Olivia Rodrigo', 'SOUR', art, '/audio?s=242'), art);
+    await page.waitForFunction(() => document.querySelectorAll('.tf-line').length > 10 || /Pas de|indisponibles/.test(document.querySelector('.tf-note').textContent), null, { timeout: 15000 });
+    check('YouTube Music : paroles trouvées en ligne', (await page.evaluate(() => document.querySelectorAll('button.tf-line').length)) > 20);
+  }
+  await close();
+  host.close();
+}
+
+try { await Promise.all([runtime(), youtube()]); } catch (error) { check('essai mené au bout', false, error.stack); }
+await browser.close();
+fs.rmSync(temp, { recursive: true, force: true });
+console.log(failures ? `${failures} ÉCHEC(S)` : `Tout va bien (${((Date.now() - started) / 1000).toFixed(1)} s).`);
+process.exit(failures ? 1 : 0);
