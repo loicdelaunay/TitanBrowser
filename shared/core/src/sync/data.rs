@@ -272,7 +272,7 @@ pub trait PasswordHost: Send + Sync {
     /// Identifiant du coffre. Un autre coffre (recréé, vidé, fichier supprimé)
     /// repart de ce qu'a le serveur : son vide n'est pas une suppression.
     fn name(&self) -> String;
-    /// Tous les identifiants d'ici.
+    /// Tous les identifiants d'ici ; une erreur si l'un d'eux est illisible.
     fn list(&self) -> Result<Vec<PasswordItem>>;
     /// Reprend un identifiant reçu, si [`takes_incoming`] le dit.
     fn apply(&self, item: &PasswordItem) -> Result<()>;

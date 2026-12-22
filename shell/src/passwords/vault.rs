@@ -250,6 +250,14 @@ impl Vault {
         Ok(logins)
     }
 
+    /// Nombre d'identifiants altérés, donc illisibles.
+    pub fn damaged(&self) -> Result<usize> {
+        self.change(|c| {
+            let all: i64 = c.query_row("SELECT count(*) FROM records WHERE kind = ?1", [LOGIN], |row| row.get(0))?;
+            Ok((all as usize).saturating_sub(self.logins_in(c)?.len()))
+        })
+    }
+
     /// Identifiants à proposer sur la page d'origine `page` : ceux de cette
     /// origine d'abord, du plus récemment utilisé au plus ancien, puis ceux du
     /// même site.
@@ -414,6 +422,7 @@ impl PasswordHost for Vault {
     }
 
     fn list(&self) -> Result<Vec<PasswordItem>> {
+        anyhow::ensure!(self.damaged()? == 0, "des enregistrements du coffre sont illisibles");
         Ok(self.change(|c| self.logins_in(c))?.into_iter().map(Login::into_item).collect())
     }
 
@@ -619,6 +628,9 @@ pub(super) mod tests {
             sealed[position] ^= 1;
             write(&honest[0].0, &sealed);
             assert_eq!(vault.logins().unwrap().len(), 1, "octet {position}");
+            assert_eq!(vault.damaged().unwrap(), 1);
+            // La synchronisation ne prend pas ce manque pour une suppression.
+            assert!(vault.list().is_err());
         }
         // Mis à la place d'un autre : le mot de passe ne change pas de main.
         write(&honest[0].0, &honest[1].1);

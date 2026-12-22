@@ -172,7 +172,15 @@ pub struct Output {
 }
 
 /// Effectue un cycle complet.
-pub fn run(input: Input) -> Result<Output> {
+pub fn run(mut input: Input) -> Result<Output> {
+    // Coffre en partie illisible : laissé de côté pour ce cycle, sinon ce qui
+    // manque passerait pour supprimé, partout.
+    if let Some(host) = input.passwords.as_ref().filter(|_| input.settings.passwords)
+        && let Err(error) = host.list()
+    {
+        log::error!("mots de passe non synchronisés : {error:#}");
+        input.passwords = None;
+    }
     let store = Store::open(&input.database)?;
     let api = input.credentials.api()?;
     let keys = RecordKeys::new(&input.credentials.master_key()?);

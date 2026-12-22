@@ -39,6 +39,8 @@ pub(super) struct PageState {
     inputs: Option<Inputs>,
     rows: Vec<Line>,
     never: Vec<String>,
+    /// Enregistrements altérés, illisibles.
+    damaged: usize,
     /// Le coffre ne s'ouvre pas.
     error: Option<String>,
     /// Dernier message : (erreur ?, texte).
@@ -133,10 +135,10 @@ fn plural(count: usize, one: &str, many: &str) -> String {
 impl Browser {
     /// Relit le coffre, si la page est ouverte ou va l'être.
     pub(super) fn refresh_passwords_page(&mut self) {
-        let read = || -> anyhow::Result<(Vec<Login>, Vec<String>)> {
+        let read = || -> anyhow::Result<(Vec<Login>, Vec<String>, usize)> {
             match passwords::existing(&self.profile.data_dir)? {
-                Some(vault) => Ok((vault.logins()?, vault.never()?)),
-                None => Ok((Vec::new(), Vec::new())),
+                Some(vault) => Ok((vault.logins()?, vault.never()?, vault.damaged()?)),
+                None => Ok((Vec::new(), Vec::new(), 0)),
             }
         };
         if !cfg!(any(windows, target_os = "macos")) {
@@ -147,7 +149,8 @@ impl Browser {
         let page = &mut self.passwords.page;
         page.error = None;
         match result {
-            Ok((logins, never)) => {
+            Ok((logins, never, damaged)) => {
+                page.damaged = damaged;
                 let mut issues: HashMap<String, Issue> = strength::audit(&logins);
                 page.rows = logins
                     .iter()
@@ -479,6 +482,12 @@ impl Browser {
             body = body.child(self.render_password_editor(&theme, cx));
         }
 
+        if page.damaged > 0 {
+            body = body.child(div().body_medium().text_color(theme.error).child(format!(
+                "{} dans le coffre : la synchronisation des mots de passe est suspendue sur cet ordinateur.",
+                plural(page.damaged, "enregistrement altéré est illisible", "enregistrements altérés sont illisibles")
+            )));
+        }
         // Dit clairement quand personne ne vérifie qui est devant l'écran.
         if total > 0 && page.verifies == Some(false) {
             body = body.child(div().body_small().text_color(theme.on_surface_variant).child(if cfg!(windows) {
