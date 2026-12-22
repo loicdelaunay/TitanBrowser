@@ -1489,6 +1489,7 @@ impl Browser {
             TabContent::Page(_) => Icon::Search,
             TabContent::Web if tab.url.starts_with("https://") => Icon::Lock,
             TabContent::Web if tab.url.starts_with("http://") => Icon::NoEncryption,
+            TabContent::Web if tab.url.starts_with("file:") => Icon::Description,
             TabContent::Web => Icon::Public,
         };
         let lead_color = if lead == Icon::NoEncryption { theme.error } else { theme.on_surface_variant };

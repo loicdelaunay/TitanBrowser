@@ -98,6 +98,7 @@ actions!(
         FindNext,
         FindPrevious,
         Print,
+        OpenFile,
         NewPrivateWindow,
         ShowDownloads,
     ]
@@ -108,7 +109,7 @@ actions!(
 /// [`EngineMsg::Shortcut`].
 pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
     // « secondary » : Commande sur macOS, Ctrl ailleurs.
-    let bindings: [(&str, Box<dyn Action>); 44] = [
+    let bindings: [(&str, Box<dyn Action>); 45] = [
         ("secondary-t", Box::new(NewTab)),
         ("secondary-w", Box::new(CloseTab)),
         ("secondary-f4", Box::new(CloseTab)),
@@ -151,6 +152,7 @@ pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
         ("f3", Box::new(FindNext)),
         ("shift-f3", Box::new(FindPrevious)),
         ("secondary-p", Box::new(Print)),
+        ("secondary-o", Box::new(OpenFile)),
         ("secondary-shift-n", Box::new(NewPrivateWindow)),
         ("secondary-j", Box::new(ShowDownloads)),
     ];
@@ -2187,9 +2189,34 @@ impl Browser {
             Shortcut::ToggleBookmarksBar => self.toggle_bookmarks_bar(cx),
             Shortcut::NewPrivateWindow => crate::open_private_window(Vec::new(), cx),
             Shortcut::Print => self.print(cx),
+            Shortcut::OpenFile => self.open_file(window, cx),
             Shortcut::ShowDownloads => self.show_downloads(window, cx),
 
         }
+    }
+
+    // --- Fichiers de l'ordinateur --------------------------------------------
+
+    /// Ctrl+O : choisit des fichiers ; le premier s'ouvre dans l'onglet
+    /// affiché, les autres dans de nouveaux onglets.
+    fn open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_overlay(cx);
+        let receiver =
+            cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else { return };
+            let _ = this.update_in(cx, |this, window, cx| {
+                for (index, path) in paths.iter().enumerate() {
+                    let Ok(url) = url::Url::from_file_path(path) else { continue };
+                    if index == 0 {
+                        this.navigate(Destination::Url(url.into()), window, cx);
+                    } else {
+                        this.open_url_in_new_tab(url.into(), window, cx);
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     // --- Impression ---------------------------------------------------------
@@ -3637,6 +3664,7 @@ impl Render for Browser {
                 this.on_shortcut(Shortcut::FindPrevious, window, cx)
             }))
             .on_action(cx.listener(|this, _: &Print, window, cx| this.on_shortcut(Shortcut::Print, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenFile, window, cx| this.on_shortcut(Shortcut::OpenFile, window, cx)))
             .on_action(cx.listener(|this, _: &NewPrivateWindow, window, cx| {
                 this.on_shortcut(Shortcut::NewPrivateWindow, window, cx)
             }))

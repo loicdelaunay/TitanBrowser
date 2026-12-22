@@ -46,6 +46,7 @@ pub fn from_virtual_key(key: u32, ctrl: bool, shift: bool, alt: bool) -> Option<
             _ if letter('R') => Some(Shortcut::Reload),
             _ if letter('F') => Some(Shortcut::Find),
             _ if letter('P') => Some(Shortcut::Print),
+            _ if letter('O') => Some(Shortcut::OpenFile),
             _ if letter('J') => Some(Shortcut::ShowDownloads),
             vk::OEM_COMMA => Some(Shortcut::ShowSettings),
             vk::OEM_PLUS | vk::ADD => Some(Shortcut::ZoomIn),
@@ -106,6 +107,8 @@ mod tests {
         assert_eq!(from_virtual_key(0x39, true, false, false), Some(Shortcut::SelectTab(u8::MAX)));
         assert_eq!(from_virtual_key(vk::OEM_MINUS, true, false, false), Some(Shortcut::ZoomOut));
         assert_eq!(from_virtual_key('F' as u32, true, false, false), Some(Shortcut::Find));
+        assert_eq!(from_virtual_key('O' as u32, true, false, false), Some(Shortcut::OpenFile));
+        assert_eq!(from_virtual_key('O' as u32, true, true, false), Some(Shortcut::ShowBookmarks));
         assert_eq!(from_virtual_key(vk::F3, false, true, false), Some(Shortcut::FindPrevious));
         assert_eq!(from_virtual_key(vk::F11, false, false, false), Some(Shortcut::Fullscreen));
         assert_eq!(from_virtual_key('N' as u32, true, true, false), Some(Shortcut::NewPrivateWindow));

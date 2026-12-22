@@ -135,6 +135,12 @@ impl Browser {
             }
         }
         entries.push(
+            MenuItem::new("Ouvrir un fichier…", |this, window, cx| this.open_file(window, cx))
+                .icon(Icon::FolderOpen)
+                .shortcut("Ctrl+O")
+                .into(),
+        );
+        entries.push(
             MenuItem::new("Imprimer…", |this, _, cx| this.print(cx))
                 .icon(Icon::Print)
                 .shortcut("Ctrl+P")

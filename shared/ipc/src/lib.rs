@@ -628,6 +628,8 @@ pub enum Shortcut {
     FindPrevious,
     /// Ctrl+P.
     Print,
+    /// Ctrl+O.
+    OpenFile,
     /// F11.
     Fullscreen,
     /// Ctrl+Maj+N.

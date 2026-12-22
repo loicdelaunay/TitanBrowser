@@ -83,6 +83,10 @@ pub fn resolve(input: &str, engine: SearchEngine) -> Option<Destination> {
         return Some(Destination::Internal(page));
     }
 
+    if let Some(url) = local_file(input, cfg!(windows)) {
+        return Some(Destination::Url(url));
+    }
+
     let has_whitespace = input.contains(char::is_whitespace);
     if !has_whitespace {
         if let Some((scheme, rest)) = input.split_once(':') {
@@ -109,6 +113,50 @@ pub fn resolve(input: &str, engine: SearchEngine) -> Option<Destination> {
 
     let query: String = url::form_urlencoded::byte_serialize(input.as_bytes()).collect();
     Some(Destination::Url(format!("{}{query}", engine.query_prefix())))
+}
+
+/// Chemin d'un fichier ou d'un dossier de l'ordinateur, tapé ou collé (avec
+/// les guillemets de « Copier en tant que chemin »), ou adresse `file:`.
+/// `windows` : la forme des chemins à reconnaître.
+fn local_file(input: &str, windows: bool) -> Option<String> {
+    let input = input.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')).unwrap_or(input).trim();
+    if input.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:")) {
+        return Url::parse(input).ok().map(Url::into);
+    }
+    let bytes = input.as_bytes();
+    if windows {
+        // C:\dossier\page.html, C:/dossier, C:
+        if bytes.first().is_some_and(u8::is_ascii_alphabetic)
+            && bytes.get(1) == Some(&b':')
+            && matches!(bytes.get(2), None | Some(b'\\' | b'/'))
+        {
+            let path = input[2..].replace('\\', "/");
+            return file_url(None, &format!("/{}{}", &input[..2], if path.is_empty() { "/" } else { &path }));
+        }
+        // \\serveur\partage\page.html
+        if let Some(rest) = input.strip_prefix("\\\\") {
+            let rest = rest.replace('\\', "/");
+            let (server, path) = rest.split_once('/')?;
+            return (!server.is_empty() && !matches!(server, "?" | ".")).then(|| file_url(Some(server), &format!("/{path}")))?;
+        }
+        return None;
+    }
+    if input == "~" || input.starts_with("~/") {
+        let home = std::env::var("HOME").ok()?;
+        return file_url(None, &format!("{home}{}", &input[1..]));
+    }
+    (input.starts_with('/') && !input.starts_with("//")).then(|| file_url(None, input))?
+}
+
+/// Adresse `file:` d'un chemin absolu à barres obliques, encodé (`#`, `?` et
+/// `%` font partie du nom du fichier).
+fn file_url(server: Option<&str>, path: &str) -> Option<String> {
+    let mut url = Url::parse("file:///").ok()?;
+    if server.is_some() {
+        url.set_host(server).ok()?;
+    }
+    url.path_segments_mut().ok()?.clear().extend(path.strip_prefix('/')?.split('/'));
+    Some(url.into())
 }
 
 /// Partie « hôte » d'une saisie sans schéma : avant le premier `/`, `?` ou
@@ -183,6 +231,28 @@ mod tests {
         assert_eq!(url("  http://example.org  "), "http://example.org/");
         assert_eq!(url("about:blank"), "about:blank");
         assert_eq!(url("file:///C:/tmp/page.html"), "file:///C:/tmp/page.html");
+    }
+
+    #[test]
+    fn local_paths_open_the_file() {
+        let windows = |input| local_file(input, true);
+        let page = Some("file:///C:/Users/Moi/Mes%20pages/page.html".to_owned());
+        assert_eq!(windows(r"C:\Users\Moi\Mes pages\page.html"), page);
+        assert_eq!(windows(r#""C:\Users\Moi\Mes pages\page.html""#), page, "copié en tant que chemin");
+        assert_eq!(windows("C:/Users/Moi/Mes pages/page.html"), page);
+        assert_eq!(windows(r"file:///C:\Users\Moi\Mes pages\page.html"), page);
+        assert_eq!(windows(r"d:\notes #1 100%.txt").as_deref(), Some("file:///d:/notes%20%231%20100%25.txt"));
+        assert_eq!(windows("E:").as_deref(), Some("file:///E:/"));
+        assert_eq!(windows(r"E:\Projects\").as_deref(), Some("file:///E:/Projects/"));
+        assert_eq!(windows(r"\\nas\films\liste.html").as_deref(), Some("file://nas/films/liste.html"));
+        for search in ["c: drive plein", "a:b", "/r/rust", "c++", r"\\?\C:\x"] {
+            assert_eq!(windows(search), None, "{search}");
+        }
+
+        let unix = |input| local_file(input, false);
+        assert_eq!(unix("/Users/moi/page.html").as_deref(), Some("file:///Users/moi/page.html"));
+        assert_eq!(unix("//exemple.test/x"), None);
+        assert_eq!(unix(r"C:\page.html"), None);
     }
 
     #[test]

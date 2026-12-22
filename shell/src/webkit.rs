@@ -66,7 +66,7 @@ const PAGE_BRIDGE_JS: &str = r#"(() => {
   window.__titanfoxBridge = true;
   const post = (m) => { try { window.ipc.postMessage(m); } catch (_) {} };
   const plain = { t: 'new_tab', w: 'close_tab', l: 'focus_address_bar', r: 'reload', d: 'toggle_bookmark',
-    y: 'show_history', f: 'find', g: 'find_next', p: 'print', '=': 'zoom_in', '+': 'zoom_in', '-': 'zoom_out',
+    y: 'show_history', f: 'find', g: 'find_next', p: 'print', o: 'open_file', '=': 'zoom_in', '+': 'zoom_in', '-': 'zoom_out',
     '0': 'zoom_reset', '[': 'back', ']': 'forward', ',': 'show_settings' };
   const shifted = { t: 'reopen_closed_tab', n: 'new_private_window', b: 'toggle_bookmarks_bar', g: 'find_previous',
     j: 'show_downloads', ']': 'next_tab', '[': 'previous_tab', '}': 'next_tab', '{': 'previous_tab' };
@@ -143,6 +143,7 @@ fn shortcut(name: &str) -> Option<Shortcut> {
         "find_next" => Shortcut::FindNext,
         "find_previous" => Shortcut::FindPrevious,
         "print" => Shortcut::Print,
+        "open_file" => Shortcut::OpenFile,
         "new_private_window" => Shortcut::NewPrivateWindow,
         "show_downloads" => Shortcut::ShowDownloads,
         "toggle_bookmarks_bar" => Shortcut::ToggleBookmarksBar,
@@ -164,6 +165,15 @@ fn load(webview: &objc2_web_kit::WKWebView, url: &str) {
         log::warn!("adresse refusée par WebKit : {text}");
         return;
     };
+    // Fichier de l'ordinateur : WebKit exige le dossier que la page peut lire
+    // (images et styles à côté d'elle).
+    if text.starts_with("file:") {
+        let folder = if text.ends_with('/') { None } else { nsurl.URLByDeletingLastPathComponent() };
+        let folder = folder.unwrap_or_else(|| nsurl.clone());
+        // SAFETY: WKWebView vivante, sur le fil principal.
+        unsafe { drop(webview.loadFileURL_allowingReadAccessToURL(&nsurl, &folder)) };
+        return;
+    }
     let request = objc2_foundation::NSURLRequest::requestWithURL(&nsurl);
     // SAFETY: WKWebView vivante, sur le fil principal.
     unsafe { drop(webview.loadRequest(&request)) };

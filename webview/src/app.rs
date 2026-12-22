@@ -3726,6 +3726,10 @@ impl Engine {
                     self.shared.send(&EngineMsg::AdblockStatus { enabled: true, rules });
                 }
             },
+            // Demandé par le script d'une page : un site ne doit ouvrir ni un
+            // fichier de l'ordinateur ni une page interne.
+            UserEvent::OpenTab { url, .. }
+                if !["http://", "https://", "chrome-extension://"].iter().any(|scheme| url.starts_with(scheme)) => {},
             UserEvent::OpenTab { opener, url, background } => {
                 let id = self.shared.next_tab_id.get();
                 self.shared.next_tab_id.set(id + 1);

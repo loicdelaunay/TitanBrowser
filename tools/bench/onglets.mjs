@@ -144,6 +144,18 @@ try {
   }
   console.log(`prêt après ${((Date.now() - start) / 1000).toFixed(1)} s`);
 
+  if (part === 'chargement') {
+    const file = path.join(dir, 'page locale #1.html');
+    fs.writeFileSync(file, '<!doctype html><title>Fichier local</title><h1>Lu sur le disque</h1>');
+    await tool('navigate', { url: file });
+    await sleep(1500);
+    const [page] = await tabs();
+    const ok = page.title === 'Fichier local' && page.url.startsWith('file:///') && !page.loading;
+    console.log(`${ok ? 'ok    ' : 'ÉCHEC '} chemin local dans la barre d'adresse : ${page.title} (${page.url})`);
+    if (!ok) failures.push('fichier local');
+    await tool('navigate', { url: `${BASE}/accueil` });
+    await sleep(800);
+  }
   if (part === 'publicites') {
     // Règles du bloqueur installées.
     await sleep(6000);

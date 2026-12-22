@@ -7,11 +7,13 @@ page des mises à jour, suivi du détail par sections.
 
 Sur ordinateur, les onglets ne restent plus bloqués en chargement, et les
 publicités qui s'ouvrent dans un onglet sont arrêtées avant de vous faire
-changer de page, avec un avis sous le bouclier.
+changer de page, avec un avis sous le bouclier. La barre d'adresse ouvre
+aussi les fichiers de l'ordinateur.
 
 ### Nouveautés
 - Windows : avis « Onglet bloqué » sous le bouclier, avec « Ouvrir » et « Autoriser ce site » ; le panneau du bouclier garde la liste des onglets bloqués sur la page.
 - Windows : les onglets et fenêtres au comportement de publicité sont refusés même si leur domaine n'est dans aucune liste : ouverts sans geste, ou vers un autre site que le lien touché. Réglable dans Réglages › Bloqueur de publicités (publicités connues, suspectes aussi, tout sauf les liens).
+- Ordinateur : ouverture des fichiers de l'ordinateur. Taper ou coller un chemin (`C:\Users\…\page.html`, `\\serveur\partage`, `/Users/…` sur Mac) ou une adresse `file:///` l'ouvre dans l'onglet ; Ctrl+O ou « Ouvrir un fichier… » dans le menu le choisit.
 - Ordinateur : « Bloquer cette page » et « Bloquer ce site » dans le panneau du bouclier.
 - Ordinateur et Android : les règles des listes faites pour les fenêtres publicitaires (environ 3 500 dans EasyList et Liste FR), ignorées jusqu'ici, sont appliquées.
 
