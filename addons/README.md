@@ -1,0 +1,121 @@
+# Addons de TitanFox
+
+Un addon est un petit dossier qui modifie des sites, et au besoin le navigateur :
+changer l'apparence d'une page, lui ajouter des boutons, retirer ce qui gêne,
+corriger ses données, bloquer des requêtes, ajouter des raccourcis.
+
+Les mêmes fichiers marchent sur **Windows, macOS et Android**, dans les onglets
+comme dans les applications web installées (PWA).
+
+> Vous voulez faire écrire un addon par une IA ? Donnez-lui
+> [`README-IA.md`](README-IA.md) : c'est la référence complète.
+
+## Se servir des addons
+
+- **Ordinateur** : *Réglages › Addons*. On y active, règle, installe et retire les addons.
+- **Android** : *Réglages › Addons*.
+- Sur un site où un addon agit, le menu **⋮** montre ses commandes et ses réglages.
+
+Un addon installé peut lire et modifier les pages qu'il vise, y compris ce que
+vous y tapez. **N'installez que ceux en qui vous avez confiance.**
+
+### Catalogue et mises à jour
+
+TitanFox lit le [catalogue](catalogue/v1/index.json) de ce dépôt : *Réglages ›
+Addons* montre les addons à installer. Ceux qui en viennent, et ceux livrés
+avec TitanFox, se mettent à jour tout seuls (au démarrage, puis toutes les six
+heures) ; ça se coupe au même endroit. L'archive téléchargée est comparée à
+l'empreinte du catalogue avant d'être installée.
+
+Un addon installé à la main, ou que vous avez modifié, n'est jamais remplacé.
+
+Chaque version a son archive dans `catalogue/v1/<addon>/<version>.zip` et n'est
+plus modifiée ensuite : pour revenir en arrière, installez l'ancienne archive.
+Vous pouvez aussi héberger votre propre catalogue et donner son adresse dans
+les réglages.
+
+### Installer à la main
+
+Un addon se partage aussi en archive `.zip` : *Installer un .zip…*. Sur ordinateur,
+on peut aussi choisir directement son dossier. Rechargez ensuite les pages concernées.
+
+### Livré avec TitanFox
+
+| Addon | Ce qu'il fait |
+|---|---|
+| [YouTube Music](youtube-music/README.md) | Sans publicité, grand lecteur, paroles synchronisées, couleurs de la pochette |
+
+## Écrire son premier addon
+
+Créez un dossier `mon-addon` avec trois fichiers.
+
+`addon.json` : qui il est et où il agit.
+
+```json
+{
+  "id": "mon-addon",
+  "name": "Mon addon",
+  "version": "1.0",
+  "description": "Titres plus grands sur exemple.fr",
+  "pages": [
+    { "matches": ["https://*.exemple.fr/*"], "js": ["page.js"], "css": ["style.css"] }
+  ],
+  "settings": [
+    { "key": "bonjour", "type": "toggle", "label": "Dire bonjour", "default": true }
+  ]
+}
+```
+
+`style.css` : du CSS ordinaire.
+
+```css
+h1 { font-size: 3rem !important; }
+```
+
+`page.js` : du JavaScript ordinaire, avec l'objet `titan` en plus.
+
+```js
+titan.dom.ready().then(() => {
+  if (titan.settings.get('bonjour')) titan.browser.toast('Bonjour !');
+});
+```
+
+Puis *Réglages › Addons › Installer un dossier…*, et rechargez la page.
+
+### Le mettre au point
+
+1. *Ouvrir le dossier des addons* montre la copie installée : modifiez-la là.
+2. *Relire les addons*, puis rechargez la page.
+3. La console de la page (F12) affiche `titan.log(…)` et les erreurs, avec le nom de l'addon.
+
+Si `addon.json` contient une erreur, la page des addons dit laquelle.
+
+### Pour aller plus loin
+
+- `titan.storage` garde des données, `titan.fetch` interroge d'autres sites.
+- `titan.net.json` modifie les réponses qu'un site reçoit de son serveur.
+- `commands` ajoute des entrées au menu ⋮, avec un raccourci clavier.
+- `filters` ajoute des règles au bloqueur de publicités.
+- `browser` change des réglages du navigateur tant que l'addon est actif (ordinateur).
+
+Tout est décrit dans [`README-IA.md`](README-IA.md), lisible aussi par un humain.
+[`youtube-music/`](youtube-music) est un exemple complet.
+
+### Modifier un addon livré
+
+Copiez son dossier (`addons/youtube-music`), modifiez-le en gardant le même
+`id`, et installez-le : votre version remplace celle de TitanFox. La retirer
+rend l'originale.
+
+## Différences entre plateformes
+
+| | Windows | macOS | Android |
+|---|---|---|---|
+| Pages, styles, réglages, stockage, requêtes | oui | oui | oui |
+| Commandes dans le menu ⋮ | oui | oui | oui |
+| Raccourcis clavier | oui | oui | avec un clavier |
+| Règles du bloqueur (`filters`) | oui | oui | oui |
+| Réglages du navigateur imposés (`browser`) | oui | oui | non, ignorés |
+| Panneaux latéraux et fenêtres de connexion | non | non | — |
+
+Avec le moteur Servo, les addons ne s'exécutent pas.

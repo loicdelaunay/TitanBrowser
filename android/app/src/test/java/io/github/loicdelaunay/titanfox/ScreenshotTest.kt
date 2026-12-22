@@ -18,6 +18,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.longClick
@@ -607,6 +609,16 @@ class ScreenshotTest {
     fun unfolded_settings_privacy() {
         show(model(AppSettings(userAgent = "custom", customUserAgent = "Mozilla/5.0 (Test)")), ui = UiState().apply { screen = Screen.SETTINGS; settingsSection = "privacy" })
         shot("unfolded_settings_privacy")
+    }
+
+    @Test
+    @Config(qualifiers = "w841dp-h701dp-xhdpi")
+    fun unfolded_settings_addons() {
+        show(model(), ui = UiState().apply { screen = Screen.SETTINGS; settingsSection = "addons" })
+        // Le bouton de l'addon, pas le titre de l'écran.
+        compose.onAllNodesWithText("Réglages").onLast().performClick()
+        compose.waitForIdle()
+        shot("unfolded_settings_addons")
     }
 
     @Test

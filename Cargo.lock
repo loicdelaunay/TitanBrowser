@@ -7664,6 +7664,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "titanfox-addons",
  "titanfox-core",
  "titanfox-downloads",
  "titanfox-ipc",
@@ -7674,6 +7675,20 @@ dependencies = [
  "windows 0.62.2",
  "windows-registry",
  "wry",
+ "zip",
+]
+
+[[package]]
+name = "titanfox-addons"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "getrandom 0.3.4",
+ "serde",
+ "serde_json",
+ "sha2",
+ "ureq",
+ "url",
  "zip",
 ]
 
@@ -7707,6 +7722,7 @@ dependencies = [
  "material-colors",
  "serde",
  "serde_json",
+ "titanfox-addons",
  "titanfox-core",
  "titanfox-downloads",
  "titanfox-ipc",

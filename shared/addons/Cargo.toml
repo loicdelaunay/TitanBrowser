@@ -1,0 +1,16 @@
+[package]
+name = "titanfox-addons"
+version = "0.4.0"
+edition = "2024"
+license = "MPL-2.0"
+description = "Addons de TitanFox : lecture, script des pages, stockage et requêtes. Le même code sur Windows, macOS et Android."
+
+[dependencies]
+anyhow = "1"
+getrandom = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
+url = "2"
+zip = { version = "9", default-features = false, features = ["deflate"] }

@@ -155,6 +155,7 @@ pub fn shortcut(event: &KeyEvent, state: ModifiersState) -> Option<Shortcut> {
         ("-", true, false, false) => Some(Shortcut::ZoomOut),
         ("f", true, false, false) => Some(Shortcut::Find),
         ("p", true, false, false) => Some(Shortcut::Print),
+        ("o", true, false, false) => Some(Shortcut::OpenFile),
         ("j", true, false, false) => Some(Shortcut::ShowDownloads),
         ("n", true, true, false) => Some(Shortcut::NewPrivateWindow),
         ("b", true, true, false) => Some(Shortcut::ToggleBookmarksBar),

@@ -25,6 +25,8 @@ pub enum Kind {
     Bookmark,
     /// Onglet déjà ouvert : on y bascule.
     Tab(TabId),
+    /// Application web installée : s'ouvre dans sa fenêtre.
+    App(i64),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -105,7 +107,21 @@ fn score(query: &str, title: &str, url: &str, visits: i64) -> i64 {
     score + (visits.max(1) as f64).log2().round() as i64 * 20
 }
 
+/// L'application correspond-elle à la saisie : début d'un mot de son nom, ou
+/// d'une partie de son domaine (« you », « music »).
+fn app_matches(query: &str, name: &str, url: &str) -> bool {
+    let query = query.to_lowercase();
+    let name = name.to_lowercase();
+    let host = strip(url).split('/').next().unwrap_or_default().to_lowercase();
+    name.starts_with(&query)
+        || name.split_whitespace().any(|word| word.starts_with(&query))
+        || host.starts_with(&query)
+        || host.split(['.', '-']).any(|part| part.starts_with(&query) && part.len() > 3)
+}
+
 pub struct Sources<'a> {
+    /// Applications web installées : identifiant, nom, adresse.
+    pub apps: &'a [(i64, String, String)],
     pub history: &'a [HistoryEntry],
     pub bookmarks: &'a [Bookmark],
     /// Onglets ouverts : identifiant, titre, adresse.
@@ -161,6 +177,10 @@ pub fn build(
         rows.push(search_row.clone());
     }
 
+    for (id, name, url) in sources.apps.iter().filter(|(_, name, url)| app_matches(query, name, url)).take(2) {
+        rows.push(Suggestion { kind: Kind::App(*id), title: name.clone(), url: url.clone(), fill: name.clone() });
+    }
+
     let matches = |title: &str, url: &str| {
         title.to_lowercase().contains(&lower) || strip(url).to_lowercase().contains(&lower)
     };
@@ -199,9 +219,10 @@ pub fn build(
         rows.push(Suggestion { kind: Kind::Search, title: remote.clone(), url: search_url(remote), fill: remote.clone() });
     }
 
-    // Une adresse n'apparaît qu'une fois (la première ligne l'emporte).
+    // Une adresse n'apparaît qu'une fois (la première ligne l'emporte). Une
+    // application n'est pas un doublon de son site : elle s'ouvre à part.
     let mut seen = std::collections::HashSet::new();
-    rows.retain(|row| seen.insert(row.url.trim_end_matches('/').to_lowercase()));
+    rows.retain(|row| matches!(row.kind, Kind::App(_)) || seen.insert(row.url.trim_end_matches('/').to_lowercase()));
     rows.truncate(MAX_ROWS);
     rows
 }
@@ -279,6 +300,29 @@ mod tests {
     }
 
     #[test]
+    fn installed_apps_come_right_after_the_enter_action() {
+        let apps = [
+            (3, "YouTube Music".to_owned(), "https://music.youtube.com/".to_owned()),
+            (4, "Notes".to_owned(), "https://notes.test/".to_owned()),
+        ];
+        let history = [visit("https://music.youtube.com/", "YouTube Music", 5)];
+        let rows = |query: &str| {
+            let sources = Sources { apps: &apps, history: &history, bookmarks: &[], tabs: &[], remote: &[] };
+            build(query, None, SearchEngine::DuckDuckGo, sources)
+        };
+        for query in ["music", "you", "YouTube mu"] {
+            let rows = rows(query);
+            assert_eq!(rows[0].kind, Kind::Search, "{query} : Entrée ne change pas de sens");
+            assert_eq!((rows[1].kind.clone(), rows[1].title.as_str()), (Kind::App(3), "YouTube Music"), "{query}");
+        }
+        // Le site reste proposé à côté de l'application.
+        assert!(rows("music").iter().any(|row| row.kind == Kind::History));
+        // Ni une lettre au milieu d'un mot, ni l'extension du domaine.
+        assert!(rows("com").iter().all(|row| !matches!(row.kind, Kind::App(_))));
+        assert!(rows("usic").iter().all(|row| !matches!(row.kind, Kind::App(_))));
+    }
+
+    #[test]
     fn rows_put_the_enter_action_first_and_deduplicate() {
         let history = [
             visit("https://www.rust-lang.org/", "Rust Programming Language", 5),
@@ -298,7 +342,7 @@ mod tests {
             "rust",
             None,
             SearchEngine::DuckDuckGo,
-            Sources { history: &history, bookmarks: &bookmarks, tabs: &tabs, remote: &remote },
+            Sources { apps: &[], history: &history, bookmarks: &bookmarks, tabs: &tabs, remote: &remote },
         );
         assert_eq!(rows[0].kind, Kind::Search, "« rust » n'est pas une adresse : recherche");
         assert!(rows.iter().any(|r| r.kind == Kind::Tab(7)));
@@ -314,7 +358,7 @@ mod tests {
             "you",
             Some(("youtube.com", "https://www.youtube.com/")),
             SearchEngine::DuckDuckGo,
-            Sources { history: &[], bookmarks: &[], tabs: &[], remote: &[] },
+            Sources { apps: &[], history: &[], bookmarks: &[], tabs: &[], remote: &[] },
         );
         assert_eq!(rows[0].url, "https://www.youtube.com/");
         assert_eq!(rows[1].kind, Kind::Search);
@@ -322,7 +366,7 @@ mod tests {
 
     #[test]
     fn typed_addresses_are_offered_as_is() {
-        let rows = build("example.org", None, SearchEngine::DuckDuckGo, Sources { history: &[], bookmarks: &[], tabs: &[], remote: &[] });
+        let rows = build("example.org", None, SearchEngine::DuckDuckGo, Sources { apps: &[], history: &[], bookmarks: &[], tabs: &[], remote: &[] });
         assert_eq!(rows[0].kind, Kind::Url);
         assert_eq!(rows[0].url, "https://example.org/");
         assert_eq!(rows[1].kind, Kind::Search);

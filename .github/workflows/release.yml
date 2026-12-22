@@ -35,9 +35,14 @@ name: Release
 # d'autre n'est construit : l'application est compilée depuis le code de
 # cette version et ajoutée à sa Release.
 
+# Addons : une poussée qui ne touche que addons/ ne publie pas de version du
+# navigateur. Le catalogue (addons/catalogue/v1) est lu directement sur main
+# par les navigateurs installés, qui s'y mettent à jour.
+
 on:
   push:
     branches: [main]
+    paths-ignore: ["addons/**"]
     paths-ignore:
       - "README.md"
       - "README_TECHNICAL.md"

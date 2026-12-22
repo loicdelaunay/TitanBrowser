@@ -89,7 +89,7 @@ const profile = (name) => { const dir = path.join(PROFILES, name); fs.mkdirSync(
 function titanfox(name, settings, exe = opt.titanfox) {
   const dir = profile(name);
   // Pas de session rouverte (Chromium n'en rouvre pas) ni de recherche de mise à jour.
-  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ restore_session: false, check_updates: false, background_prompt_done: true, ...settings }));
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ restore_session: false, check_updates: false, addons_auto_update: false, background_prompt_done: true, ...settings }));
   return { name, dir, titan: true, start: (urls, port) => spawn(exe, urls, { stdio: 'ignore', env: { ...process.env,
     TITANFOX_PROFILE_DIR: dir, TITANFOX_CHRONO: '1', ...(port ? { WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` } : {}) } }) };
 }

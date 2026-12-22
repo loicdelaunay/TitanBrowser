@@ -100,6 +100,11 @@ fun BrowserMenu(model: AppModel, ui: UiState, tab: Tab?, wide: Boolean) {
                 addToHomeScreen(context, tab)
                 close()
             }
+            // Commandes des addons actifs sur cette page.
+            val commands = remember(tab.url, ui.menuOpen) { if (ui.menuOpen) browser.addonCommands(tab) else emptyList() }
+            commands.forEach { command ->
+                Item(R.drawable.ic_extension, command.title) { browser.runAddonCommand(tab, command); close() }
+            }
             HorizontalDivider()
         }
         Item(R.drawable.ic_settings, "Réglages") { ui.open(Screen.SETTINGS) }

@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Bounds, Context, Pixels, Task, Window, anchored, deferred, div, img, point, prelude::*,
+    AnyElement, Bounds, Context, Entity, Pixels, Task, Window, anchored, deferred, div, img, point, prelude::*,
     px,
 };
 
@@ -19,6 +19,7 @@ use super::db::Matches;
 use super::{Browser, Mode};
 use crate::assets::Icon;
 use crate::suggest::{self, Kind, Sources, Suggestion};
+use crate::text_input::TextInput;
 use crate::theme::{Theme, Typography, ic, sp};
 use crate::ui::icon;
 
@@ -45,12 +46,24 @@ pub(super) struct SuggestState {
     pub remote_task: Option<Task<()>>,
     /// Place de la barre d'adresse, mesurée à chaque image.
     pub bar_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// La saisie vient du champ de recherche de la page d'accueil.
+    pub home: bool,
+    /// Place de ce champ, mesurée à chaque image.
+    pub home_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 impl Browser {
+    /// Champ où l'utilisateur tape : barre d'adresse, ou recherche de l'accueil.
+    fn suggest_input(&self) -> &Entity<TextInput> {
+        if self.suggest.home { &self.new_tab_search } else { &self.address }
+    }
+
     /// L'utilisateur a modifié le texte de la barre d'adresse.
     pub(super) fn on_address_typed(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let previous = std::mem::take(&mut self.suggest.typed);
+        if previous.is_empty() {
+            self.refresh_web_apps();
+        }
         self.suggest.appended = text.len() > previous.len() && text.starts_with(previous.as_str());
         self.suggest.typed = text.clone();
         self.suggest.selected = None;
@@ -76,7 +89,7 @@ impl Browser {
             Some((suffix, _)) => format!("{typed}{suffix}"),
             None => typed.clone(),
         };
-        let input = self.address.read(cx);
+        let input = self.suggest_input().read(cx);
         if !input.cursor_at_end() || input.text() != shown {
             return;
         }
@@ -84,7 +97,7 @@ impl Browser {
         if self.suggest.completion.as_ref().is_some_and(|(current, _)| *current == suffix) {
             return;
         }
-        self.address.update(cx, |input, cx| input.set_text_with_completion(&typed, &suffix, cx));
+        self.suggest_input().clone().update(cx, |input, cx| input.set_text_with_completion(&typed, &suffix, cx));
         self.suggest.completion = Some((suffix, url));
     }
 
@@ -134,12 +147,19 @@ impl Browser {
             .filter(|(index, tab)| *index != self.active && tab.is_web())
             .map(|(_, tab)| (tab.id, tab.display_title(), tab.url.clone()))
             .collect();
+        let apps: Vec<_> = self.web_apps.iter().map(|app| (app.id, app.name.clone(), app.start_url.clone())).collect();
         let completed = self.suggest.completion.as_ref().map(|(suffix, url)| (format!("{typed}{suffix}"), url.clone()));
         self.suggest.rows = suggest::build(
             &typed,
             completed.as_ref().map(|(fill, url)| (fill.as_str(), url.as_str())),
             self.settings().search_engine,
-            Sources { history: &matches.history, bookmarks: &matches.bookmarks, tabs: &tabs, remote: &self.suggest.remote },
+            Sources {
+                apps: &apps,
+                history: &matches.history,
+                bookmarks: &matches.bookmarks,
+                tabs: &tabs,
+                remote: &self.suggest.remote,
+            },
         );
         self.suggest.matches = matches;
         self.suggest.open = !self.suggest.rows.is_empty() && !matches!(self.mode, Mode::App(_));
@@ -212,7 +232,7 @@ impl Browser {
             Some(i) => self.suggest.rows[i].fill.clone(),
             None => self.suggest.typed.clone(),
         };
-        self.address.update(cx, |input, cx| input.set_text(text, cx));
+        self.suggest_input().clone().update(cx, |input, cx| input.set_text(text, cx));
         cx.notify();
     }
 
@@ -232,6 +252,17 @@ impl Browser {
         self.close_suggestions(cx);
         match row.kind {
             Kind::Tab(id) => self.activate_id(id, window, cx),
+            Kind::App(id) => {
+                // La page affichée ne change pas : son adresse revient.
+                if self.suggest.home {
+                    self.new_tab_search.update(cx, |input, cx| input.set_text("", cx));
+                } else {
+                    let url = crate::omnibox::display_url(&self.tabs[self.active].url).to_owned();
+                    self.address.update(cx, |input, cx| input.set_text(url, cx));
+                    self.focus_content(window, cx);
+                }
+                super::web_apps::open(id, cx);
+            },
             _ => self.navigate_input(&row.url, window, cx),
         }
     }
@@ -240,7 +271,7 @@ impl Browser {
         if !self.suggest.open || self.suggest.rows.is_empty() {
             return None;
         }
-        let bounds = self.suggest.bar_bounds.get()?;
+        let bounds = if self.suggest.home { self.suggest.home_bounds.get()? } else { self.suggest.bar_bounds.get()? };
         let theme = Theme::get(cx);
         let engine = self.settings().search_engine.name();
         let mut list = div().w(bounds.size.width).py(sp(6.)).flex().flex_col();
@@ -254,15 +285,18 @@ impl Browser {
                 Kind::History => Icon::History,
                 Kind::Bookmark => Icon::StarFill,
                 Kind::Tab(_) => Icon::Tab,
+                Kind::App(_) => Icon::Web,
             };
             let detail: Option<String> = match row.kind {
                 Kind::Search => Some(format!("Rechercher avec {engine}")),
                 Kind::Tab(_) => Some("Basculer vers cet onglet".into()),
+                Kind::App(_) => Some("Ouvrir dans sa fenêtre".into()),
                 Kind::Url => None,
                 Kind::History | Kind::Bookmark => (row.title != row.url).then(|| row.url.clone()),
             };
             let hover = theme.hover(theme.on_surface);
             let lead = match favicon {
+                _ if let Kind::App(id) = row.kind => self.web_app_icon(id, &theme),
                 Some(image) => img(image).size(ic(16.)).into_any_element(),
                 None => icon(glyph, ic(18.), if row.kind == Kind::Bookmark { theme.primary } else { theme.on_surface_variant })
                     .into_any_element(),
@@ -290,7 +324,8 @@ impl Browser {
                 .child(div().min_w_0().truncate().text_color(theme.on_surface).child(row.title.clone()))
                 .children(detail.map(|d| {
                     div().flex_1().min_w_0().truncate().body_small().text_color(theme.on_surface_variant).child(format!("— {d}"))
-                }));
+                }))
+                .children(matches!(row.kind, Kind::App(_)).then(|| super::web_apps::badge(&theme)));
             if selected {
                 element = element.bg(theme.secondary_container);
             }

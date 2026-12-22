@@ -21,9 +21,11 @@ use titanfox_core::sync::SyncSettings;
 
 uniffi::setup_scaffolding!();
 
+mod addons;
 mod downloads;
 mod pages;
 mod theme;
+pub use addons::*;
 pub use downloads::*;
 pub use pages::*;
 pub use theme::{Palette, palette};

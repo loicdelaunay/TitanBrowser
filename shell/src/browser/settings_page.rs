@@ -20,7 +20,8 @@ use crate::ui::{card, chip, divider, filled_button, icon, icon_button, segmented
 pub(super) const PRIVACY_CATEGORY: usize = 5;
 pub(super) const FEATURES_CATEGORY: usize = 6;
 pub(super) const BOOKMARKS_CATEGORY: usize = 7;
-pub(super) const SYNC_CATEGORY: usize = 13;
+const ADDONS_CATEGORY: usize = 11;
+pub(super) const SYNC_CATEGORY: usize = 14;
 
 /// Un réglage : libellé, description et commande.
 pub(super) struct Row {
@@ -234,6 +235,7 @@ impl Browser {
             Category { title: "Téléchargements", icon: Icon::Download, blocks: vec![self.downloads_block(&theme, cx)] },
             Category { title: "Données et cache", icon: Icon::Database, blocks: vec![self.data_block(&theme, cx)] },
             Category { title: "Applications", icon: Icon::Apps, blocks: vec![self.apps_block(&theme, cx)] },
+            Category { title: "Addons", icon: Icon::Extension, blocks: vec![self.addons_block(&theme, cx)] },
             Category { title: "Démarrage", icon: Icon::Rocket, blocks: vec![self.startup_block(&theme, cx)] },
             Category {
                 title: "Performance",
@@ -1372,6 +1374,20 @@ impl Browser {
                     ))),
             );
         }
+        let mut popup_sites = div().flex().flex_col().gap(px(4.));
+        for (index, site) in settings.popup_sites.iter().enumerate() {
+            let site_owned = site.clone();
+            popup_sites = popup_sites.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().flex_1().body_medium().child(site.clone()))
+                    .child(text_button(("popup-site", index), "Retirer", theme.error).on_click(cx.listener(
+                        move |this, _, _, cx| this.toggle_popup_host(site_owned.clone(), cx),
+                    ))),
+            );
+        }
         let user_filters = self.user_filters_editor(&settings, theme, cx);
         Block {
             id: "blocker",
@@ -1383,6 +1399,22 @@ impl Browser {
                         this.send_adblock_settings();
                     })),
                 ),
+                Row::new(
+                    "Bloquer les onglets et fenêtres ouverts par les pages",
+                    "« Suspectes aussi » : ceux qui s'ouvrent seuls, ou vers un autre site que le lien touché. Un avis \
+                     sous le bouclier permet de les ouvrir quand même.",
+                )
+                .keywords("popup popunder fenetre onglet publicite surgissante")
+                .wide(segmented(
+                    "popup-level",
+                    &super::blocked_windows::LEVELS,
+                    settings.popup_level,
+                    theme,
+                    Self::setter(cx, |this, level, _, cx| {
+                        this.update_settings(cx, |s| s.popup_level = level);
+                        this.send_popup_policy();
+                    }),
+                )),
                 Row::new("Listes de filtres", "Activez les listes voulues ; elles sont mises à jour tous les quatre jours.")
                     .keywords("easylist easyprivacy ublock adguard liste fr cookies annoyances filtres")
                     .wide(lists),
@@ -1401,6 +1433,12 @@ impl Browser {
                 Row::new("Sites autorisés", "Le bloqueur ne bloque rien sur ces sites.")
                     .keywords("exception liste blanche autoriser")
                     .wide(exceptions),
+                Row::new(
+                    "Sites autorisés à ouvrir des fenêtres",
+                    if settings.popup_sites.is_empty() { "Aucun. Se règle depuis le panneau du bouclier." } else { "Leurs fenêtres ne sont plus jugées suspectes." },
+                )
+                .keywords("popup fenetre autoriser site exception")
+                .wide(popup_sites),
                 Row::new(
                     "Moteur du bloqueur",
                     "« Intégré au moteur » : WebView2 bloque lui-même, sans interroger TitanFox à chaque requête ; \
@@ -2424,9 +2462,13 @@ impl Browser {
                 .rounded_full()
                 .label_large()
                 .text_color(content)
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     this.settings_category = index;
                     this.settings_search.update(cx, |input, cx| input.set_text("", cx));
+                    // Catalogue lu une première fois en ouvrant la page.
+                    if index == ADDONS_CATEGORY {
+                        this.first_catalogue_read(window, cx);
+                    }
                     if index == SYNC_CATEGORY
                         && let Some(hub) = crate::sync::hub::hub(cx)
                     {

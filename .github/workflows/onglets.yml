@@ -1,0 +1,51 @@
+name: Essai des onglets
+
+# Les onglets de TitanFox pilotés sur un vrai Windows : aucun ne doit rester
+# en « Chargement… », et ceux des publicités ne doivent pas s'ouvrir. La CI
+# le fait à chaque poussée ; ici, à la main, sur la version publiée ou sur
+# celle d'une exécution de la CI.
+on:
+  workflow_dispatch:
+    inputs:
+      ci_run:
+        description: "Exécution de la CI à essayer (vide : version publiée)"
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  onglets:
+    name: Onglets (${{ matrix.partie }})
+    strategy:
+      fail-fast: false
+      matrix:
+        partie: [chargement, publicites]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CI_RUN: ${{ inputs.ci_run }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: TitanFox
+        run: |
+          if [ -n "$CI_RUN" ]; then
+            gh run download "$CI_RUN" -n TitanFox-windows-x64 -D titanfox
+          else
+            gh release download -p TitanFox-windows-x64.zip
+            7z x TitanFox-windows-x64.zip -ozip > /dev/null && mv zip/TitanFox titanfox
+          fi
+      - name: Essai des onglets
+        timeout-minutes: 12
+        run: node tools/bench/onglets.mjs titanfox/titanfox.exe ${{ matrix.partie }} essai-onglets
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: essai-onglets-${{ matrix.partie }}
+          path: essai-onglets
+          if-no-files-found: ignore

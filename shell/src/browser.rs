@@ -29,6 +29,9 @@ mod updates_page;
 mod hover_card;
 mod user_filters;
 mod windows_menu;
+mod addons;
+mod blocked_windows;
+mod web_apps;
 
 pub(crate) use session::windows_to_restore;
 
@@ -97,6 +100,7 @@ actions!(
         FindNext,
         FindPrevious,
         Print,
+        OpenFile,
         NewPrivateWindow,
         ShowDownloads,
     ]
@@ -107,7 +111,7 @@ actions!(
 /// [`EngineMsg::Shortcut`].
 pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
     // « secondary » : Commande sur macOS, Ctrl ailleurs.
-    let bindings: [(&str, Box<dyn Action>); 44] = [
+    let bindings: [(&str, Box<dyn Action>); 45] = [
         ("secondary-t", Box::new(NewTab)),
         ("secondary-w", Box::new(CloseTab)),
         ("secondary-f4", Box::new(CloseTab)),
@@ -150,6 +154,7 @@ pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
         ("f3", Box::new(FindNext)),
         ("shift-f3", Box::new(FindPrevious)),
         ("secondary-p", Box::new(Print)),
+        ("secondary-o", Box::new(OpenFile)),
         ("secondary-shift-n", Box::new(NewPrivateWindow)),
         ("secondary-j", Box::new(ShowDownloads)),
     ];
@@ -371,6 +376,8 @@ struct Tab {
     favicon: Option<Arc<Image>>,
     /// Domaines bloqués sur la page, avec leur nombre de requêtes.
     blocked_hosts: Vec<(String, u32)>,
+    /// Fenêtres et onglets que la page a voulu ouvrir et qui ont été refusés.
+    blocked_windows: Vec<String>,
     /// Jamais mis en veille (menu de l'onglet).
     keep_awake: bool,
     /// La page joue du son.
@@ -407,6 +414,7 @@ impl Tab {
             crashed: None,
             favicon: None,
             blocked_hosts: Vec::new(),
+            blocked_windows: Vec::new(),
             keep_awake: false,
             audible: false,
             muted: false,
@@ -496,6 +504,9 @@ pub struct Browser {
     visible: bool,
     profile: Profile,
     settings: SettingsFile,
+    /// Réglages en vigueur quand des addons en imposent certains.
+    effective_settings: Option<Settings>,
+    addons: addons::AddonsState,
     store: Option<Store>,
     /// Fils de fond de la base : écritures fréquentes en file, recherches de
     /// la barre d'adresse (voir `db`).
@@ -548,9 +559,12 @@ pub struct Browser {
     address: Entity<TextInput>,
     page_search: Entity<TextInput>,
     new_tab_search: Entity<TextInput>,
+    /// Applications web installées (accueil, barre de recherche).
+    web_apps: Vec<web_apps::WebApp>,
     settings_search: Entity<TextInput>,
     /// Adresse d'une liste de filtres à ajouter (réglages du bloqueur).
     filter_list_input: Entity<TextInput>,
+    addon_catalogue_input: Entity<TextInput>,
     /// Nouvelle règle de « Mes filtres ».
     user_filter_input: Entity<TextInput>,
     page_data: PageData,
@@ -657,6 +671,12 @@ pub struct Browser {
     hover_cards: hover_card::HoverCards,
     /// Place de la carte au survol (découpée dans la fenêtre des pages).
     hover_card_rect: Rc<Cell<Option<Rect>>>,
+    /// Avis « Onglet bloqué », sous le bouclier.
+    popup_notice: Option<blocked_windows::Notice>,
+    popup_notice_serial: u64,
+    popup_notice_rect: Rc<Cell<Option<Rect>>>,
+    /// Place du bouclier dans la barre d'outils.
+    shield_bounds: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     /// Fermeture provoquée par le transfert du dernier onglet vers une autre fenêtre.
     closing_for_merge: bool,
     /// Fenêtre privée : son dossier WebView2 jetable (le même pour toute sa
@@ -791,6 +811,12 @@ impl Browser {
         let new_tab_search =
             cx.new(|cx| TextInput::new("Rechercher sur le Web ou saisir une adresse", window, cx));
         let settings_search = cx.new(|cx| TextInput::new("Rechercher un réglage", window, cx));
+        let catalogue_url = settings.settings.addons_catalogue.clone();
+        let addon_catalogue_input = cx.new(|cx| {
+            let mut input = TextInput::new("https://… index.json d'un catalogue", window, cx);
+            input.set_text(catalogue_url, cx);
+            input
+        });
         let filter_list_input = cx.new(|cx| TextInput::new("https://… adresse d'une liste de filtres", window, cx));
         let user_filter_input =
             cx.new(|cx| TextInput::new("||pub.exemple.fr^   ·   exemple.fr##.bandeau   ·   ||site.fr^$document", window, cx));
@@ -828,6 +854,11 @@ impl Browser {
             cx.subscribe_in(&download_input, window, |this, _, event, window, cx| {
                 if let TextInputEvent::Submit(_) = event {
                     this.add_download_from_input(window, cx);
+                }
+            }),
+            cx.subscribe_in(&addon_catalogue_input, window, |this, _, event, window, cx| {
+                if matches!(event, TextInputEvent::Submit(_)) {
+                    this.save_catalogue_url(window, cx);
                 }
             }),
             cx.subscribe_in(&filter_list_input, window, |this, _, event, _, cx| {
@@ -917,8 +948,10 @@ impl Browser {
             address,
             page_search,
             new_tab_search,
+            web_apps: Vec::new(),
             settings_search,
             filter_list_input,
+            addon_catalogue_input,
             user_filter_input,
             page_data: PageData::default(),
             confirm_clear_history: false,
@@ -978,8 +1011,14 @@ impl Browser {
             tab_strip_scroll: gpui::ScrollHandle::new(),
             tab_rail_scroll: gpui::ScrollHandle::new(),
             tab_strip_revealed: Cell::new(None),
+            effective_settings: None,
+            addons: addons::AddonsState::default(),
             hover_cards: hover_card::HoverCards::default(),
             hover_card_rect: Rc::default(),
+            popup_notice: None,
+            popup_notice_serial: 0,
+            popup_notice_rect: Rc::default(),
+            shield_bounds: Rc::default(),
             closing_for_merge: false,
             private_folder: None,
             window_geometry: None,
@@ -1013,6 +1052,7 @@ impl Browser {
         {
             this.page_data.apps = apps;
         }
+        this.load_addons();
         this.refresh_bar(cx);
         this.apply_theme(window, cx);
         // Chaque fenêtre du navigateur a sa session (comme Firefox) : celle
@@ -1041,6 +1081,7 @@ impl Browser {
                     this.start_mcp(window, cx);
                     this.show_whats_new();
                     this.start_update_checks(window, cx);
+                this.start_addon_checks(window, cx);
                     this.refresh_launch_at_login();
                     platform::refresh_default_browser_registration();
                 },
@@ -1254,13 +1295,14 @@ impl Browser {
     }
 
     fn settings(&self) -> &Settings {
-        &self.settings.settings
+        self.effective_settings.as_ref().unwrap_or(&self.settings.settings)
     }
 
     /// Modifie les réglages et les enregistre.
     fn update_settings(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings)) {
         change(&mut self.settings.settings);
         self.settings.save();
+        self.refresh_effective_settings();
         self.push_sync_settings(cx);
         self.share_settings(cx);
         cx.notify();
@@ -1289,7 +1331,12 @@ impl Browser {
             return;
         }
         let old = std::mem::replace(&mut self.settings.settings, settings);
-        let new = self.settings();
+        if old.addons != self.settings.settings.addons {
+            self.apply_addons(window, cx);
+        } else {
+            self.refresh_effective_settings();
+        }
+        let new = &self.settings.settings;
         let options_changed = old.gpu != new.gpu
             || old.smooth_scrolling != new.smooth_scrolling
             || old.engine_flags_env() != new.engine_flags_env()
@@ -1613,7 +1660,7 @@ impl Browser {
         let msg = ShellMsg::SetAdblock {
             enabled: settings.adblock_enabled,
             lists: settings.filter_lists.clone(),
-            user_filters: settings.user_filters.join("\n"),
+            user_filters: self.all_user_filters().join("\n"),
         };
         self.adblock_rules = None;
         self.send(msg);
@@ -1649,7 +1696,7 @@ impl Browser {
         if muted {
             self.send(ShellMsg::SetMuted { id, muted });
         }
-        if self.tabs[index].keep_awake {
+        if self.tabs[index].keep_awake || self.addon_keeps_awake(&self.tabs[index].url) {
             self.send_keep_awake(index);
         }
     }
@@ -1695,6 +1742,7 @@ impl Browser {
             tab.loading = false;
             tab.blocked = 0;
             tab.blocked_hosts.clear();
+            tab.blocked_windows.clear();
             tab.can_go_back = false;
             tab.can_go_forward = false;
         }
@@ -1726,6 +1774,8 @@ impl Browser {
         for msg in msgs {
             self.send(msg);
         }
+        self.send_addons();
+        self.send_popup_policy();
         self.send_privacy_settings();
         self.send_user_agent();
         self.send_performance_settings();
@@ -1865,6 +1915,8 @@ impl Browser {
                     self.tabs[index].favicon_color = None;
                     self.tabs[index].theme_color = None;
                     self.tabs[index].dark_report = None;
+                    // Site qu'un addon veut toujours éveillé (musique).
+                    self.send_keep_awake(index);
                     // Les demandes de l'ancien site n'ont plus lieu d'être.
                     self.drop_permission_prompts(id);
                     // Chaque site retrouve son zoom.
@@ -1906,6 +1958,7 @@ impl Browser {
                     self.tabs[index].loading = state != LoadState::Complete;
                     if state == LoadState::Started {
                         self.tabs[index].blocked_hosts.clear();
+                        self.tabs[index].blocked_windows.clear();
                     }
                 }
                 // Page chargée ou rechargée : les surlignages sont à refaire.
@@ -1974,6 +2027,8 @@ impl Browser {
                     }
                 }
             },
+            EngineMsg::AddonMessage { id, body } => self.on_addon_message(id, &body, window, cx),
+            EngineMsg::WindowBlocked { id, url, .. } => self.on_window_blocked(id, url, cx),
             EngineMsg::AdblockStatus { enabled, rules } => {
                 self.adblock_rules = enabled.then_some(rules);
             },
@@ -2169,9 +2224,34 @@ impl Browser {
             Shortcut::ToggleBookmarksBar => self.toggle_bookmarks_bar(cx),
             Shortcut::NewPrivateWindow => crate::open_private_window(Vec::new(), cx),
             Shortcut::Print => self.print(cx),
+            Shortcut::OpenFile => self.open_file(window, cx),
             Shortcut::ShowDownloads => self.show_downloads(window, cx),
 
         }
+    }
+
+    // --- Fichiers de l'ordinateur --------------------------------------------
+
+    /// Ctrl+O : choisit des fichiers ; le premier s'ouvre dans l'onglet
+    /// affiché, les autres dans de nouveaux onglets.
+    fn open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_overlay(cx);
+        let receiver =
+            cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else { return };
+            let _ = this.update_in(cx, |this, window, cx| {
+                for (index, path) in paths.iter().enumerate() {
+                    let Ok(url) = url::Url::from_file_path(path) else { continue };
+                    if index == 0 {
+                        this.navigate(Destination::Url(url.into()), window, cx);
+                    } else {
+                        this.open_url_in_new_tab(url.into(), window, cx);
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     // --- Impression ---------------------------------------------------------
@@ -2258,7 +2338,11 @@ impl Browser {
             _ => return,
         };
         let result = match page {
-            InternalPage::NewTab => store.top_sites(8).map(|sites| self.page_data.top_sites = sites),
+            InternalPage::NewTab => {
+                let sites = store.top_sites(8).map(|sites| self.page_data.top_sites = sites);
+                self.refresh_web_apps();
+                sites
+            },
             InternalPage::History => {
                 store.history(&query, 300).map(|entries| self.page_data.history = entries)
             },
@@ -3518,7 +3602,10 @@ impl Browser {
                 let url = omnibox::display_url(&self.tabs[self.active].url).to_owned();
                 self.address.update(cx, |input, cx| input.set_text(url, cx));
             },
-            TextInputEvent::Changed(text) => self.on_address_typed(text.clone(), window, cx),
+            TextInputEvent::Changed(text) => {
+                self.suggest.home = false;
+                self.on_address_typed(text.clone(), window, cx);
+            },
             TextInputEvent::Up => self.move_suggestion(false, cx),
             TextInputEvent::Down => self.move_suggestion(true, cx),
         }
@@ -3531,8 +3618,26 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let TextInputEvent::Submit(text) = event {
-            self.navigate_input(&text.clone(), window, cx);
+        // Mêmes suggestions que la barre d'adresse, sous ce champ.
+        match event {
+            TextInputEvent::Submit(text) => self.submit_address(text.clone(), window, cx),
+            TextInputEvent::Changed(text) => {
+                self.suggest.home = true;
+                self.on_address_typed(text.clone(), window, cx);
+            },
+            TextInputEvent::Cancel if self.suggest.open => {
+                let typed = self.suggest.typed.clone();
+                self.close_suggestions(cx);
+                self.new_tab_search.update(cx, |input, cx| input.set_text(typed, cx));
+            },
+            TextInputEvent::Cancel => {},
+            TextInputEvent::Blurred => {
+                if self.suggest.home {
+                    self.close_suggestions(cx);
+                }
+            },
+            TextInputEvent::Up => self.move_suggestion(false, cx),
+            TextInputEvent::Down => self.move_suggestion(true, cx),
         }
     }
 
@@ -3619,6 +3724,7 @@ impl Render for Browser {
                 this.on_shortcut(Shortcut::FindPrevious, window, cx)
             }))
             .on_action(cx.listener(|this, _: &Print, window, cx| this.on_shortcut(Shortcut::Print, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenFile, window, cx| this.on_shortcut(Shortcut::OpenFile, window, cx)))
             .on_action(cx.listener(|this, _: &NewPrivateWindow, window, cx| {
                 this.on_shortcut(Shortcut::NewPrivateWindow, window, cx)
             }))

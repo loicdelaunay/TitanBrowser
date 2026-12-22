@@ -66,7 +66,7 @@ const PAGE_BRIDGE_JS: &str = r#"(() => {
   window.__titanfoxBridge = true;
   const post = (m) => { try { window.ipc.postMessage(m); } catch (_) {} };
   const plain = { t: 'new_tab', w: 'close_tab', l: 'focus_address_bar', r: 'reload', d: 'toggle_bookmark',
-    y: 'show_history', f: 'find', g: 'find_next', p: 'print', '=': 'zoom_in', '+': 'zoom_in', '-': 'zoom_out',
+    y: 'show_history', f: 'find', g: 'find_next', p: 'print', o: 'open_file', '=': 'zoom_in', '+': 'zoom_in', '-': 'zoom_out',
     '0': 'zoom_reset', '[': 'back', ']': 'forward', ',': 'show_settings' };
   const shifted = { t: 'reopen_closed_tab', n: 'new_private_window', b: 'toggle_bookmarks_bar', g: 'find_previous',
     j: 'show_downloads', ']': 'next_tab', '[': 'previous_tab', '}': 'next_tab', '{': 'previous_tab' };
@@ -143,6 +143,7 @@ fn shortcut(name: &str) -> Option<Shortcut> {
         "find_next" => Shortcut::FindNext,
         "find_previous" => Shortcut::FindPrevious,
         "print" => Shortcut::Print,
+        "open_file" => Shortcut::OpenFile,
         "new_private_window" => Shortcut::NewPrivateWindow,
         "show_downloads" => Shortcut::ShowDownloads,
         "toggle_bookmarks_bar" => Shortcut::ToggleBookmarksBar,
@@ -164,6 +165,15 @@ fn load(webview: &objc2_web_kit::WKWebView, url: &str) {
         log::warn!("adresse refusée par WebKit : {text}");
         return;
     };
+    // Fichier de l'ordinateur : WebKit exige le dossier que la page peut lire
+    // (images et styles à côté d'elle).
+    if text.starts_with("file:") {
+        let folder = if text.ends_with('/') { None } else { nsurl.URLByDeletingLastPathComponent() };
+        let folder = folder.unwrap_or_else(|| nsurl.clone());
+        // SAFETY: WKWebView vivante, sur le fil principal.
+        unsafe { drop(webview.loadFileURL_allowingReadAccessToURL(&nsurl, &folder)) };
+        return;
+    }
     let request = objc2_foundation::NSURLRequest::requestWithURL(&nsurl);
     // SAFETY: WKWebView vivante, sur le fil principal.
     unsafe { drop(webview.loadRequest(&request)) };
@@ -323,6 +333,7 @@ impl Shared {
         }
         self.fresh.borrow_mut().remove(&id);
         self.count_blocked(opener, url);
+        self.emit(EngineMsg::WindowBlocked { id: opener, url: url.to_owned(), known: true });
         later(self.key, move |state| state.close_page(id));
         true
     }
@@ -351,6 +362,8 @@ struct Page {
     /// Script des pages (tous les cadres, comme avec WebView2), remplacé
     /// quand les réglages changent.
     script: Retained<WKUserScript>,
+    /// Scripts des addons de TitanFox.
+    addon_scripts: Vec<Retained<WKUserScript>>,
     /// Délégués de TitanFox posés devant ceux de wry (la WKWebView ne les
     /// retient pas).
     _navigation: Option<Retained<delegates::Navigation>>,
@@ -392,6 +405,8 @@ struct State {
     extensions: bool,
     /// Onglet affiché ; les autres sont en arrière-plan.
     active: Option<TabId>,
+    /// Scripts des addons de TitanFox, pour chaque document.
+    addon_scripts: Vec<String>,
 }
 
 /// Moteur WebKit d'une fenêtre ; le détruire ferme ses pages.
@@ -454,6 +469,7 @@ impl WebKitEngine {
             cpu_samples: HashMap::new(),
             extensions: false,
             active: None,
+            addon_scripts: Vec::new(),
         }));
         ENGINES.with(|engines| engines.borrow_mut().insert(key, Rc::downgrade(&state)));
         // Extensions : WKWebExtension (macOS 15.4), jamais en navigation privée.
@@ -634,7 +650,7 @@ impl State {
             ShellMsg::SetOcclusion { .. } => {},
             // WebKit défile en douceur avec le système et dessine les SVG
             // correctement ; il ne signale pas ses requêtes à l'application.
-            ShellMsg::SetSmoothScrolling { .. } | ShellMsg::SetCompatFixes { .. } | ShellMsg::SetNetworkCapture { .. } => {},
+            ShellMsg::SetPopupPolicy { .. } | ShellMsg::SetSmoothScrolling { .. } | ShellMsg::SetCompatFixes { .. } | ShellMsg::SetNetworkCapture { .. } => {},
             ShellMsg::OpenDevTools { id } => {
                 if let Some(page) = self.pages.get(&id)
                     && !capture::open_inspector(&page.view.webview())
@@ -715,6 +731,7 @@ impl State {
                 self.performance = performance;
                 self.update_scripts();
             },
+            ShellMsg::SetAddons { scripts, live } => self.set_addons(scripts, &live),
             ShellMsg::SetDarkMode(dark) => {
                 self.dark = dark;
                 self.update_scripts();
@@ -929,6 +946,40 @@ impl State {
         }
     }
 
+    fn addon_user_scripts(&self, mtm: MainThreadMarker) -> Vec<Retained<WKUserScript>> {
+        self.addon_scripts.iter().map(|source| user_script(&NSString::from_str(source), false, mtm)).collect()
+    }
+
+    /// Addons changés : leurs scripts sont remplacés pour les prochains
+    /// documents, et `live` est lancé dans les pages ouvertes.
+    fn set_addons(&mut self, scripts: Vec<String>, live: &str) {
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        if self.addon_scripts != scripts {
+            self.addon_scripts = scripts;
+            let new = self.addon_user_scripts(mtm);
+            for page in self.pages.values_mut() {
+                let controller = page.view.manager();
+                // SAFETY: contrôleur et scripts vivants, sur le fil principal.
+                unsafe {
+                    let all = controller.userScripts();
+                    controller.removeAllUserScripts();
+                    for script in all.iter().filter(|script| !page.addon_scripts.iter().any(|old| std::ptr::eq(&**script, &**old))) {
+                        controller.addUserScript(&script);
+                    }
+                    for script in &new {
+                        controller.addUserScript(script);
+                    }
+                }
+                page.addon_scripts = new.clone();
+            }
+        }
+        if !live.is_empty() {
+            for page in self.pages.values() {
+                let _ = page.view.evaluate_script(live);
+            }
+        }
+    }
+
     fn create(&mut self, id: TabId, url: &str) {
         self.create_page(id, url, false);
     }
@@ -1013,6 +1064,7 @@ impl State {
                 let opener_page = page_url(&features.opener.webview);
                 if popup_shared.blocks_popup(&url, &opener_page) {
                     popup_shared.count_blocked(id, &url);
+                    popup_shared.emit(EngineMsg::WindowBlocked { id, url: url.clone(), known: true });
                     return NewWindowResponse::Deny;
                 }
                 // Fenêtre de connexion (taille demandée : Google, Apple,
@@ -1063,6 +1115,11 @@ impl State {
             controller.addUserScript(&bridge);
             controller.addUserScript(&script);
         }
+        let addon_scripts = self.addon_user_scripts(mtm);
+        for script in &addon_scripts {
+            // SAFETY: idem.
+            unsafe { controller.addUserScript(script) };
+        }
         // Règles du bloqueur avant le premier chargement.
         shared.attach_rules(id, controller);
         if let Some(dark) = self.dark_scheme {
@@ -1076,6 +1133,7 @@ impl State {
             Page {
                 view,
                 script,
+                addon_scripts,
                 _navigation: navigation,
                 _ui: ui,
                 _url_observer: url_observer,
@@ -1194,6 +1252,8 @@ fn on_page_message(emit: &Emit, id: TabId, body: &str) {
             }
             extensions::perform_key_command(key, flags);
         }
+    } else if let Some(message) = body.strip_prefix(titanfox_ipc::ADDON_MESSAGE_PREFIX) {
+        emit(EngineMsg::AddonMessage { id, body: message.to_owned() });
     } else if body == "__tf_pointerdown" {
         emit(EngineMsg::ContentPointerDown);
     } else if let Some(selector) = body.strip_prefix("__tf_pick:") {

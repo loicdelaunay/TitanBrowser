@@ -3,6 +3,30 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.17 — 2026-12-22
+
+Sur ordinateur, les onglets ne restent plus bloqués en chargement, et les
+publicités qui s'ouvrent dans un onglet sont arrêtées avant de vous faire
+changer de page, avec un avis sous le bouclier. TitanFox accueille aussi
+des addons, dont un premier pour YouTube Music.
+
+### Nouveautés
+- Windows : avis « Onglet bloqué » sous le bouclier, avec « Ouvrir » et « Autoriser ce site » ; le panneau du bouclier garde la liste des onglets bloqués sur la page.
+- Windows : les onglets et fenêtres au comportement de publicité sont refusés même si leur domaine n'est dans aucune liste : ouverts sans geste, ou vers un autre site que le lien touché. Réglable dans Réglages › Bloqueur de publicités (publicités connues, suspectes aussi, tout sauf les liens).
+- Addons de TitanFox : de petits modules qui modifient les sites et le navigateur, avec leurs réglages (Réglages › Addons). Ils marchent dans les onglets et dans les applications web installées, et les mêmes fichiers servent sur Windows, macOS et Android. Pour en écrire : `addons/README.md`, et `addons/README-IA.md` pour une IA.
+- Catalogue des addons sur GitHub : TitanFox y cherche les addons disponibles et met à jour tout seul ceux qui en viennent (réglable, avec une autre adresse si on veut). Un addon installé à la main ou modifié n'est jamais remplacé.
+- Addon YouTube Music, livré et actif : publicités et offres Premium retirées, grand lecteur avec la pochette et les paroles synchronisées (Alt+L), fond et fenêtre aux couleurs du morceau. Tout se règle ou se coupe. Les paroles viennent de lrclib.net, qui reçoit le titre, l'artiste, l'album et la durée.
+- Ordinateur : ouverture des fichiers de l'ordinateur. Taper ou coller un chemin (`C:\Users\…\page.html`, `\\serveur\partage`, `/Users/…` sur Mac) ou une adresse `file:///` l'ouvre dans l'onglet ; Ctrl+O ou « Ouvrir un fichier… » dans le menu le choisit.
+- Ordinateur : applications web installées sur la page d'accueil (carte « Applications », à masquer dans « Personnaliser les widgets ») et dans les suggestions, avec une étiquette « Application » et un symbole de fenêtre.
+- Ordinateur : le champ de recherche de l'accueil propose les mêmes suggestions que la barre d'adresse.
+- Ordinateur : « Bloquer cette page » et « Bloquer ce site » dans le panneau du bouclier.
+- Ordinateur et Android : les règles des listes faites pour les fenêtres publicitaires (environ 3 500 dans EasyList et Liste FR), ignorées jusqu'ici, sont appliquées.
+
+### Corrections
+- Android : après un lien ouvert depuis une autre application (Gemini, messagerie…), « Retour » y ramène. Les pages de redirection, qui renvoyaient sans fin vers la page, sont sautées, et l'onglet se ferme.
+- Windows : un onglet quitté pendant son chargement était suspendu trop tôt et restait en « Chargement… ». Il finit maintenant de charger avant d'être mis en pause.
+- Windows : une fenêtre ouverte par une page ne s'affiche qu'une fois sa vraie adresse connue ; une redirection vers une publicité ne change plus d'onglet.
+
 ## 0.5.16 — 2026-12-22
 
 Sur Android, les adresses en http s'ouvrent enfin, dont celles du réseau

@@ -10,7 +10,7 @@
 // Seul le moteur WebView2 (Windows) s'en sert.
 #![cfg_attr(not(windows), allow(dead_code))]
 
-use titanfox_ipc::Rect;
+use titanfox_ipc::{PopupLevel, Rect};
 
 /// Taille demandée par une page (largeur, hauteur), en pixels CSS.
 pub type Size = (u32, u32);
@@ -33,6 +33,97 @@ pub fn is_popup(size: Option<Size>, position: Option<Position>) -> bool {
 /// d'extension, où ses pages s'exécutent (la fenêtre de WebView2 les laisse vides).
 pub fn is_extension_page(url: &str) -> bool {
     url.get(..19).is_some_and(|scheme| scheme.eq_ignore_ascii_case("chrome-extension://"))
+}
+
+/// Ce que l'utilisateur vient de toucher dans la page.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Click {
+    /// Un lien, avec son adresse.
+    Link(String),
+    /// Un bouton ou un champ.
+    Control,
+    /// Autre chose : texte, image, vidéo, fond de la page.
+    Other,
+}
+
+/// Préfixe du message de [`CLICK_SCRIPT`].
+pub const CLICK_MESSAGE: &str = "__tf_click:";
+
+/// Signale ce que l'utilisateur touche, avant que la page n'y réagisse : un
+/// script publicitaire ouvre souvent sa fenêtre au premier clic, où qu'il soit.
+pub const CLICK_SCRIPT: &str = r#"(() => {
+  if (window.__titanfoxClick || window.top !== window) return;
+  window.__titanfoxClick = true;
+  const report = (event) => {
+    if (!event.isTrusted || !window.ipc) return;
+    let kind = 'other';
+    for (const node of event.composedPath ? event.composedPath() : [event.target]) {
+      if (!node || node.nodeType !== 1) continue;
+      if (node.tagName === 'A' && typeof node.href === 'string' && node.href) { kind = 'link:' + node.href.slice(0, 4000); break; }
+      if (/^(BUTTON|INPUT|SELECT|TEXTAREA|LABEL|SUMMARY)$/.test(node.tagName) || /^(button|link|menuitem|tab|option)$/.test(node.getAttribute('role') || '')) { kind = 'control'; break; }
+    }
+    window.ipc.postMessage('__tf_click:' + kind);
+  };
+  document.addEventListener('pointerdown', report, true);
+  document.addEventListener('keydown', (event) => { if (event.key === 'Enter' || event.key === ' ') report(event); }, true);
+})();"#;
+
+/// Contenu d'un message de [`CLICK_SCRIPT`], sans son préfixe.
+pub fn parse_click(body: &str) -> Click {
+    match body.strip_prefix("link:") {
+        Some(href) => Click::Link(href.to_owned()),
+        None if body == "control" => Click::Control,
+        None => Click::Other,
+    }
+}
+
+/// Fenêtre demandée par une page, pour [`is_suspicious`].
+#[derive(Clone, Debug)]
+pub struct Opening<'a> {
+    /// Adresse demandée (vide ou `about:blank` : connue plus tard).
+    pub url: &'a str,
+    /// La page, ou le cadre d'où vient la demande, est du même site.
+    pub same_site: bool,
+    /// La demande suit un geste de l'utilisateur, d'après le moteur.
+    pub user_initiated: bool,
+    /// Ce qu'il vient de toucher (inconnu dans le cadre d'un autre site).
+    pub click: Option<&'a Click>,
+}
+
+fn same_address(a: &str, b: &str) -> bool {
+    let clean = |url: &str| url.split('#').next().unwrap_or_default().trim_end_matches('/').to_ascii_lowercase();
+    clean(a) == clean(b)
+}
+
+/// Le lien touché mène-t-il bien à cette fenêtre ?
+pub fn follows_link(url: &str, click: Option<&Click>) -> bool {
+    matches!(click, Some(Click::Link(href)) if same_address(href, url))
+}
+
+/// Fenêtre à refuser au niveau `level`, même si son domaine n'est pas dans
+/// les listes. L'utilisateur est prévenu et peut toujours l'ouvrir.
+pub fn is_suspicious(level: PopupLevel, opening: &Opening) -> bool {
+    let link = opening.user_initiated && follows_link(opening.url, opening.click);
+    match level {
+        PopupLevel::Ads => false,
+        PopupLevel::All => !link,
+        PopupLevel::Suspicious => {
+            if link {
+                return false;
+            }
+            // Ouverte toute seule : aucun navigateur ne l'accepte.
+            if !opening.user_initiated {
+                return true;
+            }
+            if opening.same_site {
+                return false;
+            }
+            // Un autre site : seulement depuis un bouton (connexion, partage,
+            // paiement). Un clic sur la page, ou sur un lien qui mène
+            // ailleurs, est le procédé des publicités.
+            !matches!(opening.click, Some(Click::Control))
+        },
+    }
 }
 
 /// Place de la zone de contenu d'une popup, en pixels physiques.
@@ -87,6 +178,40 @@ mod tests {
         assert!(is_popup(Some((500, 600)), None));
         assert!(is_popup(None, Some((10, 10))));
         assert!(!is_popup(None, None), "lien target=_blank ou window.open(adresse) : un onglet");
+    }
+
+    #[test]
+    fn advertising_windows_are_told_from_wanted_ones() {
+        let link = Click::Link("https://autre.test/page#haut".into());
+        let elsewhere = Click::Link("https://site.test/video".into());
+        let open = |url, same_site, user_initiated, click| Opening { url, same_site, user_initiated, click };
+        let refused = |opening: Opening| is_suspicious(PopupLevel::Suspicious, &opening);
+
+        // Lien touché, bouton de connexion, fenêtre du même site : ouverts.
+        assert!(!refused(open("https://autre.test/page", false, true, Some(&link))));
+        assert!(!refused(open("https://accounts.google.com/o/oauth2", false, true, Some(&Click::Control))));
+        assert!(!refused(open("https://site.test/aide", true, true, Some(&Click::Other))));
+        // Ouverte seule, au clic sur la vidéo, ou en plus du lien touché : refusées.
+        assert!(refused(open("https://site.test/aide", true, false, None)));
+        assert!(refused(open("https://pub.test/", false, true, Some(&Click::Other))));
+        assert!(refused(open("https://pub.test/", false, true, Some(&elsewhere))));
+        assert!(refused(open("https://pub.test/", false, true, None)));
+        // Fenêtre vide que la page remplira : jugée comme un autre site.
+        assert!(refused(open("about:blank", false, true, Some(&Click::Other))));
+        assert!(!refused(open("", false, true, Some(&Click::Control))));
+
+        // Les autres niveaux.
+        assert!(!is_suspicious(PopupLevel::Ads, &open("https://pub.test/", false, false, None)));
+        assert!(is_suspicious(PopupLevel::All, &open("https://site.test/aide", true, true, Some(&Click::Control))));
+        assert!(!is_suspicious(PopupLevel::All, &open("https://autre.test/page", false, true, Some(&link))));
+    }
+
+    #[test]
+    fn click_messages_are_read() {
+        assert_eq!(parse_click("link:https://a.test/x"), Click::Link("https://a.test/x".into()));
+        assert_eq!(parse_click("control"), Click::Control);
+        assert_eq!(parse_click("other"), Click::Other);
+        assert!(CLICK_SCRIPT.contains(CLICK_MESSAGE));
     }
 
     #[test]

@@ -13,6 +13,12 @@ pub(super) fn site_block_rule(host: &str) -> String {
     format!("||{host}^$document")
 }
 
+/// Règle qui bloque la page `url` seule (ni le reste du site, ni les pages
+/// dont l'adresse commence pareil).
+pub(super) fn page_block_rule(url: &str) -> String {
+    format!("|{}|$document", url.split('#').next().unwrap_or(url))
+}
+
 /// Règles cosmétiques (`domaines##sélecteur`), appliquées par le script des
 /// pages ; les règles réseau vont au moteur de filtrage.
 pub(super) fn cosmetic_rules(filters: &[String]) -> Vec<String> {
@@ -32,9 +38,24 @@ impl Browser {
         self.settings().user_filters.contains(&rule)
     }
 
+    /// La page `url` est-elle bloquée, elle seule ?
+    pub(super) fn is_page_blocked(&self, url: &str) -> bool {
+        self.settings().user_filters.contains(&page_block_rule(url))
+    }
+
     /// Bloque ou débloque le site `host`, puis recharge la page affichée.
     pub(super) fn toggle_site_block(&mut self, host: &str, cx: &mut Context<Self>) {
-        let rule = site_block_rule(host);
+        if !host.is_empty() {
+            self.toggle_rule(site_block_rule(host), cx);
+        }
+    }
+
+    /// Bloque ou débloque la page `url` seule.
+    pub(super) fn toggle_page_block(&mut self, url: &str, cx: &mut Context<Self>) {
+        self.toggle_rule(page_block_rule(url), cx);
+    }
+
+    fn toggle_rule(&mut self, rule: String, cx: &mut Context<Self>) {
         self.update_settings(cx, |s| {
             if let Some(pos) = s.user_filters.iter().position(|r| *r == rule) {
                 s.user_filters.remove(pos);
@@ -76,6 +97,11 @@ impl Browser {
             s.user_filters.remove(index);
         });
         self.apply_user_filters();
+    }
+
+    /// « Mes filtres », suivis des règles des addons actifs.
+    pub(super) fn all_user_filters(&self) -> Vec<String> {
+        self.settings().user_filters.iter().cloned().chain(self.addon_filters()).collect()
     }
 
     /// Les moteurs reçoivent les règles réseau (bloqueur) et cosmétiques (script des pages).
@@ -127,5 +153,6 @@ mod tests {
         let filters = vec![site_block_rule("bloque.example"), "site.test##.pub".to_owned(), "!x##y".to_owned()];
         assert_eq!(cosmetic_rules(&filters), vec!["site.test##.pub".to_owned()]);
         assert_eq!(filters[0], "||bloque.example^$document");
+        assert_eq!(page_block_rule("https://site.test/a?b=1#haut"), "|https://site.test/a?b=1|$document");
     }
 }

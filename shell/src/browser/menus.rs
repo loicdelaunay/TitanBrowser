@@ -134,6 +134,18 @@ impl Browser {
                 );
             }
         }
+        let addons = self.addon_menu();
+        if !addons.is_empty() {
+            entries.push(MenuEntry::Separator);
+            entries.extend(addons);
+            entries.push(MenuEntry::Separator);
+        }
+        entries.push(
+            MenuItem::new("Ouvrir un fichier…", |this, window, cx| this.open_file(window, cx))
+                .icon(Icon::FolderOpen)
+                .shortcut("Ctrl+O")
+                .into(),
+        );
         entries.push(
             MenuItem::new("Imprimer…", |this, _, cx| this.print(cx))
                 .icon(Icon::Print)
@@ -905,12 +917,75 @@ impl Browser {
                         this.toggle_adblock_exception(&site, cx);
                     }))),
             );
-            // Filtrer plus : masquer un élément choisi dans la page.
+            panel = panel.children(self.render_blocked_windows(&theme, cx));
+            let page = self.tabs[self.active].url.clone();
+            let popups = self.popups_allowed(&page);
+            let popup_page = page.clone();
             panel = panel.child(
-                div().flex().child(
-                    text_button("adblock-panel-pick", "Masquer un élément de la page…", theme.primary)
-                        .on_click(cx.listener(|this, _, window, cx| this.start_element_picker(window, cx))),
-                ),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(sp(12.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().body_medium().child("Autoriser ses fenêtres et onglets"))
+                            .child(
+                                div()
+                                    .body_small()
+                                    .text_color(theme.on_surface_variant)
+                                    .child("Ceux des listes de publicités restent bloqués"),
+                            ),
+                    )
+                    .child(switch("adblock-panel-popups", popups, &theme).on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_popup_site(&popup_page, cx);
+                    }))),
+            );
+            // Filtrer plus : un élément choisi, cette page seule, ou tout le site.
+            let site = host_of(&page).unwrap_or_default();
+            let site_blocked = self.is_site_blocked(&site);
+            let page_blocked = self.is_page_blocked(&page);
+            let site_label = if site_blocked { format!("Débloquer {site}") } else { format!("Bloquer {site}") };
+            let blocked_page = page.clone();
+            let action = |id: &'static str, glyph: Icon, label: String| {
+                let hover = theme.hover(theme.on_surface);
+                div()
+                    .id(id)
+                    .h(sp(36.))
+                    .px(sp(8.))
+                    .flex()
+                    .items_center()
+                    .gap(sp(12.))
+                    .rounded(shape::SMALL)
+                    .body_medium()
+                    .hover(move |style| style.bg(hover))
+                    .child(icon(glyph, ic(18.), theme.primary))
+                    .child(div().flex_1().min_w_0().truncate().child(label))
+            };
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        action("adblock-panel-pick", Icon::ArrowSelectorTool, "Masquer un élément de la page…".to_owned())
+                            .on_click(cx.listener(|this, _, window, cx| this.start_element_picker(window, cx))),
+                    )
+                    .children((!site_blocked).then(|| {
+                        action(
+                            "adblock-panel-page",
+                            Icon::Block,
+                            if page_blocked { "Débloquer cette page" } else { "Bloquer cette page" }.to_owned(),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.close_overlay(cx);
+                            this.toggle_page_block(&blocked_page, cx);
+                        }))
+                    }))
+                    .child(action("adblock-panel-block-site", Icon::Shield, site_label).on_click(cx.listener(move |this, _, _, cx| {
+                        this.close_overlay(cx);
+                        this.toggle_site_block(&site, cx);
+                    }))),
             );
         }
 
@@ -964,7 +1039,7 @@ impl Browser {
                 MenuItem::new("Annuler", |_, _, _| {}).icon(Icon::Close).into(),
             ];
         }
-        vec![
+        let mut entries: Vec<MenuEntry> = vec![
             MenuItem::new("Ouvrir dans TitanFox", |this, _, cx| {
                 let url = this.tabs[this.active].url.clone();
                 crate::open_in_main_window(url, cx);
@@ -978,12 +1053,20 @@ impl Browser {
             .icon(Icon::ContentCopy)
             .into(),
             MenuEntry::Separator,
+        ];
+        let addons = self.addon_menu();
+        if !addons.is_empty() {
+            entries.extend(addons);
+            entries.push(MenuEntry::Separator);
+        }
+        entries.push(
             MenuItem::new(format!("Désinstaller « {name} »…"), move |this, _, cx| {
                 this.open_overlay(OverlayKind::AppWindow { confirm: true }, position, gpui::Anchor::TopRight, cx);
             })
             .icon(Icon::Delete)
             .into(),
-        ]
+        );
+        entries
     }
 
     /// Désinstalle l'application de cette fenêtre (raccourcis compris) et ferme la fenêtre.

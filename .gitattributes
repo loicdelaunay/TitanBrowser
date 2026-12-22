@@ -1,0 +1,3 @@
+# Addons : mêmes octets partout, leurs archives publiées en dépendent.
+addons/** text=auto eol=lf
+*.zip binary
