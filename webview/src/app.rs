@@ -867,12 +867,14 @@ fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) 
             nav_shared.navigation_started(id, url);
             true
         })
-        .with_on_page_load_handler(move |event, _url| {
+        .with_on_page_load_handler(move |event, url| {
             let state = match event {
                 PageLoadEvent::Started => {
                     load_shared.loads.borrow_mut().answered(Page::Tab(id));
-                    // Fenêtre retenue : sa vraie page arrive, elle peut se montrer.
-                    if load_shared.held_windows.borrow().contains_key(&id) {
+                    // Fenêtre retenue : sa vraie page arrive, elle peut se
+                    // montrer. Vide, elle attend encore : la page d'origine
+                    // peut y charger une publicité juste après.
+                    if !url.starts_with("about:") && load_shared.held_windows.borrow().contains_key(&id) {
                         let _ = load_shared.proxy.send_event(UserEvent::RevealWindow { id });
                     }
                     LoadState::HeadParsed

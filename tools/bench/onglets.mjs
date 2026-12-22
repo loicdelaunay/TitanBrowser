@@ -81,9 +81,9 @@ function screenshot(name) {
   } catch (error) { console.log('capture impossible :', error.message); }
 }
 
-/** Vrai clic de souris au milieu de la fenêtre de TitanFox. */
-function click() {
-  const script = `Add-Type -Namespace W -Name U -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);[DllImport("user32.dll")] public static extern void mouse_event(int f,int x,int y,int d,int e);[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out RECT r);[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);public struct RECT{public int L,T,R,B;}';$h=(Get-Process -Id ${child.pid}).MainWindowHandle;$r=New-Object W.U+RECT;[void][W.U]::GetWindowRect($h,[ref]$r);[void][W.U]::SetForegroundWindow($h);[void][W.U]::SetCursorPos(($r.L+$r.R)/2,($r.T+$r.B)/2+60);Start-Sleep -Milliseconds 200;[W.U]::mouse_event(2,0,0,0,0);Start-Sleep -Milliseconds 40;[W.U]::mouse_event(4,0,0,0,0);"$($r.L),$($r.T),$($r.R),$($r.B)"`;
+/** Vrai clic de souris, au milieu de la fenêtre de TitanFox par défaut. */
+function click(at = '($r.L+$r.R)/2,(($r.T+$r.B)/2+60)') {
+  const script = `Add-Type -Namespace W -Name U -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);[DllImport("user32.dll")] public static extern void mouse_event(int f,int x,int y,int d,int e);[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out RECT r);[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);public struct RECT{public int L,T,R,B;}';$h=(Get-Process -Id ${child.pid}).MainWindowHandle;$r=New-Object W.U+RECT;[void][W.U]::GetWindowRect($h,[ref]$r);[void][W.U]::SetForegroundWindow($h);[void][W.U]::SetCursorPos(${at});Start-Sleep -Milliseconds 200;[W.U]::mouse_event(2,0,0,0,0);Start-Sleep -Milliseconds 40;[W.U]::mouse_event(4,0,0,0,0);"$($r.L),$($r.T),$($r.R),$($r.B)"`;
   return execFileSync('powershell', ['-NoProfile', '-Command', script], { timeout: 30000 }).toString().trim();
 }
 
@@ -114,6 +114,13 @@ async function scene(name, opens) {
   console.log(`${ok ? 'ok    ' : 'ÉCHEC '} ${name} : ${opens ? 'doit s\'ouvrir' : 'doit être bloqué'} ; ${seen} onglet(s) vus, changement d'onglet : ${left ? 'oui' : 'non'}, bloqués : ${blocked} (${names(list)})`);
   if (!ok) failures.push(name);
   if (!ok || name === 'clic-page') screenshot(name);
+  if (name === 'clic-page') {
+    // Le panneau du bouclier, pour le regarder.
+    click('($r.R-153),($r.T+66)');
+    await sleep(900);
+    screenshot('panneau-du-bouclier');
+    click('($r.R-153),($r.T+66)');
+  }
 }
 
 const failures = [];
