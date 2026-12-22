@@ -263,6 +263,8 @@ struct Shared {
     popup_policy: RefCell<(PopupLevel, Vec<String>)>,
     /// Scripts des addons, à lancer au début de chaque document.
     addon_scripts: RefCell<Vec<String>>,
+    /// Script du gestionnaire de mots de passe (vide : désactivé).
+    password_script: RefCell<String>,
     /// Dernière navigation commencée, par onglet (identifiant de WebView2).
     navigations: RefCell<HashMap<TabId, u64>>,
     environment: RefCell<Option<ICoreWebView2Environment>>,
@@ -785,6 +787,11 @@ fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) 
             let body = request.body();
             if let Some(message) = body.strip_prefix(titanfox_ipc::ADDON_MESSAGE_PREFIX) {
                 ipc_shared.send(&EngineMsg::AddonMessage { id, body: message.to_owned() });
+            } else if let Some(message) = body.strip_prefix(titanfox_pages::passwords::MESSAGE_PREFIX) {
+                // Adresse donnée par WebView2 avec le message, pas par la page.
+                if message.len() <= titanfox_pages::passwords::MAX_MESSAGE && !ipc_shared.password_script.borrow().is_empty() {
+                    ipc_shared.send(&EngineMsg::PasswordMessage { id, source: request.uri().to_string(), body: message.into() });
+                }
             } else if let Some(click) = body.strip_prefix(popup::CLICK_MESSAGE) {
                 ipc_shared.clicks.borrow_mut().insert(id, (popup::parse_click(click), Instant::now()));
             } else if let Some(url) = body.strip_prefix("__tf_open_tab:") {
@@ -1380,6 +1387,7 @@ impl Engine {
             clicks: RefCell::default(),
             popup_policy: RefCell::default(),
             addon_scripts: RefCell::default(),
+            password_script: RefCell::default(),
             navigations: RefCell::default(),
             environment: RefCell::default(),
             cpu_samples: RefCell::default(),
@@ -1753,7 +1761,8 @@ impl Engine {
             // SAFETY: appel COM sur une WebView vivante.
             let _ = unsafe { core.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(old.as_str())) };
         }
-        for script in self.shared.addon_scripts.borrow().iter() {
+        let passwords = self.shared.password_script.borrow();
+        for script in Some(&*passwords).filter(|script| !script.is_empty()).into_iter().chain(self.shared.addon_scripts.borrow().iter()) {
             let slot = slot.clone();
             // SAFETY: idem.
             let _ = unsafe {
@@ -1768,6 +1777,41 @@ impl Engine {
                 )
             };
         }
+    }
+
+    /// Gestionnaire de mots de passe activé, changé ou arrêté : son script est
+    /// placé dans les prochains documents, et lancé (ou arrêté) dans les pages
+    /// ouvertes.
+    fn set_password_manager(&mut self, enabled: bool, capture: bool) {
+        let script = if enabled { titanfox_pages::passwords::document_script(capture) } else { String::new() };
+        if *self.shared.password_script.borrow() == script {
+            return;
+        }
+        let live = if enabled { script.clone() } else { titanfox_pages::passwords::STOP_SCRIPT.to_owned() };
+        *self.shared.password_script.borrow_mut() = script;
+        for tab in self.tabs.values() {
+            self.install_addon_scripts(&tab.core, &tab.addon_script_ids);
+            let _ = tab.webview.evaluate_script(&live);
+        }
+    }
+
+    /// Remplit un formulaire de connexion. Dernière vérification de l'origine
+    /// de ce côté : l'adresse que WebView2 donne maintenant. Le script la
+    /// revérifie dans la page, qui a pu changer avant qu'il ne s'exécute.
+    fn fill_password(
+        &self,
+        id: TabId,
+        origin: &str,
+        field: u32,
+        username: Option<&str>,
+        password: Option<&titanfox_ipc::Secret>,
+    ) {
+        let Some(tab) = self.tabs.get(&id) else { return };
+        if titanfox_pages::passwords::web_origin(&source(&tab.core)).as_deref() != Some(origin) {
+            return;
+        }
+        let script = titanfox_pages::passwords::fill_script(origin, field, username, password);
+        let _ = tab.webview.evaluate_script(script.expose());
     }
 
     /// Met à jour en direct tous les onglets et panneaux latéraux après un changement de réglage.
@@ -3508,6 +3552,10 @@ impl Engine {
                         };
                     }
                 }
+            },
+            ShellMsg::SetPasswordManager { enabled, capture } => self.set_password_manager(enabled, capture),
+            ShellMsg::FillPassword { id, origin, field, username, password } => {
+                self.fill_password(id, &origin, field, username.as_deref(), password.as_ref());
             },
             ShellMsg::SetPopupPolicy { level, allowed } => *self.shared.popup_policy.borrow_mut() = (level, allowed),
             ShellMsg::PickElement { id } => {

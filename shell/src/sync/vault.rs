@@ -19,7 +19,14 @@ pub fn load(profile_dir: &Path) -> Option<Credentials> {
 pub fn save(profile_dir: &Path, credentials: &Credentials) -> Result<()> {
     let plain = serde_json::to_vec(credentials)?;
     let path = profile_dir.join(VAULT);
-    std::fs::write(&path, protect::protect(&plain)?).with_context(|| format!("écriture de {}", path.display()))
+    std::fs::write(&path, protect::protect(&plain)?).with_context(|| format!("écriture de {}", path.display()))?;
+    // Hors de Windows, le fichier n'est pas chiffré : l'utilisateur seul le lit.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
 }
 
 pub fn forget(profile_dir: &Path) {

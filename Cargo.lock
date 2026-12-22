@@ -7659,8 +7659,10 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "objc2-web-kit",
+ "psl",
  "raw-window-handle",
  "rusqlite",
+ "security-framework",
  "serde",
  "serde_json",
  "sha2",
@@ -7673,8 +7675,10 @@ dependencies = [
  "ureq",
  "url",
  "windows 0.62.2",
+ "windows-future 0.3.2",
  "windows-registry",
  "wry",
+ "zeroize",
  "zip",
 ]
 

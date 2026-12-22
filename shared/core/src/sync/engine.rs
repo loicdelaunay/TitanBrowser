@@ -27,6 +27,7 @@ const KV_HISTORY: &str = "sync.history_watermark";
 const KV_SNAPSHOT_AT: &str = "sync.snapshot_at";
 const KV_SNAPSHOT_HASH: &str = "sync.snapshot_hash";
 const KV_MIRROR: &str = "sync.mirror";
+const KV_VAULT: &str = "sync.passwords_vault";
 
 /// Écriture demandée explicitement (session nommée, action à distance…).
 #[derive(Clone, PartialEq)]
@@ -185,7 +186,9 @@ pub fn run(input: Input) -> Result<Output> {
     }
 
     // 1. Relire.
-    let since = if input.full { 0 } else { kv_i64(&store, KV_REVISION) };
+    let vault = input.passwords.as_ref().filter(|_| input.settings.passwords).map(|host| host.name()).unwrap_or_default();
+    let new_vault = is_new_vault(&store, &vault)?;
+    let since = if input.full || new_vault { 0 } else { kv_i64(&store, KV_REVISION) };
     let (records, revision) = match pull(&api, since) {
         Err(error) if api::error_code(&error) == Some("resync_required") => pull(&api, 0)?,
         other => other?,
@@ -218,6 +221,7 @@ pub fn run(input: Input) -> Result<Output> {
     // On ne retient que la révision relue : les écritures d'autres appareils
     // faites pendant notre envoi seront relues la prochaine fois.
     store.set_value(KV_REVISION, &revision.to_string())?;
+    store.set_value(KV_VAULT, &vault)?;
     store.set_value(KV_MIRROR, &serde_json::to_string(&output.mirror)?)?;
     Ok(output)
 }
@@ -361,6 +365,17 @@ fn apply(
         _ => {},
     }
     Ok(())
+}
+
+/// Mots de passe tout juste activés, ou coffre `vault` (vide : désactivés)
+/// différent de celui du dernier cycle : ce qu'on savait du serveur est
+/// oublié, et tout est à relire.
+fn is_new_vault(store: &Store, vault: &str) -> Result<bool> {
+    if vault.is_empty() || store.get_value(KV_VAULT)?.as_deref() == Some(vault) {
+        return Ok(false);
+    }
+    store.clear_sync_collection(data::PASSWORDS)?;
+    Ok(true)
 }
 
 /// Empreinte d'un identifiant, gardée dans la base (en clair) pour savoir s'il

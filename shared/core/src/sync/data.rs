@@ -269,6 +269,9 @@ pub fn takes_incoming(incoming: i64, local: Option<i64>, deleted: Option<i64>) -
 /// Coffre des mots de passe, pour la synchronisation (ordinateur ; absent
 /// sur Android). Appelé hors du fil principal.
 pub trait PasswordHost: Send + Sync {
+    /// Identifiant du coffre. Un autre coffre (recréé, vidé, fichier supprimé)
+    /// repart de ce qu'a le serveur : son vide n'est pas une suppression.
+    fn name(&self) -> String;
     /// Tous les identifiants d'ici.
     fn list(&self) -> Result<Vec<PasswordItem>>;
     /// Reprend un identifiant reçu, si [`takes_incoming`] le dit.

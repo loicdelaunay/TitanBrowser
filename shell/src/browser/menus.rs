@@ -73,6 +73,9 @@ impl Browser {
                 .icon(Icon::Download)
                 .shortcut("Ctrl+J")
                 .into(),
+            MenuItem::new("Mots de passe", |this, window, cx| this.show_page(InternalPage::Passwords, window, cx))
+                .icon(Icon::Key)
+                .into(),
             MenuItem::new("Extensions", |this, window, cx| this.show_page(InternalPage::Extensions, window, cx))
                 .icon(Icon::Extension)
                 .into(),

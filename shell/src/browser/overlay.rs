@@ -260,6 +260,8 @@ impl Browser {
             self.update_toast_rect.get(),
             self.hover_card_rect.get(),
             self.popup_notice_rect.get(),
+            self.passwords.popup_rect.get(),
+            self.passwords.prompt_rect.get(),
         ]
         .into_iter()
         .flatten()

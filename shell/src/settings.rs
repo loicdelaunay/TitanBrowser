@@ -498,6 +498,8 @@ pub struct Settings {
     /// Conservation de l'historique, en jours (0 : sans limite) ; au-delà,
     /// les pages sont oubliées, sur les autres appareils aussi.
     pub history_retention_days: u32,
+    /// Gestionnaire de mots de passe (le coffre est à part, chiffré).
+    pub passwords: crate::passwords::PasswordSettings,
 }
 
 impl Default for Settings {
@@ -576,6 +578,7 @@ impl Default for Settings {
             dark_mode: DarkModeSettings::default(),
             sync: SyncSettings::default(),
             history_retention_days: crate::store::DEFAULT_HISTORY_RETENTION_DAYS,
+            passwords: crate::passwords::PasswordSettings::default(),
         }
     }
 }

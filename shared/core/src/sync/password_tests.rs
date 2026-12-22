@@ -20,6 +20,10 @@ struct Device {
 }
 
 impl PasswordHost for Vault {
+    fn name(&self) -> String {
+        "coffre".into()
+    }
+
     fn list(&self) -> Result<Vec<PasswordItem>> {
         Ok(self.items.lock().unwrap().clone())
     }
@@ -215,4 +219,23 @@ fn a_record_moved_by_the_server_is_refused() {
     let error = apply_password(&b.store, &b.vault, &keys, &honest, Some(Zeroizing::new(r#"{"modified":"tres-secret"}"#.into()))).unwrap_err();
     assert!(!format!("{error:#}").contains("tres-secret"));
     assert!(b.passwords().is_empty());
+}
+
+/// Coffre recréé (fichier perdu, clé d'un autre ordinateur) : son vide ne
+/// supprime rien ailleurs.
+#[test]
+fn a_new_vault_does_not_empty_the_others() {
+    let (a, keys) = (Device::new(), keys());
+    assert!(is_new_vault(&a.store, "un").unwrap());
+    a.store.set_value(KV_VAULT, "un").unwrap();
+    a.put("un", 10);
+    a.push(&keys, 10);
+    assert!(!is_new_vault(&a.store, "un").unwrap());
+    a.vault.items.lock().unwrap().clear();
+    assert!(is_new_vault(&a.store, "deux").unwrap());
+    assert!(a.push(&keys, 20).is_empty(), "aucune suppression envoyée");
+    // Désactivé puis réactivé : tout est relu aussi.
+    a.store.set_value(KV_VAULT, "").unwrap();
+    assert!(!is_new_vault(&a.store, "").unwrap());
+    assert!(is_new_vault(&a.store, "deux").unwrap());
 }

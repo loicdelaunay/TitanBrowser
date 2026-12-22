@@ -220,6 +220,7 @@ impl Browser {
                     self.privacy_shields_block(&theme, window, cx),
                     self.blocker_block(&theme, cx),
                     self.permissions_block(&theme, cx),
+                    self.passwords_block(&theme, cx),
                 ],
             },
             Category {

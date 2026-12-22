@@ -208,6 +208,7 @@ Le contenu ci-dessous est le JSON chiffré ; le serveur ne le connaît pas.
 | `snapshots` | `<appareil>-<date>` | Instantané automatique : `{ "deviceId", "device", "created", "tabs", "groups" }` |
 | `sessions` | aléatoire | Session nommée : `{ "name", "created", "updated", "tabs", "groups" }` |
 | `extensions` | HMAC de l'identifiant | Extension du Chrome Web Store (ordinateur) : `{ "id", "name", "enabled", "settings" }` ; `settings` : ses réglages synchronisés (`chrome.storage.sync`), absent s'ils ne sont pas connus ou pas synchronisés. Supprimée : désinstallée sur les autres ordinateurs. Les appareils sans extensions (Android) l'ignorent. |
+| `passwords` | HMAC de « origine, saut de ligne, identifiant » | Mot de passe du gestionnaire de TitanFox (ordinateur) : `{ "origin", "username", "password", "note", "created", "modified" }`, dates en ms. **Désactivée par défaut** : rien n'est envoyé ni repris tant que l'utilisateur ne l'active pas sur l'appareil. À la lecture, la version au `modified` le plus récent l'emporte ; si c'est celle d'ici, elle est renvoyée. Une suppression cède à une modification locale plus récente que sa date (`modified` de l'enregistrement supprimé). Un coffre recréé vide relit tout et ne supprime rien. Les appareils sans coffre (Android) l'ignorent. |
 
 En cas d'écritures concurrentes, la dernière révision l'emporte, sauf pour
 `mirror`, que le navigateur fusionne puis réécrit avec `ifRevision`.

@@ -146,9 +146,13 @@ mod devices {
 
     /// Coffre de mots de passe simulé : identifiants et dates de suppression.
     #[derive(Default)]
-    struct Passwords(Mutex<Vec<PasswordItem>>, Mutex<Vec<(String, i64)>>);
+    struct Passwords(Mutex<Vec<PasswordItem>>, Mutex<Vec<(String, i64)>>, String);
 
     impl crate::sync::data::PasswordHost for Passwords {
+        fn name(&self) -> String {
+            format!("coffre {}", self.2)
+        }
+
         fn list(&self) -> anyhow::Result<Vec<PasswordItem>> {
             Ok(self.0.lock().unwrap().clone())
         }
@@ -409,9 +413,8 @@ mod devices {
         b.sync(vec![]);
         assert!(vault(&b).is_empty());
 
-        // Activée sur B : tout relire, comme le fait l'application.
+        // Activée sur B : tout est relu.
         b.settings.passwords = true;
-        b.store().set_value("sync.revision", "0").unwrap();
         let output = b.sync(vec![]);
         assert!(output.effects.contains(&Effect::PasswordsChanged), "{:?}", output.effects);
         assert_eq!(vault(&b), vec![item("un", 10)]);
@@ -430,5 +433,15 @@ mod devices {
         a.sync(vec![]);
         assert!(vault(&a).is_empty());
         assert_eq!(a.sync(vec![]).pushed, 0);
+
+        // Coffre de B recréé vide : A garde les siens, et B les retrouve.
+        a.passwords.as_ref().unwrap().0.lock().unwrap().push(item("gardé", 40));
+        a.sync(vec![]);
+        b.sync(vec![]);
+        assert_eq!(vault(&b), vec![item("gardé", 40)]);
+        b.passwords = Some(Arc::new(Passwords(Mutex::default(), Mutex::default(), "neuf".into())));
+        b.sync(vec![]);
+        a.sync(vec![]);
+        assert_eq!((vault(&a), vault(&b)), (vec![item("gardé", 40)], vec![item("gardé", 40)]));
     }
 }

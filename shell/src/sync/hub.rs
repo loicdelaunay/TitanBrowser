@@ -234,6 +234,7 @@ impl SyncHub {
             database: self.profile.database.clone(),
             shared_settings: std::sync::Arc::new(super::DesktopSettings::new(self.profile.data_dir.clone())),
             extensions: Some(std::sync::Arc::new(super::extensions_bridge::DesktopExtensions::new(self.profile.data_dir.clone()))),
+            passwords: self.password_host(),
             credentials,
             settings: self.settings.clone(),
             device_name: self.device_name(),
@@ -252,6 +253,21 @@ impl SyncHub {
             let _ = this.update(cx, |hub, cx| hub.finish(result, pending, full, cx));
         })
         .detach();
+    }
+
+    /// Coffre des mots de passe, seulement s'il est synchronisé : illisible, il
+    /// est laissé de côté (rien n'est supprimé sur les autres appareils).
+    fn password_host(&self) -> Option<std::sync::Arc<dyn data::PasswordHost>> {
+        if !self.settings.passwords {
+            return None;
+        }
+        match crate::passwords::vault(&self.profile.data_dir) {
+            Ok(vault) => Some(vault),
+            Err(error) => {
+                log::error!("mots de passe non synchronisés : {error:#}");
+                None
+            },
+        }
     }
 
     fn finish(&mut self, result: Result<engine::Output>, pending: Vec<Outgoing>, full: bool, cx: &mut Context<Self>) {

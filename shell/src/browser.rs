@@ -32,6 +32,8 @@ mod windows_menu;
 mod addons;
 mod blocked_windows;
 mod web_apps;
+mod passwords_page;
+mod passwords_ui;
 
 pub(crate) use session::windows_to_restore;
 
@@ -726,6 +728,8 @@ pub struct Browser {
     user_agent_input: Entity<TextInput>,
     sync_form: sync_ui::AccountForm,
     sync_confirm_delete: bool,
+    /// Mots de passe : liste, propositions et page de gestion.
+    passwords: passwords_ui::PasswordsState,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1047,6 +1051,7 @@ impl Browser {
             user_agent_input,
             sync_form: sync_ui::AccountForm::default(),
             sync_confirm_delete: false,
+            passwords: passwords_ui::PasswordsState::default(),
             _subscriptions: subscriptions.into_iter().chain([user_agent_subscription]).collect(),
         };
         this._subscriptions.extend(Self::sync_subscriptions(window, cx));
@@ -1783,6 +1788,7 @@ impl Browser {
         self.send_user_agent();
         self.send_performance_settings();
         self.send_dark_mode_settings();
+        self.send_password_settings();
         if let Some(tab) = self.inspector.as_ref().map(|i| i.tab) {
             self.send(ShellMsg::SetNetworkCapture { id: Some(tab) });
         }
@@ -1957,6 +1963,7 @@ impl Browser {
             },
             EngineMsg::LoadStateChanged { id, state } => {
                 self.sleep_on_load_state(id, state);
+                self.passwords_on_load(id, state, window, cx);
                 if let Some(index) = self.index_of(id) {
                     self.tabs[index].loading = state != LoadState::Complete;
                     if state == LoadState::Started {
@@ -1980,6 +1987,11 @@ impl Browser {
             // Rien de visible : retenu pour la mise en veille.
             EngineMsg::PageState { id, scroll_x, scroll_y, form_dirty } => {
                 self.on_page_state(id, scroll_x, scroll_y, form_dirty);
+                return;
+            },
+            // Jamais redessiné ici : seul un panneau ouvert ou fermé le demande.
+            EngineMsg::PasswordMessage { id, source, body } => {
+                self.on_password_message(id, &source, &body, window, cx);
                 return;
             },
             EngineMsg::TabOpened { id, opener, background } => {
@@ -2357,6 +2369,10 @@ impl Browser {
                 store.apps().map(|apps| self.page_data.apps = apps)
             },
             InternalPage::Updates | InternalPage::Downloads | InternalPage::SyncedTabs => Ok(()),
+            InternalPage::Passwords => {
+                self.refresh_passwords_page();
+                Ok(())
+            },
             InternalPage::Extensions => {
                 self.refresh_extensions();
                 Ok(())
@@ -3243,6 +3259,8 @@ impl Browser {
         self.active = index;
         self.tabs[index].last_active = Instant::now();
         self.confirm_clear_history = false;
+        self.leave_passwords_page(cx);
+        self.close_password_popup(cx);
         self.notice = None;
         self.close_overlay(cx);
         self.close_suggestions(cx);

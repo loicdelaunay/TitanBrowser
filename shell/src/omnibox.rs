@@ -17,6 +17,8 @@ pub enum InternalPage {
     Extensions,
     /// Onglets des autres appareils, instantanés et sessions (synchronisation).
     SyncedTabs,
+    /// Mots de passe enregistrés.
+    Passwords,
 }
 
 impl InternalPage {
@@ -30,6 +32,7 @@ impl InternalPage {
             Self::Downloads => "titanfox://downloads",
             Self::Extensions => "titanfox://extensions",
             Self::SyncedTabs => "titanfox://synced-tabs",
+            Self::Passwords => "titanfox://passwords",
         }
     }
 
@@ -43,6 +46,7 @@ impl InternalPage {
             Self::Downloads => "Téléchargements",
             Self::Extensions => "Extensions",
             Self::SyncedTabs => "Onglets synchronisés",
+            Self::Passwords => "Mots de passe",
         }
     }
 
@@ -57,6 +61,7 @@ impl InternalPage {
             "downloads" => Some(Self::Downloads),
             "extensions" => Some(Self::Extensions),
             "synced-tabs" | "tabs" => Some(Self::SyncedTabs),
+            "passwords" => Some(Self::Passwords),
             _ => None,
         }
     }
