@@ -27,7 +27,7 @@ use titanfox_pages::passwords::{FieldKind, Focus, PageMessage, Submission, parse
 use super::{Browser, passwords_page};
 use crate::assets::Icon;
 use crate::omnibox::InternalPage;
-use crate::passwords::offer::{Attempt, Offer, decide};
+use crate::passwords::offer::{self, Attempt, Offer, decide};
 use crate::passwords::site::{self, Fit};
 use crate::passwords::{self, Secret, Vault, managers, now_ms, strength};
 use crate::settings::EngineKind;
@@ -55,7 +55,7 @@ pub(super) struct PasswordsState {
     attempts: HashMap<TabId, Attempt>,
     serial: u64,
     /// Coffre illisible : signalé une fois dans les journaux.
-    failed: bool,
+    pub(super) failed: bool,
     pub(super) page: passwords_page::PageState,
 }
 
@@ -184,6 +184,16 @@ impl Browser {
             },
             PageMessage::Submit(submission) if can_save => {
                 self.passwords.attempts.entry(tab).or_default().submit(&origin, submission, Instant::now());
+                // Sans suite, ces identifiants sont oubliés.
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(offer::SURE_LIFE).await;
+                    let _ = this.update(cx, |this, _| {
+                        if let Some(attempt) = this.passwords.attempts.get_mut(&tab) {
+                            attempt.forget_old(Instant::now());
+                        }
+                    });
+                })
+                .detach();
             },
             PageMessage::Gone => self.password_success(tab, window, cx),
             PageMessage::LoginShown => {

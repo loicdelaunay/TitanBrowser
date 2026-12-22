@@ -409,6 +409,7 @@ impl Browser {
         self.passwords.page.confirm_reset = false;
         match Vault::set_aside(&self.profile.data_dir) {
             Ok(aside) => {
+                self.passwords.failed = false;
                 let name = aside.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
                 self.password_message(false, format!("Nouveau coffre vide ; l'ancien est gardé sous le nom « {name} »."), cx);
             },

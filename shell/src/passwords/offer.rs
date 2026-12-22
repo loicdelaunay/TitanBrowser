@@ -14,7 +14,7 @@ use super::{Login, site};
 /// Délai entre les deux étapes d'une connexion.
 const STEP_LIFE: Duration = Duration::from_secs(10 * 60);
 /// Délai de réussite après un vrai envoi, et après un simple clic.
-const SURE_LIFE: Duration = Duration::from_secs(90);
+pub const SURE_LIFE: Duration = Duration::from_secs(90);
 const GUESS_LIFE: Duration = Duration::from_secs(20);
 
 /// Identifiants envoyés, dont on attend de savoir s'ils étaient bons.
@@ -78,6 +78,13 @@ impl Attempt {
     /// inscription ou un changement, c'est au contraire l'habitude.
     pub fn login_shown(&mut self, origin: &str) {
         if self.candidate.as_ref().is_some_and(|c| !c.submission.new && site::same_site(&c.origin, origin)) {
+            self.candidate = None;
+        }
+    }
+
+    /// Oublie des identifiants envoyés dont on n'a rien su.
+    pub fn forget_old(&mut self, now: Instant) {
+        if self.candidate.as_ref().is_some_and(|c| now.duration_since(c.sent) >= SURE_LIFE) {
             self.candidate = None;
         }
     }
@@ -207,6 +214,10 @@ mod tests {
         attempt.submit("https://exemple.fr", Submission { sure: false, ..sent("a", "x") }, now);
         assert!(attempt.succeeded(now + Duration::from_secs(30)).is_none());
         attempt.submit("https://exemple.fr", sent("a", "x"), now);
+        attempt.forget_old(now + SURE_LIFE);
+        assert!(attempt.is_empty());
+        attempt.submit("https://exemple.fr", sent("a", "x"), now);
+        attempt.forget_old(now + Duration::from_secs(5));
         attempt.submit("https://exemple.fr", Submission { sure: false, ..sent("a", "x") }, now);
         assert!(attempt.succeeded(now + Duration::from_secs(30)).is_some());
     }
