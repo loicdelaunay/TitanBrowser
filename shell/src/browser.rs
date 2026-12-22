@@ -34,6 +34,7 @@ mod addons;
 mod blocked_windows;
 mod web_apps;
 mod reader;
+mod translate;
 
 pub(crate) use session::windows_to_restore;
 
@@ -739,6 +740,8 @@ pub struct Browser {
     sync_confirm_delete: bool,
     /// Mode lecture de chaque onglet.
     reader: reader::ReaderState,
+    /// Traduction des pages.
+    translate: translate::TranslateState,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1066,6 +1069,7 @@ impl Browser {
             sync_form: sync_ui::AccountForm::default(),
             sync_confirm_delete: false,
             reader: Default::default(),
+            translate: translate::TranslateState::default(),
             _subscriptions: subscriptions.into_iter().chain([user_agent_subscription]).collect(),
         };
         this._subscriptions.extend(Self::sync_subscriptions(window, cx));
@@ -1936,6 +1940,7 @@ impl Browser {
                 self.engine_gpu = (!gpu.is_empty()).then_some(gpu);
                 self.engine_name = (!engine.is_empty()).then_some(engine);
                 self.native_ui = native_ui;
+                self.reset_translation();
                 if native_ui {
                     // Les outils intégrés au moteur remplacent l'inspecteur.
                     self.close_inspector(cx);
@@ -2008,6 +2013,7 @@ impl Browser {
             },
             EngineMsg::LoadStateChanged { id, state } => {
                 self.sleep_on_load_state(id, state);
+                self.translate_on_load_state(id, state);
                 if let Some(index) = self.index_of(id) {
                     self.tabs[index].loading = state != LoadState::Complete;
                     if state == LoadState::Started {
@@ -2084,6 +2090,8 @@ impl Browser {
             },
             EngineMsg::ReaderMessage { id, body } => self.on_reader_message(id, &body, cx),
             EngineMsg::AddonMessage { id, body } => self.on_addon_message(id, &body, window, cx),
+            EngineMsg::TranslateMessage { id, body } => return self.on_translate_message(id, &body, cx),
+            EngineMsg::TranslatorReply { body } => return self.on_translator_reply(&body, cx),
             EngineMsg::WindowBlocked { id, url, .. } => self.on_window_blocked(id, url, cx),
             EngineMsg::AdblockStatus { enabled, rules } => {
                 self.adblock_rules = enabled.then_some(rules);

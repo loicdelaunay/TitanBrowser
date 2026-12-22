@@ -86,6 +86,8 @@ fn tools() -> Value {
           "inputSchema": { "type": "object", "properties": { "id": tab_id, "index": { "type": "integer" } }, "required": ["id", "index"] } },
         { "name": "split_tab", "description": "Affiche l'onglet à droite de l'onglet actif, côte à côte (WebView du système) ; sans id, sépare les deux pages.",
           "inputSchema": { "type": "object", "properties": { "id": tab_id } } },
+        { "name": "translate_page", "description": "Traduit la page de l'onglet sur l'ordinateur ; télécharge les modèles de Mozilla (environ 25 Mo par langue) s'ils manquent. original : revient au texte d'origine.",
+          "inputSchema": { "type": "object", "properties": { "id": tab_id, "original": { "type": "boolean" } } } },
         { "name": "set_engine", "description": "Change le moteur de rendu : « servo » ou « system » (WebView du système). Les onglets se rechargent.",
           "inputSchema": { "type": "object", "properties": { "engine": { "type": "string", "enum": ["servo", "system"] } }, "required": ["engine"] } },
         { "name": "hibernate_tab", "description": "Met un onglet en veille (sa page est retirée du moteur).",

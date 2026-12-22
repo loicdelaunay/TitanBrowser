@@ -5,11 +5,12 @@ page des mises à jour, suivi du détail par sections.
 
 ## 0.5.20 — 2026-12-22
 
-Sur ordinateur : deux pages côte à côte et un mode lecture.
+Sur ordinateur : deux pages côte à côte, un mode lecture et la traduction des pages.
 
 ### Nouveautés
 - Ordinateur : **deux pages côte à côte**. Clic droit sur un onglet, « Ouvrir un onglet à côté » ou « Afficher à côté de l'onglet actif » ; deux onglets sélectionnés s'affichent ensemble ; sous Windows, le menu d'un lien propose « Ouvrir le lien à côté ». La séparation se glisse, les pages s'inversent, et la paire revient au prochain lancement.
 - Ordinateur : **mode lecture**. Sur un article, un livre apparaît dans la barre d'adresse : un clic, ou F9, affiche le texte seul ; Échap rend la page où vous l'aviez laissée. Thème, police, taille, largeur et interligne au choix, durée de lecture, lecture à voix haute, impression de l'article seul, et « Toujours ouvrir ce site en mode lecture ».
+- Ordinateur : **traduction des pages, faite sur votre ordinateur**. Quand une page est dans une autre langue, une icône apparaît dans la barre d'adresse. Le moteur et les modèles sont ceux de Firefox : le texte des pages n'est envoyé à aucun service. Les modèles (environ 25 Mo par langue) se téléchargent une fois, chez Mozilla, avec votre accord. L'original revient d'un clic, et les réglages permettent de choisir les langues à toujours ou ne jamais traduire.
 
 ## 0.5.19 — 2026-12-22
 

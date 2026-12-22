@@ -64,6 +64,7 @@ use crate::{popup, scripts};
 
 mod native_blocker;
 use native_blocker::{NativeBlocker, NativeEvent};
+mod translator;
 
 /// Événements postés dans la boucle winit.
 pub enum UserEvent {
@@ -235,6 +236,7 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some(engine) = self.engine.as_mut() {
             engine.popup_windows.clear();
             engine.extension_popup = None;
+            engine.translator = None;
             engine.side_panels.clear();
             engine.tabs.clear();
         }
@@ -828,6 +830,8 @@ fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) 
             let body = request.body();
             if let Some(message) = body.strip_prefix(titanfox_ipc::ADDON_MESSAGE_PREFIX) {
                 ipc_shared.send(&EngineMsg::AddonMessage { id, body: message.to_owned() });
+            } else if let Some(message) = body.strip_prefix(titanfox_translate::PAGE_PREFIX) {
+                ipc_shared.send(&EngineMsg::TranslateMessage { id, body: message.to_owned() });
             } else if let Some(click) = body.strip_prefix(popup::CLICK_MESSAGE) {
                 ipc_shared.clicks.borrow_mut().insert(id, (popup::parse_click(click), Instant::now()));
             } else if let Some(url) = body.strip_prefix("__tf_open_tab:") {
@@ -1370,6 +1374,8 @@ struct Engine {
     /// Réglages d'extensions à lire ou écrire, et page invisible en cours.
     settings_jobs: std::collections::VecDeque<SettingsJob>,
     settings_view: Option<(WebView, SettingsJob, std::time::Instant)>,
+    /// Page invisible du traducteur (voir `translator`).
+    translator: Option<WebView>,
     /// Fenêtres popup ouvertes par les pages (connexions OAuth…).
     popup_windows: HashMap<TabId, PopupWindow>,
     /// Onglets ouverts par une page (`window.open`, `target=_blank`) et
@@ -1475,6 +1481,7 @@ impl Engine {
             extension_popup: None,
             settings_jobs: std::collections::VecDeque::new(),
             settings_view: None,
+            translator: None,
             popup_windows: HashMap::new(),
             openers: HashMap::new(),
             extensions_synced: false,
@@ -3811,6 +3818,8 @@ impl Engine {
             ShellMsg::SetBeside { other, active_rect, other_rect } => {
                 self.set_beside(other.map(|id| Beside { id, active_rect, rect: other_rect }));
             },
+            ShellMsg::SetTranslator { dir } => self.set_translator(dir),
+            ShellMsg::TranslatorJob { job } => self.translator_job(&job),
             ShellMsg::Shutdown => {},
         }
     }

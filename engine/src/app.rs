@@ -589,7 +589,9 @@ impl Engine {
             | ShellMsg::SetPerformance(_)
             | ShellMsg::SetDarkMode(_)
             | ShellMsg::SuspendBackgroundTabs
-            | ShellMsg::SetKeepAwake { .. } => {},
+            | ShellMsg::SetKeepAwake { .. }
+            | ShellMsg::SetTranslator { .. }
+            | ShellMsg::TranslatorJob { .. } => {},
             // Pas d'extensions avec Servo : leurs réglages ne peuvent pas être lus.
             ShellMsg::ExtensionSettings { folder, .. } => {
                 self.outbox.send(&EngineMsg::ExtensionSettings { folder, json: None });

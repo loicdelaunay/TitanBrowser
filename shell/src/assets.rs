@@ -141,6 +141,7 @@ icons! {
     Web => "web",
     ZoomIn => "zoom_in",
     MenuBook => "menu_book",
+    Translate => "translate",
 }
 
 pub struct Assets;

@@ -95,6 +95,14 @@ Un addon = `addon.json` et des fichiers JS/CSS, livré (`addons/`, inclus dans l
 - Clé `browser` : superposée aux réglages (`effective_settings`), jamais enregistrée, limitée à la liste `OVERRIDABLE` de `shell/src/browser/addons.rs`.
 - Essai : `shared/addons/tests/essai.mjs` (Chromium, vrai côté Rust, fausse page YouTube Music), lancé par la CI.
 
+### Traduction des pages sur l'ordinateur (`shared/translate`, `shell/src/browser/translate.rs`)
+- Moteur et modèles de Firefox (Bergamot, MPL-2.0). Le texte des pages ne quitte pas l'ordinateur ; seuls les modèles sont téléchargés (Remote Settings de Mozilla, collection `translations-models-v2`, ≈ 25 Mo par langue, empreintes SHA-256 vérifiées avant et après décompression), après accord, dans `<profil>/traduction/`. Le module WebAssembly est la version 1.1 de `translations-wasm` : la dernière qui va avec la colle JavaScript publiée sur npm.
+- Tous les modèles ont l'anglais d'un côté : de l'allemand vers le français, deux modèles se suivent.
+- `assets/page.js`, lancé dans la page à la demande : unités de texte (suites de nœuds en ligne), lots envoyés en approchant de l'écran, pose sans HTML (ni CSP ni Trusted Types ne gênent), nœuds de la page jamais retirés ni changés de parent, `MutationObserver` pour ce qui change, retour à l'original à l'identique. Les cadres (`iframe`) ne sont pas traduits.
+- Le traducteur tourne dans un worker d'une page invisible (`webview/src/app/translator.rs`, `shell/src/webkit/translator.rs`), servie par le protocole `titanfox-traduction` ; le shell fait passer les lots de l'une à l'autre et la ferme après deux minutes et demie sans travail.
+- `assets/gemm.wat` : produit de matrices avec les instructions « relaxed SIMD » (x86), deux à trois fois plus vite que le repli du module ; essayé au démarrage, écarté s'il ne compte pas juste.
+- Essai avec les vrais modèles : `cargo build -p titanfox-translate --example pont && node shared/translate/tests/essai.mjs`.
+
 ### Extensions Chrome Web Store (`shell/src/extensions.rs` + `webview/`)
 - Téléchargement direct depuis les serveurs de mise à jour Google (`clients2.google.com/service/update2/crx`) avec version Chromium déclarée à jour, extraction des en-têtes CRX2/CRX3 vers ZIP puis décompression dans `data/extensions/<id>/`.
 - Chargement natif dans le profil WebView2 (`ICoreWebView2Profile7::AddBrowserExtension`) lorsque les extensions sont activées, épinglage dans la barre d'outils et ouverture des popups d'extensions (`action.default_popup`).

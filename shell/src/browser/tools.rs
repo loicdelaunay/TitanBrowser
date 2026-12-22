@@ -275,6 +275,11 @@ impl Browser {
                     None => self.unsplit(active, cx),
                 }
             },
+            "translate_page" => {
+                let index = self.target_tab(args)?;
+                let id = self.tabs[index].id;
+                self.translate_from_tool(id, args.get("original").and_then(Value::as_bool).unwrap_or(false), cx)?;
+            },
             "shortcut" => {
                 let name = args.get("name").cloned().ok_or("paramètre « name » manquant")?;
                 let shortcut: titanfox_ipc::Shortcut =

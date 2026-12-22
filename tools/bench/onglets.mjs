@@ -1,6 +1,6 @@
 // Essai des onglets d'une version de TitanFox, sous Windows.
 //
-//   node onglets.mjs <titanfox.exe> chargement|publicites|survol|cote-a-cote|lecture [dossier des captures]
+//   node onglets.mjs <titanfox.exe> chargement|publicites|survol|cote-a-cote|lecture|traduction [dossier des captures]
 //
 // « chargement » : aucun onglet ne doit rester en « Chargement… ».
 // « publicites » : de vrais clics dans une page ; les onglets publicitaires
@@ -54,6 +54,10 @@ const server = http.createServer(async (req, res) => {
   }
   if (url.pathname.startsWith('/image')) { res.setHeader('Content-Type', 'image/svg+xml'); return res.end('<svg xmlns="http://www.w3.org/2000/svg"/>'); }
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  if (url.pathname === '/article/anglais') {
+    res.setHeader('Content-Security-Policy', "default-src 'none'; require-trusted-types-for 'script'");
+    return res.end('<!doctype html><html lang="en"><title>City news</title><h1>New bike lanes for the city</h1><p>The city council voted on Tuesday to build forty kilometres of new bike lanes over the next three years, despite strong opposition from several shopkeepers.</p><p>Work will begin in the spring, and the first section should open before the end of the year.</p>');
+  }
   if (url.pathname === '/article/essai') {
     res.setHeader('Content-Security-Policy', "default-src 'none'; img-src data:; require-trusted-types-for 'script'");
     const paragraph = 'Les randonneurs retrouvent ce matin les douze kilomètres du sentier, refait à neuf par une équipe de bénévoles qui y a passé deux étés entiers, malgré la pluie et le vent. ';
@@ -266,6 +270,28 @@ try {
     await tool('shortcut', { name: 'reader' });
     await sleep(900);
     check('F9 rend la page', /false/.test(await shown()), await shown());
+    check('moteur toujours là', (await tool('get_state')).engine === 'ready');
+  } else if (part === 'traduction') {
+    const check = (what, ok, detail = '') => { console.log(`${ok ? 'ok    ' : 'ÉCHEC '} ${what}${ok ? '' : ` : ${JSON.stringify(detail)}`}`); if (!ok) failures.push(what); };
+    const text = () => tool('eval_js', { script: 'document.body.innerText' }).then(String);
+    await tool('navigate', { url: `${BASE}/article/anglais` });
+    await sleep(3000);
+    const before = await text();
+    await tool('translate_page');
+    // Moteur et modèle viennent de Mozilla (une trentaine de Mo), puis se chargent.
+    const start = Date.now();
+    let after = before;
+    while (Date.now() - start < 240000 && !/conseil/i.test(after)) { await sleep(1500); after = await text(); }
+    console.log(`       ${((Date.now() - start) / 1000).toFixed(0)} s, téléchargement compris : ${after.replace(/\s+/g, ' ').slice(0, 260)}`);
+    screenshot('traduction');
+    check('la page passe en français', /conseil/i.test(after) && !/The city council/.test(after), after.slice(0, 300));
+    await tool('translate_page', { original: true });
+    await sleep(800);
+    check('l\'original revient tel quel', (await text()) === before, await text());
+    const again = Date.now();
+    await tool('translate_page');
+    while (Date.now() - again < 60000 && !/conseil/i.test(await text())) await sleep(200);
+    check(`la seconde fois, sans rien télécharger (${Date.now() - again} ms)`, Date.now() - again < 30000);
     check('moteur toujours là', (await tool('get_state')).engine === 'ready');
   } else if (part === 'publicites') {
     // Règles du bloqueur installées.
