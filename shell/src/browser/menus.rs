@@ -90,6 +90,22 @@ impl Browser {
             .into(),
             MenuEntry::Separator,
         ];
+        // Boutons sans place dans une barre unique étroite (voir
+        // `optional_buttons`) : ici, avant l'historique et les marque-pages.
+        let hidden = self.toolbar_hidden.get();
+        let before = entries.iter().position(|entry| matches!(entry, MenuEntry::Separator)).map_or(0, |at| at + 1);
+        if hidden >= 4 {
+            entries.insert(
+                before,
+                MenuItem::new("Panneau latéral", |this, window, cx| this.cycle_side_panel(window, cx)).icon(Icon::DockToLeft).into(),
+            );
+        }
+        if hidden >= 3 {
+            entries.insert(
+                before,
+                MenuItem::new("Accueil", |this, window, cx| this.show_page(InternalPage::NewTab, window, cx)).icon(Icon::Home).into(),
+            );
+        }
         if self.tabs[self.active].is_web() {
             entries.push(MenuEntry::Custom(self.zoom_row(cx)));
         }

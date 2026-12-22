@@ -24,6 +24,8 @@ use super::{
 enum TabPlace {
     /// Barre du haut ; `fill_height` : la zone cliquable remplit la barre.
     Strip { fill_height: bool },
+    /// Barre unique : à côté de la barre d'adresse.
+    Merged,
     /// Rail latéral.
     Rail,
     /// Rail latéral réduit aux icônes.
@@ -89,7 +91,7 @@ impl Render for TabDragPreview {
 }
 use crate::assets::Icon;
 use crate::omnibox::InternalPage;
-use crate::settings::{SidePanelPlacement, SidePanelVisibility, TabLayout};
+use crate::settings::{SidePanelPlacement, SidePanelVisibility, TabLayout, TabsSide};
 use crate::theme::{Theme, Typography, ic, shape, sp};
 use crate::ui::{filled_button, icon, icon_button, icon_button_disabled};
 
@@ -215,6 +217,31 @@ fn luminance(color: Hsla) -> f32 {
 }
 
 /// Calque d'un onglet (fond, contour) : posé sous le contenu, il ne décale rien.
+/// Séparation de la barre unique, pendant qu'on la glisse.
+struct MergedDivider;
+
+/// Barre unique : place gardée pour attraper la fenêtre.
+const MERGED_GRIP: f32 = 32.;
+const TABS_SHARE_MIN: u8 = 20;
+const TABS_SHARE_MAX: u8 = 75;
+
+/// Largeur de l'adresse et de ses outils dans la barre unique large de
+/// `room` ; `unit` : un point à l'échelle de l'interface.
+fn merged_tools_width(room: f32, unit: f32, tabs_share: u8) -> Pixels {
+    let share = f32::from(tabs_share.clamp(TABS_SHARE_MIN, TABS_SHARE_MAX)) / 100.;
+    // Fenêtre étroite : l'adresse reste utilisable, puis au moins un onglet.
+    let most = (room - 170. * unit).max(0.);
+    px((room * (1. - share)).max(430. * unit).min(most))
+}
+
+/// Boutons secondaires (panneau latéral, accueil, marque-pages, historique,
+/// dans cet ordre) qui tiennent sans trop réduire l'adresse.
+fn optional_buttons(width: f32, pinned: usize) -> usize {
+    // Précédent, suivant, actualiser, extensions, mode sombre, bouclier, menu : 7.
+    let left = width - (7 + pinned) as f32 * 38. - 230.;
+    (left / 38.).clamp(0., 4.) as usize
+}
+
 fn tab_layer() -> Div {
     div().absolute().top_0().left_0().size_full()
 }
@@ -336,8 +363,13 @@ impl Browser {
 
         let root = match self.settings().tab_layout {
             TabLayout::Horizontal => root
-                .child(self.render_tab_strip(window, cx))
-                .child(self.render_toolbar(false, window, cx))
+                .map(|root| {
+                    if self.settings().tabs_in_toolbar {
+                        root.child(self.render_merged_bar(window, cx))
+                    } else {
+                        root.child(self.render_tab_strip(window, cx)).child(self.render_toolbar(None, window, cx))
+                    }
+                })
                 .children(bar)
                 .child(
                     div()
@@ -350,7 +382,7 @@ impl Browser {
                         .child(self.render_content(show_side_rail || show_side_push, window, cx))
                         .children(side_overlay),
                 ),
-            TabLayout::Vertical => root.child(self.render_toolbar(true, window, cx)).children(bar).child(
+            TabLayout::Vertical => root.child(self.render_toolbar(None, window, cx)).children(bar).child(
                 div()
                     .relative()
                     .flex_1()
@@ -513,7 +545,7 @@ impl Browser {
             format!("{drag_title} — clic : replier · clic droit : modifier")
         };
 
-        let rail = !matches!(place, TabPlace::Strip { .. });
+        let rail = vertical;
         let outer = div()
             .id(("tab-group", gid))
             .on_scroll(cx.listener(move |this, event: &ScrollEvent, window, cx| {
@@ -593,6 +625,7 @@ impl Browser {
                 let outer = outer.pl(sp(4.)).pr(sp(2.)).pb(sp(STRIP_PILL_GAP + 3.));
                 if fill_height { outer.h_full().items_end() } else { outer.h(sp(36.)).items_end() }
             },
+            TabPlace::Merged => outer.h_full().px(sp(2.)),
             TabPlace::Rail => outer.w_full().h(sp(30.)).px(sp(4.)),
             TabPlace::RailCompact => outer.w(sp(40.)).h(sp(30.)).justify_center(),
         }
@@ -616,7 +649,7 @@ impl Browser {
         let multi_selected = self.is_multi_selected(id);
         let compact = place == TabPlace::RailCompact;
         let vertical = matches!(place, TabPlace::Rail | TabPlace::RailCompact);
-        let connected = !vertical && active;
+        let connected = active && matches!(place, TabPlace::Strip { .. });
 
         let page_color = self.settings().tab_theme_color.then(|| self.resolved_tab_color(tab)).flatten();
         let page_lum = page_color.map(|c| luminance(rgb(c).into()));
@@ -800,7 +833,7 @@ impl Browser {
         let line = marker.map(|after| Self::drop_line(&theme, vertical, after));
         let slots = self.tab_slot_bounds.clone();
 
-        let rail = !matches!(place, TabPlace::Strip { .. });
+        let rail = vertical;
         let outer = div()
             .id(("tab", id))
             .group(group_name)
@@ -888,6 +921,10 @@ impl Browser {
                     .items_end()
                     .when(!active, |s| s.pb(sp(STRIP_PILL_GAP)));
                 if fill_height { outer.h_full() } else { outer.h(sp(36.)) }
+            },
+            TabPlace::Merged => {
+                let min_width = if active { STRIP_ACTIVE_TAB_MIN_WIDTH } else { STRIP_TAB_MIN_WIDTH };
+                outer.flex_1().min_w(sp(min_width)).max_w(sp(232.)).h_full()
             },
             TabPlace::Rail => outer.w_full().h(sp(40.)).flex_none(),
             TabPlace::RailCompact => outer.w(sp(40.)).h(sp(40.)).flex_none(),
@@ -1002,8 +1039,101 @@ impl Browser {
 
     fn render_tab_strip(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let theme = Theme::get(cx);
+        let receiving_external = self.external_tab_drop.is_some();
+        div()
+            .h(sp(42.))
+            .w_full()
+            .flex_none()
+            .flex()
+            .items_end()
+            .bg(if receiving_external { theme.primary.opacity(0.08) } else { theme.surface_container_low })
+            .window_control_area(WindowControlArea::Drag)
+            .map(|bar| self.title_bar_gestures(bar))
+            .child(self.render_tab_list(false, window, cx).pl(Self::title_bar_start(window, sp(6.))))
+            // Toujours un peu de place pour attraper la fenêtre.
+            .child(div().w(sp(40.)).flex_none())
+            .child(self.window_controls(&theme, window, sp(42.)))
+    }
+
+    /// Barre unique : adresse et outils d'un côté, onglets de l'autre, avec
+    /// une séparation à glisser pour partager la largeur.
+    fn render_merged_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let theme = Theme::get(cx);
+        let side = self.settings().tabs_side;
+        let start = Self::title_bar_start(window, sp(4.));
+        let controls = if cfg!(windows) { px(3. * 46.) } else { px(0.) };
+        let room = (window.viewport_size().width - start - sp(MERGED_GRIP) - controls).max(px(1.));
+        let tools_width = merged_tools_width(f32::from(room), f32::from(sp(1.)), self.settings().tabs_share);
+        let hover = theme.primary.opacity(0.5);
+        let divider = div()
+            .id("merged-divider")
+            .occlude()
+            .w(sp(9.))
+            .h_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_col_resize()
+            .group("merged-divider")
+            .tooltip(crate::ui::tooltip("Glisser pour partager la largeur · double-clic : moitié-moitié"))
+            .on_drag(MergedDivider, |_, _, _, cx| cx.new(|_| gpui::Empty))
+            .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                if event.click_count() == 2 {
+                    this.update_settings(cx, |s| s.tabs_share = 50);
+                }
+            }))
+            .child(
+                div()
+                    .w(px(2.))
+                    .h(sp(22.))
+                    .rounded_full()
+                    .bg(theme.outline_variant)
+                    .group_hover("merged-divider", move |style| style.bg(hover)),
+            );
+        let tools = self.render_toolbar(Some(tools_width), window, cx);
+        let tabs = self.render_tab_list(true, window, cx);
+        let row = div()
+            .h(sp(48.))
+            .w_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .pl(start)
+            .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<MergedDivider>, _, cx| {
+                this.drag_merged_divider(start, room, event.event.position.x, cx);
+            }))
+            .bg(self.frame_color(cx))
+            .window_control_area(WindowControlArea::Drag)
+            .map(|bar| self.title_bar_gestures(bar));
+        let row = match side {
+            TabsSide::Right => row.child(tools).child(divider).child(tabs),
+            TabsSide::Left => row.child(tabs).child(divider).child(tools),
+        };
+        // Toujours un peu de place pour attraper la fenêtre.
+        row.child(div().w(sp(MERGED_GRIP)).flex_none()).child(self.window_controls(&theme, window, sp(48.)))
+    }
+
+    /// Séparation de la barre unique en cours de glissement. Un vrai
+    /// glisser : le mouvement est suivi même au-dessus des boutons.
+    fn drag_merged_divider(&mut self, start: Pixels, room: Pixels, x: Pixels, cx: &mut Context<Self>) {
+        let before = ((x - start) / room * 100.).clamp(0., 100.);
+        let share = match self.settings().tabs_side {
+            TabsSide::Left => before,
+            TabsSide::Right => 100. - before,
+        };
+        let share = (share.round() as u8).clamp(TABS_SHARE_MIN, TABS_SHARE_MAX);
+        if share != self.settings().tabs_share {
+            self.update_settings(cx, |s| s.tabs_share = share);
+        }
+    }
+
+    /// Les onglets, le bouton « + », les flèches et celui des fenêtres.
+    /// `merged` : dans la barre unique, centrés au lieu d'être posés en bas.
+    fn render_tab_list(&mut self, merged: bool, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = Theme::get(cx);
         let fill_height = Self::touches_screen_top(window);
-        let tabs = self.render_tab_items(TabPlace::Strip { fill_height }, cx);
+        let tabs = self.render_tab_items(if merged { TabPlace::Merged } else { TabPlace::Strip { fill_height } }, cx);
         let hover = theme.hover(theme.on_surface_variant);
         let plus_color = theme.on_surface_variant;
         let new_tab_button = move |cx: &mut Context<Self>| {
@@ -1030,9 +1160,14 @@ impl Browser {
                 );
             // Bouton de 32 centré sur la ligne de texte des onglets.
             let gap = sp(36. - (36. - STRIP_TAB_GAP) / 2. - 16.);
-            if fill_height { button.h_full().items_end().pb(gap) } else { button.h(sp(36.)).items_end().pb(gap) }
+            if merged {
+                button.h_full()
+            } else if fill_height {
+                button.h_full().items_end().pb(gap)
+            } else {
+                button.h(sp(36.)).items_end().pb(gap)
+            }
         };
-        let receiving_external = self.external_tab_drop.is_some();
 
         // Trop d'onglets pour la largeur : ils défilent (molette ou pavé
         // tactile) au lieu de passer sous les boutons de la fenêtre, et le
@@ -1053,8 +1188,7 @@ impl Browser {
             .flex_1()
             .min_w_0()
             .flex()
-            .items_end()
-            .gap(sp(6.))
+            .map(|s| if merged { s.items_center().gap(sp(4.)) } else { s.items_end().gap(sp(6.)) })
             .overflow_x_scroll()
             .track_scroll(&self.tab_strip_scroll)
             .children(tabs)
@@ -1087,46 +1221,32 @@ impl Browser {
             } else {
                 crate::ui::icon_button_disabled(glyph, &theme).into_any_element()
             };
-            div().h(sp(36.)).flex_none().flex().items_center().mb(sp(3.)).child(button)
+            div().h(sp(36.)).flex_none().flex().items_center().when(!merged, |s| s.mb(sp(3.))).child(button)
         };
         let back_arrow = overflowing.then(|| arrow("tabs-scroll-back", Icon::ChevronLeft, offset < px(-0.5), false, cx));
         let forward_arrow =
             overflowing.then(|| arrow("tabs-scroll-forward", Icon::ChevronRight, offset > -max + px(0.5), true, cx));
         let windows_button = self
             .render_windows_button(cx)
-            .map(|button| div().h(sp(36.)).flex_none().flex().items_center().mb(sp(1.)).child(button));
+            .map(|button| div().h(sp(36.)).flex_none().flex().items_center().when(!merged, |s| s.mb(sp(1.))).child(button));
+        let receiving_external = self.external_tab_drop.is_some();
         div()
-            .h(sp(42.))
-            .w_full()
-            .flex_none()
+            .id("tab-strip")
+            .h_full()
+            .flex_1()
+            .min_w_0()
             .flex()
-            .items_end()
-            .bg(if receiving_external { theme.primary.opacity(0.08) } else { theme.surface_container_low })
-            .window_control_area(WindowControlArea::Drag)
-            .map(|bar| self.title_bar_gestures(bar))
-            .child(
-                div()
-                    .id("tab-strip")
-                    .h_full()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_end()
-                    .gap(sp(6.))
-                    .pl(Self::title_bar_start(window, sp(6.)))
-                    .on_drag_move(cx.listener(Self::tab_area_drag_move))
-                    .on_drop(cx.listener(|this, dragged: &DraggedTab, _, cx| {
-                        this.drop_payload(dragged.payload.clone(), cx);
-                    }))
-                    .children(windows_button)
-                    .children(back_arrow)
-                    .child(scroller)
-                    .children(forward_arrow)
-                    .when(overflowing, |s| s.child(new_tab_button(cx))),
-            )
-            // Toujours un peu de place pour attraper la fenêtre.
-            .child(div().w(sp(40.)).flex_none())
-            .child(self.window_controls(&theme, window, sp(42.)))
+            .map(|s| if merged { s.items_center().gap(sp(4.)) } else { s.items_end().gap(sp(6.)) })
+            .when(merged && receiving_external, |s| s.bg(theme.primary.opacity(0.08)))
+            .on_drag_move(cx.listener(Self::tab_area_drag_move))
+            .on_drop(cx.listener(|this, dragged: &DraggedTab, _, cx| {
+                this.drop_payload(dragged.payload.clone(), cx);
+            }))
+            .children(windows_button)
+            .children(back_arrow)
+            .child(scroller)
+            .children(forward_arrow)
+            .when(overflowing, |s| s.child(new_tab_button(cx)))
     }
 
     /// Onglets d'une application web, quand elle en ouvre plusieurs.
@@ -1274,21 +1394,32 @@ impl Browser {
 
     // --- Barre d'outils --------------------------------------------------
 
-    fn render_toolbar(&mut self, is_title_bar: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    /// `merged` : largeur donnée dans la barre unique ; les boutons qui
+    /// n'y tiennent pas restent dans le menu.
+    fn render_toolbar(&mut self, merged: Option<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let theme = Theme::get(cx);
+        let is_title_bar = merged.is_none() && self.settings().tab_layout == TabLayout::Vertical;
+        let optional = merged.map_or(4, |width| {
+            optional_buttons(width / sp(1.), self.settings().pinned_extensions.len())
+        });
+        let hidden = 4 - optional;
+        self.toolbar_hidden.set(hidden);
         let tab = &self.tabs[self.active];
         let (can_back, can_forward) = (tab.is_web() && tab.can_go_back, tab.is_web() && tab.can_go_forward);
         let can_reload = tab.is_web();
 
         let mut bar = div()
             .h(sp(48.))
-            .w_full()
+            .map(|bar| match merged {
+                Some(width) => bar.w(width),
+                None => bar.w_full(),
+            })
             .flex_none()
             .flex()
             .items_center()
             .gap(sp(2.))
-            .pl(if is_title_bar { Self::title_bar_start(window, sp(8.)) } else { sp(8.) })
-            .bg(self.frame_color(cx));
+            .pl(if merged.is_some() { px(0.) } else if is_title_bar { Self::title_bar_start(window, sp(8.)) } else { sp(8.) })
+            .when(merged.is_none(), |bar| bar.bg(self.frame_color(cx)));
         if is_title_bar {
             bar = bar.window_control_area(WindowControlArea::Drag).map(|bar| self.title_bar_gestures(bar));
             bar = bar.children(self.render_windows_button(cx)).child(
@@ -1402,8 +1533,8 @@ impl Browser {
                 cx.listener(|this, _, _, cx| this.go_forward(cx)),
             ))
             .child(Self::nav_button(&theme, "reload", Icon::Refresh, can_reload, cx.listener(|this, _, _, cx| this.reload(cx))))
-            .child(home_btn)
-            .child(side_btn)
+            .children((optional >= 2).then_some(home_btn))
+            .children((optional >= 1).then_some(side_btn))
             .child(self.render_address_bar(window, cx))
             .children(self.is_private().then(|| {
                 div()
@@ -1432,18 +1563,18 @@ impl Browser {
             .children(self.render_extensions_button(cx))
             .child(self.render_dark_mode_button(cx))
             .child(self.render_shield(cx))
-            .child(
+            .children((optional >= 3).then(|| {
                 icon_button("bookmarks", Icon::Bookmarks, &theme)
                     .occlude()
                     .tooltip(crate::ui::tooltip("Marque-pages (Ctrl+Maj+O)"))
-                    .on_click(cx.listener(|this, _, window, cx| this.show_page(InternalPage::Bookmarks, window, cx))),
-            )
-            .child(
+                    .on_click(cx.listener(|this, _, window, cx| this.show_page(InternalPage::Bookmarks, window, cx)))
+            }))
+            .children((optional >= 4).then(|| {
                 icon_button("history", Icon::History, &theme)
                     .occlude()
                     .tooltip(crate::ui::tooltip("Historique (Ctrl+H)"))
-                    .on_click(cx.listener(|this, _, window, cx| this.show_page(InternalPage::History, window, cx))),
-            )
+                    .on_click(cx.listener(|this, _, window, cx| this.show_page(InternalPage::History, window, cx)))
+            }))
             .child(
                 icon_button("settings", Icon::Settings, &theme)
                     .occlude()
@@ -1462,7 +1593,7 @@ impl Browser {
         if is_title_bar {
             bar.child(div().w(sp(40.)).flex_none()).child(self.window_controls(&theme, window, sp(48.)))
         } else {
-            bar.pr(sp(8.))
+            bar.pr(if merged.is_some() { sp(2.) } else { sp(8.) })
         }
     }
 
@@ -1961,6 +2092,18 @@ mod tests {
         assert_eq!(connected, pill);
         assert_eq!(connected, group_chip);
         assert_eq!(connected, new_tab);
+    }
+
+    #[test]
+    fn merged_bar_shares_its_width() {
+        assert_eq!(merged_tools_width(1000., 1., 45), px(550.));
+        // Fenêtre étroite : l'adresse garde sa place, puis un onglet la sienne.
+        assert_eq!(merged_tools_width(700., 1., 75), px(430.));
+        assert_eq!(merged_tools_width(500., 1., 45), px(330.));
+        assert_eq!(merged_tools_width(2000., 2., 75), px(860.));
+        assert_eq!(optional_buttons(900., 0), 4);
+        assert_eq!(optional_buttons(550., 0), 1);
+        assert_eq!(optional_buttons(550., 3), 0);
     }
 
     #[test]

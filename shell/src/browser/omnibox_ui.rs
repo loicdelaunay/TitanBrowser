@@ -26,6 +26,9 @@ use crate::ui::icon;
 /// Attente avant de demander des suggestions au moteur de recherche.
 const REMOTE_DELAY: Duration = Duration::from_millis(150);
 
+/// Barre d'adresse étroite (barre unique) : les adresses proposées restent lisibles.
+const SUGGESTIONS_MIN_WIDTH: f32 = 440.;
+
 #[derive(Default)]
 pub(super) struct SuggestState {
     pub open: bool,
@@ -274,7 +277,7 @@ impl Browser {
         let bounds = if self.suggest.home { self.suggest.home_bounds.get()? } else { self.suggest.bar_bounds.get()? };
         let theme = Theme::get(cx);
         let engine = self.settings().search_engine.name();
-        let mut list = div().w(bounds.size.width).py(sp(6.)).flex().flex_col();
+        let mut list = div().w(bounds.size.width.max(sp(SUGGESTIONS_MIN_WIDTH))).py(sp(6.)).flex().flex_col();
         let rows = self.suggest.rows.clone();
         for (index, row) in rows.into_iter().enumerate() {
             let selected = self.suggest.selected == Some(index);

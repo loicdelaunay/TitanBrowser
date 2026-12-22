@@ -9,7 +9,7 @@ use crate::omnibox::InternalPage;
 use crate::platform::{self, GpuPreference};
 use crate::settings::{
     AddressBarWidth, BarVisibility, DarkModeMode, DarkModeSettings, EngineKind, FILTER_CATALOG,
-    FingerprintLevel, SearchEngine, SiteDarkMode, TabLayout, TrackingLevel, valid_filter_list_url,
+    FingerprintLevel, SearchEngine, SiteDarkMode, TabLayout, TabsSide, TrackingLevel, valid_filter_list_url,
 };
 use crate::theme::{
     ColorSource, Contrast, Density, SEED_PRESETS, Theme, ThemeMode, ThemeStyle, Typography, shape,
@@ -391,10 +391,34 @@ impl Browser {
         let settings = self.settings().clone();
         let layout = segmented(
             "tab-layout",
-            &[(TabLayout::Horizontal, "En haut"), (TabLayout::Vertical, "Sur le côté")],
-            settings.tab_layout,
+            &[
+                ((TabLayout::Horizontal, false), "En haut"),
+                ((TabLayout::Horizontal, true), "Barre unique"),
+                ((TabLayout::Vertical, false), "Sur le côté"),
+            ],
+            (settings.tab_layout, settings.tabs_in_toolbar && settings.tab_layout == TabLayout::Horizontal),
             theme,
-            Self::setter(cx, |this, layout, _, cx| this.update_settings(cx, |s| s.tab_layout = layout)),
+            Self::setter(cx, |this, (layout, merged), _, cx| {
+                this.update_settings(cx, |s| {
+                    s.tab_layout = layout;
+                    s.tabs_in_toolbar = merged;
+                });
+            }),
+        );
+        let merged = settings.tabs_in_toolbar && settings.tab_layout == TabLayout::Horizontal;
+        let side = segmented(
+            "tabs-side",
+            &[(TabsSide::Left, "À gauche"), (TabsSide::Right, "À droite")],
+            settings.tabs_side,
+            theme,
+            Self::setter(cx, |this, side, _, cx| this.update_settings(cx, |s| s.tabs_side = side)),
+        );
+        let share = segmented(
+            "tabs-share",
+            &[(30u8, "30 %"), (45, "45 %"), (60, "60 %"), (75, "75 %")],
+            settings.tabs_share,
+            theme,
+            Self::setter(cx, |this, share, _, cx| this.update_settings(cx, |s| s.tabs_share = share)),
         );
         let hibernate = segmented(
             "hibernate",
@@ -406,14 +430,31 @@ impl Browser {
         Block {
             id: "tabs",
             title: "Onglets",
-            rows: vec![
-                Row::new("Disposition", "Barre en haut ou rail sur le côté.").keywords("vertical horizontal rail").control(layout),
-                Row::new("Rouvrir les onglets au démarrage", "Les onglets reviennent en veille et se chargent quand on les affiche.")
+            rows: [
+                Some(
+                    Row::new("Disposition", "Au-dessus de la barre d'adresse, sur la même ligne qu'elle, ou en colonne sur le côté.")
+                        .keywords("vertical horizontal rail barre unique fusion meme ligne compact")
+                        .wide(layout),
+                ),
+                merged.then(|| {
+                    Row::new("Barre unique : côté des onglets", "L'adresse et ses boutons occupent l'autre côté.")
+                        .keywords("gauche droite")
+                        .control(side)
+                }),
+                merged.then(|| {
+                    Row::new("Barre unique : place des onglets", "Se règle aussi en glissant la séparation dans la barre.")
+                        .keywords("largeur partage")
+                        .control(share)
+                }),
+                Some(Row::new("Rouvrir les onglets au démarrage", "Les onglets reviennent en veille et se chargent quand on les affiche.")
                     .keywords("session restaurer")
                     .control(switch("restore-session", settings.restore_session, theme).on_click(cx.listener(
                         |this, _: &ClickEvent, _, cx| this.update_settings(cx, |s| s.restore_session = !s.restore_session),
-                    ))),
-            ],
+                    )))),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
             advanced: vec![
                 Row::new("Décharger les onglets inactifs", UNLOAD_DESCRIPTION)
                     .keywords("hiberner memoire veille decharger")

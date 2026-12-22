@@ -5,10 +5,12 @@ page des mises à jour, suivi du détail par sections.
 
 ## 0.5.18 — 2026-12-22
 
-L'addon YouTube télécharge les vidéos en MP4 et les musiques en MP3, dans
-toutes les qualités proposées et avec la compression de votre choix.
+Sur ordinateur, les onglets peuvent partager la ligne de la barre d'adresse,
+à gauche ou à droite. L'addon YouTube télécharge les vidéos en MP4 et les
+musiques en MP3, dans toutes les qualités et avec la compression de votre choix.
 
 ### Ordinateur
+- **Barre unique** (*Réglages › Onglets › Disposition*) : adresse, outils et onglets sur une seule ligne. Onglets à gauche ou à droite ; la séparation se glisse pour partager la largeur. Fenêtre étroite : les boutons secondaires passent dans le menu.
 - Addon YouTube : **Alt+T**, ou la flèche dans les commandes du lecteur. MP4 d'origine ou compressé (H.264, H.265, taille précise), MP3 de 64 à 320 kbit/s.
 - La réception et la conversion se suivent dans les téléchargements, avec pause et reprise.
 - Les outils (yt-dlp, ffmpeg, deno, environ 100 Mo) ne s'installent qu'à la première utilisation, après votre accord.

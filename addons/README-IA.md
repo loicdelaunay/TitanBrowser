@@ -100,6 +100,7 @@ touche telle que `event.key` (une lettre en majuscule) : `"Ctrl+Shift+Y"`, `"Alt
 Réglages imposés tant que l'addon est actif, sans modifier ceux de l'utilisateur.
 Ignoré sur Android. Clés acceptées (les autres sont ignorées) :
 `theme_mode`, `color`, `style`, `contrast`, `tab_layout`, `rail_collapsed`, `density`,
+`tabs_in_toolbar`, `tabs_side`, `tabs_share`,
 `bookmarks_bar`, `bookmarks_bar_labels`, `address_bar_width`, `tab_theme_color`, `tab_hover`,
 `tab_hover_preview`, `tab_hover_resources`, `tab_close_on_hover`, `side_panel_visibility`,
 `side_panel_placement`, `search_suggestions`, `inline_autocomplete`, `default_zoom`, `home`, `dark_mode`.
