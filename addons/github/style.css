@@ -1,0 +1,4 @@
+/* Addon GitHub. Attribut data-tfg-* posé par page.js. */
+html[data-tfg-wide] :is(.container-xl,.container-lg,[class*="prc-PageLayout-PageLayoutWrapper"],[class*="prc-PageLayout-PageLayoutContent"],[class*="prc-PageLayout-Content"]){max-width:none!important}
+/* Le texte des README garde une largeur lisible. */
+html[data-tfg-wide] article.markdown-body{max-width:1100px}

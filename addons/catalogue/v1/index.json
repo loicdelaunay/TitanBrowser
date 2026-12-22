@@ -2,6 +2,36 @@
   "addons": [
     {
       "author": "TitanFox",
+      "description": "État des compilations dans l'onglet, message quand elles finissent, gros fichiers repliés, pages larges.",
+      "file": "github/1.0.zip",
+      "id": "github",
+      "min_titanfox": "0.5.17",
+      "name": "GitHub",
+      "sha256": "84b71c1623c9a5c64f180d886b382fa4dc84a1c5c27146b22f834961f0c3c514",
+      "version": "1.0"
+    },
+    {
+      "author": "TitanFox",
+      "description": "Points de chaîne récupérés seuls, meilleure qualité, emotes 7TV, BTTV et FFZ, chat à votre goût, son coupé pendant les publicités.",
+      "file": "twitch/1.0.zip",
+      "id": "twitch",
+      "min_titanfox": "0.5.17",
+      "name": "Twitch",
+      "sha256": "48bad613814322a89449af6297156d287ad5e746ddf0ef1f5d3667047a088ba6",
+      "version": "1.0"
+    },
+    {
+      "author": "TitanFox",
+      "description": "Sans Shorts, séquences sponsorisées passées, qualité et vitesse par défaut, pages allégées.",
+      "file": "youtube/1.0.zip",
+      "id": "youtube",
+      "min_titanfox": "0.5.17",
+      "name": "YouTube",
+      "sha256": "f0032369d5195959be91ecdfc33705108c97e1bdd704a30a3dea34befed08f93",
+      "version": "1.0"
+    },
+    {
+      "author": "TitanFox",
       "description": "Sans publicité, avec un grand lecteur : pochette, paroles synchronisées et fond aux couleurs du morceau.",
       "file": "youtube-music/1.0.zip",
       "id": "youtube-music",

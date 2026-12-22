@@ -1,0 +1,37 @@
+{
+  "id": "twitch",
+  "name": "Twitch",
+  "version": "1.0",
+  "min_titanfox": "0.5.17",
+  "description": "Points de chaîne récupérés seuls, meilleure qualité, emotes 7TV, BTTV et FFZ, chat à votre goût, son coupé pendant les publicités.",
+  "author": "TitanFox",
+  "homepage": "https://github.com/loicdelaunay/TitanBrowser/tree/main/addons/twitch",
+  "pages": [
+    { "matches": ["https://www.twitch.tv/*"], "exclude": ["https://www.twitch.tv/embed/*"], "js": ["page.js"], "css": ["style.css"], "run_at": "start" }
+  ],
+  "hosts": ["7tv.io", "api.betterttv.net", "api.frankerfacez.com"],
+  "sites": [{ "matches": ["https://www.twitch.tv/*"], "keep_awake": true }],
+  "commands": [{ "id": "chat", "title": "Afficher ou masquer le chat", "shortcut": "Alt+H" }],
+  "settings": [
+    { "key": "claim_points", "type": "toggle", "group": "Direct", "label": "Récupérer les points de chaîne", "description": "Clique sur le coffre bonus dès qu'il apparaît.", "default": true },
+    { "key": "quality", "type": "choice", "group": "Direct", "label": "Qualité au démarrage", "description": "La meilleure consomme plus de données.", "default": "chunked",
+      "options": [
+        { "value": "site", "label": "Celle de Twitch" },
+        { "value": "chunked", "label": "La meilleure" },
+        { "value": "720p60", "label": "720p60" },
+        { "value": "480p30", "label": "480p" }
+      ] },
+    { "key": "stay_active", "type": "toggle", "group": "Direct", "label": "Garder la qualité en arrière-plan", "description": "Twitch la baisse quand l'onglet est caché. Après un rechargement.", "default": false },
+    { "key": "theatre", "type": "toggle", "group": "Direct", "label": "Mode cinéma en arrivant sur une chaîne", "default": false },
+    { "key": "quiet_home", "type": "toggle", "group": "Direct", "label": "Arrêter la vidéo de l'accueil", "default": true },
+    { "key": "mute_ads", "type": "toggle", "group": "Direct", "label": "Couper le son des publicités", "description": "Twitch les mêle à la vidéo : elles ne peuvent pas être retirées à coup sûr.", "default": true },
+    { "key": "emotes", "type": "toggle", "group": "Chat", "label": "Emotes 7TV, BTTV et FFZ", "description": "Chargées depuis ces services, qui reçoivent l'identifiant de la chaîne regardée.", "default": true },
+    { "key": "chat_size", "type": "number", "group": "Chat", "label": "Taille du texte", "default": 13, "min": 10, "max": 28, "step": 1, "unit": "px" },
+    { "key": "stripes", "type": "toggle", "group": "Chat", "label": "Une ligne sur deux plus claire", "default": false },
+    { "key": "times", "type": "toggle", "group": "Chat", "label": "Heure des messages", "default": false },
+    { "key": "badges", "type": "toggle", "group": "Chat", "label": "Badges des spectateurs", "default": true },
+    { "key": "highlights", "type": "toggle", "group": "Chat", "label": "Bandeau en haut du chat", "description": "Classements, cadeaux et trains de la hype.", "default": true },
+    { "key": "mark_words", "type": "text", "group": "Chat", "label": "Mots à mettre en avant", "description": "Séparés par des virgules, par exemple votre pseudo.", "default": "" },
+    { "key": "hide_words", "type": "text", "group": "Chat", "label": "Mots à masquer", "description": "Un message qui en contient un n'est pas affiché.", "default": "" }
+  ]
+}
