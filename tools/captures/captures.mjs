@@ -352,9 +352,7 @@ const scenes = {
       const margin = (WIDTH - w) / 2;
       await click(Math.round(margin + x), Math.round(HEIGHT - margin - h + y));
     };
-    await open({ settings: { theme_mode: 'light' } }, 2500);
-    await go(`${LOCAL}/espace`);
-    await sleep(2500);
+    await open({ tabs: [tab(`${LOCAL}/espace`, 'Mon espace', null, true)], settings: { theme_mode: 'light' } }, 12000);
     await field('identifiant');
     await type('camille@exemple.fr{TAB}Lavande-4821{ENTER}');
     await sleep(4500);
