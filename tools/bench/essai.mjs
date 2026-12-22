@@ -57,8 +57,9 @@ function diagnose(processes) {
   }
 }
 
-let failure = '';
+const failures = [];
 async function launch(name, dir, watch) {
+  let failure = '';
   console.log(`=== ${name}`);
   pages = requests = firstPage = 0;
   const child = spawn(exe, [`http://127.0.0.1:${server.address().port}/`], { stdio: 'ignore', env: { ...process.env, TITANFOX_PROFILE_DIR: dir, TITANFOX_CHRONO: '1' } });
@@ -77,8 +78,8 @@ async function launch(name, dir, watch) {
     if (loaded && Date.now() - loaded > watch) break;
   }
   if (!pages) failure ||= `aucune page affichée en ${seconds} s`;
-  if (failure) diagnose(known);
-  else console.log(`page affichée après ${((firstPage - start) / 1000).toFixed(1)} s`);
+  if (failure && !failures.length) diagnose(known);
+  if (!failure) console.log(`page affichée après ${((firstPage - start) / 1000).toFixed(1)} s`);
   try { execFileSync('taskkill', ['/PID', String(child.pid)], { stdio: 'ignore' }); } catch {}
   await sleep(4000);
   for (const p of known) try { process.kill(p.pid); } catch {}
@@ -87,18 +88,19 @@ async function launch(name, dir, watch) {
     console.log(`--- ${file}`);
     try { console.log(fs.readFileSync(path.join(dir, 'logs', file), 'utf8').slice(-6000)); } catch (error) { console.log(error.message); }
   }
-  if (failure) failure = `${name} : ${failure}`;
+  if (failure) { failures.push(`${name} : ${failure}`); console.log(`ÉCHEC ${failure}`); }
 }
 // Le premier lancement installe le bloqueur sur une machine « froide » ; les
 // profils neufs suivants l'installent alors que Windows a déjà tout en mémoire.
 const first = newProfile();
 await launch('1. profil neuf', first, 25000);
-if (!failure) await launch('2. même profil', first, 5000);
-for (let round = 3; round <= 8 && !failure; round += 2) {
+await launch('2. même profil', first, 5000);
+for (let round = 3; round <= 8; round += 2) {
   const dir = newProfile();
   await launch(`${round}. autre profil neuf`, dir, 5000);
-  if (!failure) await launch(`${round + 1}. même profil`, dir, 1000);
+  await launch(`${round + 1}. même profil`, dir, 1000);
 }
 server.close();
-if (failure) { console.log(`ÉCHEC : ${failure}`); process.exit(1); }
+for (const failure of failures) console.log(`ÉCHEC : ${failure}`);
+if (failures.length) process.exit(1);
 process.exit(0);

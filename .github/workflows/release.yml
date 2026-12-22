@@ -169,7 +169,7 @@ jobs:
       # fois et affiche une page à chaque fois. Rien n'est publié sinon.
       - name: Essai du navigateur
         timeout-minutes: 15
-        run: node tools/bench/essai.mjs dist/TitanFox/titanfox.exe 90
+        run: node tools/bench/essai.mjs dist/TitanFox/titanfox.exe 60
 
       - uses: actions/upload-artifact@v4
         with:

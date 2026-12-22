@@ -10,6 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Instant;
 
 use base64::Engine as _;
 use titanfox_host::blocker::{self, Blocker, Engine as Filters};
@@ -57,6 +58,7 @@ use wry::{
 };
 
 use crate::lists::ListCache;
+use crate::loads::{Loads, Page};
 use crate::{popup, scripts};
 
 mod native_blocker;
@@ -241,6 +243,8 @@ struct Shared {
     blocked: RefCell<HashMap<TabId, u32>>,
     /// Adresse de la page en cours de chargement, par onglet : jamais bloquée.
     documents: RefCell<HashMap<TabId, String>>,
+    /// Chargements en cours : l'extension du bloqueur ne s'installe pas pendant.
+    loads: RefCell<Loads>,
     /// Onglets ouverts par une page dont la première page n'a pas fini de
     /// charger : onglet d'origine et son adresse. Une redirection vers un
     /// domaine publicitaire y ferme l'onglet (fenêtres publicitaires).
@@ -284,6 +288,7 @@ impl Shared {
 
     /// Nouvelle navigation : le compteur du bloqueur repart de zéro.
     fn navigation_started(&self, id: TabId, url: String) {
+        self.loads.borrow_mut().started(Page::Tab(id), &url, Instant::now());
         self.documents.borrow_mut().insert(id, url);
         self.blocked.borrow_mut().insert(id, 0);
         self.send(&EngineMsg::BlockedCount { id, count: 0, host: None });
@@ -841,8 +846,14 @@ fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) 
         })
         .with_on_page_load_handler(move |event, _url| {
             let state = match event {
-                PageLoadEvent::Started => LoadState::HeadParsed,
-                PageLoadEvent::Finished => LoadState::Complete,
+                PageLoadEvent::Started => {
+                    load_shared.loads.borrow_mut().answered(Page::Tab(id));
+                    LoadState::HeadParsed
+                },
+                PageLoadEvent::Finished => {
+                    load_shared.loads.borrow_mut().finished(Page::Tab(id), Instant::now());
+                    LoadState::Complete
+                },
             };
             load_shared.send(&EngineMsg::LoadStateChanged { id, state });
         })
@@ -1297,6 +1308,7 @@ impl Engine {
             network_capture: Cell::new(None),
             blocked: RefCell::default(),
             documents: RefCell::default(),
+            loads: RefCell::default(),
             fresh_windows: RefCell::default(),
             environment: RefCell::default(),
             cpu_samples: RefCell::default(),
@@ -1939,6 +1951,11 @@ impl Engine {
             })
             .with_on_page_load_handler(move |event, _| {
                 let loading = matches!(event, PageLoadEvent::Started);
+                if loading {
+                    shared_load.loads.borrow_mut().answered(Page::Panel(id));
+                } else {
+                    shared_load.loads.borrow_mut().finished(Page::Panel(id), Instant::now());
+                }
                 shared_load.send(&EngineMsg::SidePanelState {
                     id,
                     url: None,
@@ -1993,6 +2010,7 @@ impl Engine {
         let runtime_script_id = Rc::new(RefCell::new(None));
         self.install_runtime_script(&core, &runtime_script_id);
         Self::apply_controller_bounds(&webview, width, height);
+        self.shared.loads.borrow_mut().started(Page::Panel(id), url, Instant::now());
         self.side_panels.insert(id, SidePanelTab { webview, core: core.clone(), mobile, runtime_script_id });
         if !background {
             self.activate_side_panel(id);
@@ -3101,6 +3119,7 @@ impl Engine {
         self.shared.fresh_windows.borrow_mut().remove(&id);
         self.shared.blocked.borrow_mut().remove(&id);
         self.shared.documents.borrow_mut().remove(&id);
+        self.shared.loads.borrow_mut().forget(Page::Tab(id));
         self.shared.https_upgraded.borrow_mut().remove(&id);
         if self.active == Some(id) {
             self.active = None;
@@ -3198,6 +3217,7 @@ impl Engine {
                     let proxy = self.proxy.clone();
                     // Bloqueur intégré au moteur : les mêmes listes deviennent une extension.
                     let native_base = self.native.base_for_lists();
+                    let wanted_lists = lists.len();
                     blocker::spawn_loader_with_lists(
                         move || {
                             database.and_then(|path| {
@@ -3210,7 +3230,12 @@ impl Engine {
                         user_filters,
                         move |filters, rules, texts| {
                             let _ = proxy.send_event(UserEvent::Filters { filters: Box::new(filters), rules, generation });
-                            if let Some(base) = &native_base {
+                            // Listes pas encore téléchargées (premier lancement) : TitanFox
+                            // filtre avec ses règles de base, l'extension les attend.
+                            let loaded = texts.len().saturating_sub(1);
+                            if let Some(base) = &native_base
+                                && (loaded > 0 || wanted_lists == 0)
+                            {
                                 let _ = proxy.send_event(UserEvent::Native(native_blocker::prepare(base, generation, texts)));
                             }
                         },
@@ -3379,6 +3404,7 @@ impl Engine {
             },
             ShellMsg::CloseSidePanel { id } => {
                 self.side_panels.remove(&id);
+                self.shared.loads.borrow_mut().forget(Page::Panel(id));
                 if self.panel_active == Some(id) {
                     self.panel_active = None;
                 }

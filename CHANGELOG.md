@@ -16,6 +16,7 @@ démarrage et à chaque requête.
 
 ### Corrections
 - Windows : au lancement, le moteur pouvait ne jamais démarrer (roue qui tourne sans fin) quand il se déclarait prêt trop vite, surtout sur un PC rapide.
+- Windows : la page en cours de chargement pouvait rester blanche pour toujours quand le bloqueur s'installait ou recevait de nouvelles listes (première page d'une nouvelle installation, notamment).
 - Windows : « Accès refusé » à l'installation d'une mise à jour quand un moteur de la version précédente tournait encore.
 - Une installation qui échoue garde le téléchargement : elle est retentée au lancement suivant.
 

@@ -31,7 +31,7 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use titanfox_pages::dnr;
@@ -44,6 +44,10 @@ const SYNC_TIMEOUT: Duration = Duration::from_secs(15);
 /// Règles dynamiques déjà à jour : réappliquées par précaution, mais après
 /// le démarrage (cela ouvre une WebView de plus).
 const VERIFY_DELAY: Duration = Duration::from_secs(20);
+/// Installation repoussée (une page charge) : nouvel essai après ce délai.
+const RETRY_DELAY: Duration = Duration::from_millis(500);
+/// Délai laissé à une page pour répondre après une installation.
+const RESCUE_DELAY: Duration = Duration::from_secs(4);
 /// Une ancienne version de l'extension est supprimée passé ce délai : une
 /// autre fenêtre du même profil peut encore être en train de l'installer.
 const OLD_VERSION_AGE: Duration = Duration::from_secs(3600);
@@ -56,6 +60,10 @@ pub(crate) enum NativeEvent {
     Profile { present: bool },
     /// Fin de l'installation de la version `hash`.
     Installed { hash: String, result: Result<(), String> },
+    /// L'installation attendait un moment de calme : nouvel essai.
+    Retry,
+    /// Peu après une installation : des pages demandées avant `moment` sont-elles perdues ?
+    Rescue { moment: Instant },
     /// Démarrage passé : les règles dynamiques peuvent être réappliquées.
     Verify,
     /// Fin de la synchronisation des règles dynamiques numéro `serial`.
@@ -102,6 +110,8 @@ pub(super) struct NativeBlocker {
     /// Vérification programmée, puis due (voir [`VERIFY_DELAY`]).
     verify_scheduled: bool,
     verify_due: bool,
+    /// Un nouvel essai d'installation est programmé.
+    retry_scheduled: bool,
     /// Réglages reçus du shell : bloqueur actif, sites autorisés, protections.
     adblock: Option<bool>,
     exceptions: Option<Vec<String>>,
@@ -132,6 +142,7 @@ impl NativeBlocker {
             synced_this_run: false,
             verify_scheduled: false,
             verify_due: false,
+            retry_scheduled: false,
             adblock: None,
             exceptions: None,
             privacy_known: false,
@@ -402,9 +413,12 @@ impl Engine {
                 }
             },
             NativeEvent::Verify => self.native.verify_due = true,
+            NativeEvent::Retry => self.native.retry_scheduled = false,
+            NativeEvent::Rescue { moment } => return self.rescue_stuck_pages(moment),
             NativeEvent::Profile { present } => self.native.present = Some(present),
             NativeEvent::Installed { hash, result } => {
                 self.native.installing = false;
+                self.native_later(RESCUE_DELAY, NativeEvent::Rescue { moment: Instant::now() });
                 if let Err(error) = result {
                     return self.native_fail(&format!("installation : {error}"));
                 }
@@ -482,6 +496,14 @@ impl Engine {
                 // Les listes sont en cours de conversion.
                 None => return false,
             };
+            // Une page en chargement serait perdue : TitanFox filtre lui-même
+            // en attendant.
+            if !self.shared.loads.borrow().quiet(Instant::now()) {
+                if !std::mem::replace(&mut self.native.retry_scheduled, true) {
+                    self.native_later(RETRY_DELAY, NativeEvent::Retry);
+                }
+                return false;
+            }
             self.native_install(&profile, written);
             return self.native.installing;
         }
@@ -497,11 +519,7 @@ impl Engine {
             self.set_native_fast(true);
             if !self.native.synced_this_run && !self.native.verify_scheduled {
                 self.native.verify_scheduled = true;
-                let proxy = self.proxy.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(VERIFY_DELAY);
-                    let _ = proxy.send_event(UserEvent::Native(NativeEvent::Verify));
-                });
+                self.native_later(VERIFY_DELAY, NativeEvent::Verify);
             }
         }
         if !up_to_date || (self.native.verify_due && !self.native.synced_this_run) {
@@ -509,6 +527,32 @@ impl Engine {
             return self.native.sync.is_some();
         }
         false
+    }
+
+    /// Poste `event` dans la boucle d'événements après `delay`.
+    fn native_later(&self, delay: Duration, event: NativeEvent) {
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(delay);
+            let _ = proxy.send_event(UserEvent::Native(event));
+        });
+    }
+
+    /// Filet de sécurité : une page demandée juste avant ou pendant
+    /// l'installation de l'extension, et toujours sans réponse, est redemandée.
+    fn rescue_stuck_pages(&self, moment: Instant) {
+        let stuck = self.shared.loads.borrow().stuck(moment);
+        for (page, url) in stuck {
+            let core = match page {
+                Page::Tab(id) => self.tabs.get(&id).map(|tab| &tab.core),
+                Page::Panel(id) => self.side_panels.get(&id).map(|panel| &panel.core),
+            };
+            if let Some(core) = core {
+                eprintln!("titanfox-webview : page sans réponse après l'installation du bloqueur, redemandée");
+                // SAFETY: appel COM sur une WebView vivante.
+                let _ = unsafe { core.Navigate(&HSTRING::from(url.as_str())) };
+            }
+        }
     }
 
     fn native_install(&mut self, profile: &ICoreWebView2Profile7, (folder, hash): (PathBuf, String)) {

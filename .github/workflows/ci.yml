@@ -121,7 +121,7 @@ jobs:
       # plusieurs fois, et doit afficher une page à chaque fois.
       - name: Essai du navigateur
         timeout-minutes: 15
-        run: node tools/bench/essai.mjs dist/TitanFox/titanfox.exe 90
+        run: node tools/bench/essai.mjs dist/TitanFox/titanfox.exe 60
 
   server:
     name: Serveur de synchronisation

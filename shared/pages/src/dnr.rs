@@ -893,8 +893,6 @@ fn manifest() -> String {
         "version": "1.0",
         "description": "Bloqueur de publicités de TitanFox, appliqué par le moteur (declarativeNetRequest).",
         "key": EXTENSION_KEY,
-        // Pas `webRequest` : WebView2 ne charge alors plus aucune page
-        // (essai sur un vrai Windows, `tools/bench/essai.mjs`).
         "permissions": ["declarativeNetRequest", "declarativeNetRequestFeedback"],
         "host_permissions": ["<all_urls>"],
         "background": { "service_worker": "background.js" },
