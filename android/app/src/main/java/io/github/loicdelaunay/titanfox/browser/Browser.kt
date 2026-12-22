@@ -628,11 +628,24 @@ class Browser(
     fun attach(frame: FrameLayout, tab: Tab) {
         // Lu ici : une activité qui revient au premier plan reprend ses pages.
         hostChanges
+        // Deux activités peuvent exister (TitanFox ouvert aussi dans la tâche d'une autre
+        // application) : celle qui n'est plus devant ne doit pas reprendre la page à l'autre.
+        val shown = host?.context
+        if (shown != null && !isInside(frame.context, shown)) return
         val view = pageFor(tab, frame.context) ?: return
         if (view.parent === frame) return
         (view.parent as? ViewGroup)?.removeView(view)
         frame.removeAllViews()
         frame.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
+
+    private fun isInside(context: Context, activity: Context): Boolean {
+        var current: Context? = context
+        while (current != null) {
+            if (current === activity) return true
+            current = (current as? android.content.ContextWrapper)?.baseContext
+        }
+        return false
     }
 
     /** WebView de l'onglet, créée au besoin ; `blank` : sans rien charger (fenêtre surgissante). */

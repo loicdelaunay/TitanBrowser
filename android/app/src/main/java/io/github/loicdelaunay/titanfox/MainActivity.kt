@@ -110,7 +110,11 @@ class MainActivity : ComponentActivity(), BrowserHost {
 
     override fun onStart() {
         super.onStart()
-        // Une autre fenêtre de TitanFox a pu prendre la main entre-temps.
+        takeOver()
+    }
+
+    /** Une autre activité de TitanFox a pu prendre la main entre-temps : celle-ci reprend les pages. */
+    private fun takeOver() {
         val browser = model.browser
         if (browser.host !== this) {
             browser.host = this
@@ -179,6 +183,7 @@ class MainActivity : ComponentActivity(), BrowserHost {
 
     override fun onResume() {
         super.onResume()
+        takeOver()
         model.browser.active?.webView?.onResume()
     }
 
