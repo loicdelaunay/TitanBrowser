@@ -7,6 +7,7 @@
 //! configuré, rien n'est demandé : l'interface le dit.
 
 /// Réponse du système.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Consent {
     Confirmed,

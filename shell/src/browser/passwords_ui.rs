@@ -569,7 +569,7 @@ impl Browser {
             let id = entry.id.clone();
             let name = if entry.username.is_empty() { "Sans identifiant".to_owned() } else { entry.username.clone() };
             let detail: SharedString = match &entry.other_host {
-                Some(host) => format!("Enregistré pour {host}, une autre adresse du même site").into(),
+                Some(host) => format!("Autre adresse du site : {host}").into(),
                 None => "••••••••".into(),
             };
             let glyph = if entry.other_host.is_some() { Icon::Info } else { Icon::Lock };
@@ -651,7 +651,7 @@ impl Browser {
         let theme = Theme::get(cx);
         let updating = prompt.update.is_some();
         let panel = div()
-            .w(px(400.))
+            .w(px(470.))
             .p(sp(16.))
             .flex()
             .flex_col()
@@ -691,7 +691,7 @@ impl Browser {
                 div()
                     .body_small()
                     .text_color(theme.on_surface_variant)
-                    .child("•••••••• · chiffré sur cet ordinateur, dans le coffre de TitanFox"),
+                    .child("•••••••• · chiffré dans le coffre de TitanFox"),
             )
             .children(prompt.error.clone().map(|error| div().body_small().text_color(theme.error).child(error)))
             .child(
