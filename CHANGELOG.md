@@ -3,6 +3,15 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.19 — 2026-12-22
+
+Correctif important sous Windows : passer la souris sur les onglets pouvait
+arrêter le moteur, et toutes les pages avec lui.
+
+### Corrections
+- Windows : « Le moteur de rendu s'est arrêté » en survolant un onglet, pendant que sa carte mesurait la mémoire et le processeur des pages (depuis la 0.5.9).
+- Ordinateur : la carte météo de l'accueil dit « Météo indisponible pour le moment » au lieu d'un message technique.
+
 ## 0.5.18 — 2026-12-22
 
 Sur ordinateur, les onglets peuvent partager la ligne de la barre d'adresse,

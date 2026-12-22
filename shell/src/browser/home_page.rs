@@ -192,7 +192,12 @@ fn fetch_weather(city: &str) -> anyhow::Result<WeatherData> {
         .timeout_global(Some(Duration::from_secs(8)))
         .build()
         .new_agent();
-    let geo: GeoResponse = agent.get(&geo_url).call()?.body_mut().read_json()?;
+    // La cause exacte va dans le journal ; la carte reste lisible.
+    let unavailable = |error: ureq::Error| {
+        log::warn!("météo : {error}");
+        anyhow::anyhow!("Météo indisponible pour le moment")
+    };
+    let geo: GeoResponse = agent.get(&geo_url).call().and_then(|mut answer| answer.body_mut().read_json()).map_err(unavailable)?;
     let place = geo
         .results
         .and_then(|mut r| (!r.is_empty()).then(|| r.remove(0)))
@@ -202,7 +207,7 @@ fn fetch_weather(city: &str) -> anyhow::Result<WeatherData> {
         "https://api.open-meteo.com/v1/forecast?latitude={}&longitude={}&current=temperature_2m,weather_code&daily=weather_code,temperature_2m_max&timezone=auto&forecast_days=5",
         place.latitude, place.longitude
     );
-    let forecast: ForecastResponse = agent.get(&forecast_url).call()?.body_mut().read_json()?;
+    let forecast: ForecastResponse = agent.get(&forecast_url).call().and_then(|mut answer| answer.body_mut().read_json()).map_err(unavailable)?;
 
     // Prend les 4 prochains jours (en sautant aujourd'hui si 5 jours renvoyés).
     let start = usize::from(forecast.daily.time.len() >= 5);
