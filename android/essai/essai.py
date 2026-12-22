@@ -5,7 +5,8 @@
 
 Les tests ordinaires ne font pas tourner la vraie WebView. Ici l'application
 est installée et ouvre de vraies pages : réseau local, site en http,
-certificat refusé, adresse introuvable, redirection vers un site en http.
+certificat refusé, adresse introuvable, redirection vers un site en http, et
+page modifiée par un addon.
 """
 import http.server
 import re
@@ -144,6 +145,30 @@ def unknown_site():
     absent("Site introuvable")
 
 
+def install_addon():
+    """Addon posé dans les données de l'application (APK de test), comme s'il avait été installé."""
+    files = {
+        "addon.json": '{"id":"essai","name":"Essai","version":"1","pages":[{"matches":["http://10.0.2.2/addon*"],"js":["a.js"]}]}',
+        "a.js": """(async () => {
+  const early = document.readyState;
+  await titan.storage.set('vu', 'gardé');
+  const kept = await titan.storage.get('vu');
+  await titan.dom.ready();
+  document.querySelector('h1').textContent = ['Addon', titan.platform, early, kept].join(' ');
+})();""",
+    }
+    folder = "files/profile/addons/essai"
+    adb("shell", "run-as", PACKAGE, "mkdir", "-p", folder)
+    for name, text in files.items():
+        subprocess.run(["adb", "shell", f"run-as {PACKAGE} sh -c 'cat > {folder}/{name}'"], input=text.encode(), check=True, timeout=60)
+
+
+def addon_changes_the_page():
+    open_url(f"{LOCAL}/addon")
+    wait("Addon android loading gardé")
+    shot("addon")
+
+
 def page_after_an_error():
     open_url(f"{LOCAL}/apres")
     wait("Page locale affichée")
@@ -159,9 +184,10 @@ def main():
     server = http.server.ThreadingHTTPServer(("0.0.0.0", 8123), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     adb("install", "-r", "-g", APK)
+    install_addon()
     adb("logcat", "-c", check=False)
     failures = 0
-    for step in (local_network, insecure_site, accepted_site_opens_again, redirect_to_http, bad_certificate, unknown_site, page_after_an_error):
+    for step in (local_network, insecure_site, accepted_site_opens_again, redirect_to_http, bad_certificate, unknown_site, page_after_an_error, addon_changes_the_page):
         start = time.time()
         try:
             step()

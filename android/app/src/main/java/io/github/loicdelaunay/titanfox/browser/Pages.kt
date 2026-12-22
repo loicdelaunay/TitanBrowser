@@ -171,6 +171,10 @@ internal object Pages {
     /** Script de chaque document, exécuté avant son premier rendu (remplace l'ancien). */
     fun installScript(view: WebView, tab: Tab, content: ContentFilter) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+        // Un script par addon : une erreur dans l'un n'arrête pas les autres.
+        tab.addonHandlers.forEach { it.remove() }
+        tab.addonHandlers = runCatching { content.addons?.scripts(tab.incognito) }.getOrNull().orEmpty()
+            .map { WebViewCompat.addDocumentStartJavaScript(view, it, setOf("*")) }
         tab.scriptHandler?.remove()
         tab.scriptHandler = content.script(tab.incognito).takeIf { it.isNotEmpty() }?.let { WebViewCompat.addDocumentStartJavaScript(view, it, setOf("*")) }
     }

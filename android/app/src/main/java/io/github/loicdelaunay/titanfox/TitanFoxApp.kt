@@ -57,6 +57,9 @@ class TitanFoxApp : Application() {
         browser.content = content
         browser.exceptions = io.github.loicdelaunay.titanfox.browser.SecurityExceptions(getSharedPreferences("securite", MODE_PRIVATE))
         browser.addUserFilter = { rule -> settings.update { s -> if (rule in s.userFilters) s else s.copy(userFilters = s.userFilters + rule) } }
+        browser.saveAddonSetting = { addon, key, value ->
+            runCatching { JSON.parseToJsonElement(value) }.getOrNull()?.let { json -> settings.update { it.withAddonSetting(addon, key, json) } }
+        }
         sync = SyncManager(this, { core }, settings, browser, scope)
         val updater = Updater(this, settings, scope)
         val downloads = io.github.loicdelaunay.titanfox.download.DownloadCenter(this, scope)

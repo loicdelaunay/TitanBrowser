@@ -266,6 +266,8 @@ data class AppSettings(
     val webPayments: Boolean = true,
     /** « Mes filtres » : règles du bloqueur de l'utilisateur (sites bloqués, éléments masqués…). */
     val userFilters: List<String> = emptyList(),
+    /** Addons de TitanFox : actifs ou non, et leurs réglages (réglage `addons` de l'ordinateur). */
+    val addons: kotlinx.serialization.json.JsonObject = kotlinx.serialization.json.JsonObject(emptyMap()),
     /** Glisser vers le haut sur le bouton des onglets : ferme l'onglet affiché. */
     val swipeUpCloseTab: Boolean = true,
     /** Navigation privée : réglages propres (moteur, bloqueur, mode sombre, cookies, lecture automatique). */
@@ -384,6 +386,25 @@ data class AppSettings(
     fun toggleSiteBlock(host: String): AppSettings {
         val rule = siteBlockRule(host)
         return copy(userFilters = if (rule in userFilters) userFilters - rule else userFilters + rule)
+    }
+
+    /** Active ou coupe l'addon `id`. */
+    fun withAddon(id: String, enabled: Boolean): AppSettings =
+        withAddonState(id) { it + ("enabled" to kotlinx.serialization.json.JsonPrimitive(enabled)) }
+
+    /** Change le réglage `key` de l'addon `id`. */
+    fun withAddonSetting(id: String, key: String, value: kotlinx.serialization.json.JsonElement): AppSettings =
+        withAddonState(id) { state ->
+            val settings = state["settings"] as? kotlinx.serialization.json.JsonObject ?: kotlinx.serialization.json.JsonObject(emptyMap())
+            state + ("settings" to kotlinx.serialization.json.JsonObject(settings + (key to value)))
+        }
+
+    private fun withAddonState(
+        id: String,
+        change: (Map<String, kotlinx.serialization.json.JsonElement>) -> Map<String, kotlinx.serialization.json.JsonElement>,
+    ): AppSettings {
+        val state = addons[id] as? kotlinx.serialization.json.JsonObject ?: kotlinx.serialization.json.JsonObject(emptyMap())
+        return copy(addons = kotlinx.serialization.json.JsonObject(addons + (id to kotlinx.serialization.json.JsonObject(change(state)))))
     }
 
     /** Active ou coupe le mode sombre des pages, pour la navigation privée ou la classique. */

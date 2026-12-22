@@ -57,6 +57,7 @@ private val SECTIONS = listOf(
     Section("downloads", R.drawable.ic_download, "Téléchargements", "Segments, téléchargements simultanés, dossier"),
     Section("reader", R.drawable.ic_description, "Mode lecture", "Thème, taille du texte, sites ouverts en lecture"),
     Section("performance", R.drawable.ic_memory, "Performances", "Onglets en arrière-plan, économie de mémoire"),
+    Section("addons", R.drawable.ic_extension, "Addons", "Modules qui modifient les sites, comme sur ordinateur"),
     Section("updates", R.drawable.ic_update, "Mises à jour", "Vérification automatique"),
     Section("about", R.drawable.ic_info, "À propos", "Version, licence"),
 )
@@ -137,6 +138,7 @@ private fun SectionContent(model: AppModel, id: String) {
             "permissions" -> PermissionsSection(model)
             "downloads" -> DownloadsSection(model, settings, update)
             "reader" -> ReaderSection(settings, update)
+            "addons" -> AddonsSection(model, settings, update)
             "updates" -> UpdatesSection(model, settings, update)
             "about" -> AboutSection(model)
         }

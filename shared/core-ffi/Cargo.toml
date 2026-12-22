@@ -21,6 +21,7 @@ bindgen = ["uniffi/cli"]
 [dependencies]
 titanfox-core = { path = "../core" }
 titanfox-pages = { path = "../pages" }
+titanfox-addons = { path = "../addons" }
 titanfox-ipc = { path = "../ipc" }
 titanfox-downloads = { path = "../downloads" }
 uniffi = "0.33"

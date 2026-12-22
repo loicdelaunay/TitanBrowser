@@ -7721,6 +7721,7 @@ dependencies = [
  "material-colors",
  "serde",
  "serde_json",
+ "titanfox-addons",
  "titanfox-core",
  "titanfox-downloads",
  "titanfox-ipc",

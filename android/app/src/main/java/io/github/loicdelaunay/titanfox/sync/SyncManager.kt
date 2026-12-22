@@ -361,6 +361,7 @@ class SyncManager(
         "adblock_enabled" to JsonPrimitive(s.adblockEnabled),
         "adblock_exceptions" to JsonArray(s.adblockExceptions.map(::JsonPrimitive)),
         "dark_mode" to JSON.encodeToJsonElement(s.darkMode),
+        "addons" to s.addons,
     ) + (s.filterLists?.let { mapOf("filter_lists" to JsonArray(it.map(::JsonPrimitive))) } ?: emptyMap())
 
     private fun onSettingsChanged(before: AppSettings, after: AppSettings) {
@@ -409,6 +410,7 @@ class SyncManager(
         strings(json["filter_lists"])?.let { s = s.copy(filterLists = it) }
         strings(json["adblock_exceptions"])?.let { s = s.copy(adblockExceptions = it) }
         json["dark_mode"]?.let { runCatching { JSON.decodeFromJsonElement<DarkModePrefs>(it) }.getOrNull() }?.let { s = s.copy(darkMode = it) }
+        (json["addons"] as? JsonObject)?.let { s = s.copy(addons = it) }
         (json["privacy"] as? JsonObject)?.let { s = s.copy(privacy = it) }
         store.replaceFromSync(s)
     }

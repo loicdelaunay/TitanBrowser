@@ -7,6 +7,7 @@ import java.util.Calendar
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import uniffi.titanfox_core_ffi.AdBlocker
+import uniffi.titanfox_core_ffi.Addons
 import uniffi.titanfox_core_ffi.blockedPageHtml
 import uniffi.titanfox_core_ffi.FilterList
 import uniffi.titanfox_core_ffi.cleanUrl
@@ -35,6 +36,8 @@ interface ContentFilter {
     fun blocksDocument(url: String, incognito: Boolean): Boolean
     /** Page de TitanFox affichée à la place d'un site bloqué. */
     fun blockedPage(url: String): String
+    /** Addons de TitanFox (absents dans les tests d'interface). */
+    val addons: Addons? get() = null
 }
 
 /**
@@ -42,6 +45,9 @@ interface ContentFilter {
  * (`titanfox-pages`, dans le cœur Rust), avec les mêmes listes et réglages.
  */
 class PageContent(cacheDir: File) : ContentFilter {
+    /** Addons : les mêmes fichiers que sur ordinateur, installés dans le dossier privé de l'application. */
+    override val addons: Addons? = runCatching { Addons(File(cacheDir, "profile").path) }.getOrNull()
+
     private val blocker: AdBlocker? = runCatching { AdBlocker(File(cacheDir, "filter-lists").path) }.getOrNull()
 
     /** Listes proposées (catalogue de l'ordinateur). */
@@ -72,6 +78,11 @@ class PageContent(cacheDir: File) : ContentFilter {
     /** Applique les réglages ; vrai si le script des pages a changé. */
     fun apply(settings: AppSettings): Boolean {
         val private = settings.forTab(incognito = true)
+        val addonsChanged = runCatching { addons?.configure(settings.addons.toString()) }.getOrNull() == true
+        val filters = settings.userFilters + runCatching { addons?.filters() }.getOrNull().orEmpty()
+        // Un addon peut couper ou forcer le mode sombre d'un site ; le choix de l'utilisateur passe avant.
+        val addonSites = runCatching { addons?.darkModeSites() }.getOrNull().orEmpty()
+            .mapValues { (_, dark) -> io.github.loicdelaunay.titanfox.SiteDarkRule(state = if (dark) "force_on" else "force_off") }
         blockNormal = settings.adblockEnabled
         blockPrivate = private.adblockEnabled
         // Un seul moteur de blocage : chargé si l'une des deux navigations s'en sert.
@@ -79,7 +90,7 @@ class PageContent(cacheDir: File) : ContentFilter {
             blockNormal || blockPrivate,
             settings.filterLists ?: defaultLists(),
             settings.adblockExceptions,
-            settings.userFilters.joinToString("\n"),
+            filters.joinToString("\n"),
         )
         strip = settings.privacy?.get("strip_tracking_params")?.jsonPrimitive?.booleanOrNull ?: true
         val minutes = nowMinutes().toUShort()
@@ -92,19 +103,19 @@ class PageContent(cacheDir: File) : ContentFilter {
                 // Éléments masqués de « Mes filtres » (sélecteur d'éléments, règles `##`).
                 (
                     "hidden_elements" to kotlinx.serialization.json.JsonArray(
-                        (if (s.adblockEnabled) settings.userFilters.filter { "##" in it && !it.startsWith("!") } else emptyList())
+                        (if (s.adblockEnabled) filters.filter { "##" in it && !it.startsWith("!") } else emptyList())
                             .map { kotlinx.serialization.json.JsonPrimitive(it) },
                     )
                 ),
         ).toString()
         val privacy = privacyFor(settings)
-        val dark = JSON.encodeToString(settings.darkMode)
+        val dark = JSON.encodeToString(settings.darkMode.copy(sites = addonSites + settings.darkMode.sites))
         darkNow = runCatching { darkActive(dark, minutes) }.getOrDefault(false)
         val next = scriptsFor(privacy, dark, minutes, scripts)
         val privatePrivacy = privacyFor(private)
-        val privateDark = JSON.encodeToString(private.darkMode)
+        val privateDark = JSON.encodeToString(private.darkMode.copy(sites = addonSites + private.darkMode.sites))
         val nextPrivate = if (privatePrivacy == privacy && privateDark == dark) next else scriptsFor(privatePrivacy, privateDark, minutes, privateScripts)
-        if (next == scripts && nextPrivate == privateScripts) return false
+        if (next == scripts && nextPrivate == privateScripts) return addonsChanged
         scripts = next
         privateScripts = nextPrivate
         return true

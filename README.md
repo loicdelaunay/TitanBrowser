@@ -178,6 +178,8 @@ Les mesures locales ci-dessous ont été réalisées le **12 décembre 2026** su
 2. Extrayez l'archive dans le dossier de votre choix (par exemple `C:\Apps\TitanFox` ou une clé USB).
 3. Lancez **`titanfox.exe`** — c'est prêt !
 
+- **Personnaliser les sites avec des addons** : *Réglages › Addons*. Un premier est livré, pour YouTube Music (sans publicité, paroles synchronisées). Pour en écrire : [`addons/README.md`](addons/README.md).
+- **Ouvrir un fichier de l'ordinateur** : collez son chemin dans la barre d'adresse, ou Ctrl+O.
 - **Importer vos favoris** : allez dans *Réglages › Marque-pages* pour récupérer vos favoris Chrome, Edge, Brave, Firefox, Opera ou Vivaldi en un clic.
 - **Définir comme navigateur par défaut** : un bouton dédié est disponible dans *Réglages › Démarrage*.
 - **Mises à jour automatiques** : TitanFox cherche les nouvelles versions sur GitHub toutes les heures (fréquence réglable), les télécharge en arrière-plan et les annonce par une notification en haut à droite (*Voir plus* pour le détail des changements) ; un clic sur *Redémarrer* les installe.

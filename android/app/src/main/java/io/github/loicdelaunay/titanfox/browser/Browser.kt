@@ -632,6 +632,7 @@ class Browser(
         val view = tab.webView ?: return
         tab.webView = null
         tab.scriptHandler = null
+        tab.addonHandlers = emptyList()
         tab.autoplayHandler = null
         (view.parent as? ViewGroup)?.removeView(view)
         view.stopLoading()
@@ -687,6 +688,11 @@ class Browser(
         if (tab.id == activeId || tab.id == splitId || tab !in tabs) return
         val view = tab.webView ?: return
         if (hasOpenWindow(tab)) {
+            scheduleSleep(tab)
+            return
+        }
+        // Site qu'un addon veut toujours éveillé (musique).
+        if (runCatching { content?.addons?.keepsAwake(tab.url, tab.incognito) }.getOrNull() == true) {
             scheduleSleep(tab)
             return
         }
@@ -757,6 +763,7 @@ class Browser(
                 val hex = message.removePrefix("__tf_theme_color:").removePrefix("#")
                 hex.toLongOrNull(16)?.takeIf { hex.length == 6 }?.let { tab.themeColor = (0xFF000000 or it).toInt() }
             }
+            message.startsWith("__tf_addon:") -> onAddonMessage(tab, message)
             message.startsWith("__tf_pick:") -> onElementPicked(tab, message.removePrefix("__tf_pick:"))
             message.startsWith("__tf_dark_report:") -> {
                 val parts = message.removePrefix("__tf_dark_report:").split('|')
@@ -776,7 +783,44 @@ class Browser(
             Pages.installScript(view, tab, content)
             val live = content.liveScript(tab.incognito)
             if (live.isNotEmpty()) view.evaluateJavascript(live, null)
+            val addons = runCatching { content.addons?.liveScript(tab.incognito) }.getOrNull().orEmpty()
+            if (addons.isNotEmpty()) view.evaluateJavascript(addons, null)
         }
+    }
+
+    // --- Addons -----------------------------------------------------------------------
+
+    /** Réglage d'un addon changé depuis la page (addon, clé, valeur en JSON). */
+    var saveAddonSetting: (String, String, String) -> Unit = { _, _, _ -> }
+
+    /** Les demandes des addons peuvent attendre le réseau : hors du fil de l'interface. */
+    private val addonWorkers by lazy { java.util.concurrent.Executors.newFixedThreadPool(3) }
+
+    private fun onAddonMessage(tab: Tab, message: String) {
+        val addons = content?.addons ?: return
+        val view = tab.webView ?: return
+        val url = view.url ?: return
+        addonWorkers.execute {
+            val action = runCatching { addons.handle(url, message, tab.incognito) }.getOrNull() ?: return@execute
+            main.post {
+                when (action) {
+                    is uniffi.titanfox_core_ffi.AddonAction.Run -> if (tab.webView === view) view.evaluateJavascript(action.script, null)
+                    is uniffi.titanfox_core_ffi.AddonAction.SaveSetting -> saveAddonSetting(action.addon, action.key, action.value)
+                    is uniffi.titanfox_core_ffi.AddonAction.OpenTab -> openUrl(action.url)
+                    is uniffi.titanfox_core_ffi.AddonAction.Toast -> messages.tryEmit(action.text)
+                    is uniffi.titanfox_core_ffi.AddonAction.Nothing -> {}
+                }
+            }
+        }
+    }
+
+    /** Commandes des addons actifs sur la page de l'onglet. */
+    fun addonCommands(tab: Tab): List<uniffi.titanfox_core_ffi.AddonCommand> =
+        runCatching { content?.addons?.commands(tab.url, tab.incognito) }.getOrNull().orEmpty()
+
+    fun runAddonCommand(tab: Tab, command: uniffi.titanfox_core_ffi.AddonCommand) {
+        val script = runCatching { content?.addons?.commandScript(command.addon, command.command, tab.incognito) }.getOrNull() ?: return
+        tab.webView?.evaluateJavascript(script, null)
     }
 
     /** Lecture automatique ou cookies tiers changés : les pages ouvertes suivent. */

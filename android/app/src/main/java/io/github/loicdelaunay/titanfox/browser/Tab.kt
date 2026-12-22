@@ -61,6 +61,7 @@ class Tab internal constructor(
 
     /** Script de document enregistré dans la WebView (remplacé quand les réglages changent). */
     internal var scriptHandler: androidx.webkit.ScriptHandler? = null
+    internal var addonHandlers: List<androidx.webkit.ScriptHandler> = emptyList()
 
     /**
      * Fenêtre demandée par une page, pas encore devenue un onglet : adresse

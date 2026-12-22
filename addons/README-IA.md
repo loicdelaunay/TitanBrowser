@@ -1,0 +1,248 @@
+# Addons TitanFox : référence pour une IA
+
+Tu écris un addon pour le navigateur TitanFox. Ce document suffit : il décrit
+tout ce qui existe. **N'invente pas de fonction ni de clé absente d'ici**, une clé
+inconnue dans `addon.json` fait refuser l'addon.
+
+## À retenir
+
+- Un addon = un dossier (ou un `.zip`) avec `addon.json` et des fichiers `.js` / `.css`.
+- Ce n'est **pas** une extension Chrome : pas de `chrome.*`, pas de script de fond, pas de `import`, pas d'étape de compilation.
+- Le code s'exécute **dans le monde de la page** : il partage `window` avec le site (il peut lire et remplacer ses fonctions, et le site peut faire de même).
+- Mêmes fichiers sur Windows (WebView2, Chromium), macOS (WebKit, comme Safari) et Android (WebView, Chromium). N'utilise que des API présentes dans Chromium **et** Safari.
+- Il agit dans les onglets et dans les applications web installées (`titan.app` vaut `true` dans ces dernières).
+
+## `addon.json`
+
+JSON strict (ni commentaires, ni virgule finale).
+
+| Clé | Type | Obligatoire | Rôle |
+|---|---|---|---|
+| `id` | texte | oui | 2 à 64 caractères : `a-z`, `0-9`, `-`, commence par une lettre. Change d'`id` = autre addon |
+| `name` | texte | oui | Nom affiché |
+| `version` | texte | oui | Par exemple `"1.0"` |
+| `description`, `author`, `homepage` | texte | non | Affichés |
+| `platforms` | liste | non | Parmi `windows`, `macos`, `android`, `linux`. Absente : toutes |
+| `private` | booléen | non | Agit aussi en navigation privée. Défaut `false` |
+| `pages` | liste | non | Code et styles par adresse (voir plus bas) |
+| `settings` | liste | non | Réglages de l'utilisateur |
+| `commands` | liste | non | Entrées du menu ⋮ et raccourcis |
+| `hosts` | liste | non | Domaines que `titan.fetch` peut joindre : `"api.a.fr"` ou `"*.a.fr"` (avec ses sous-domaines) |
+| `filters` | liste | non | Règles de blocage, une par élément, syntaxe EasyList/uBlock : `"||pub.fr^$domain=site.fr"`, `"site.fr##.banniere"` |
+| `sites` | liste | non | Comportement du navigateur par site |
+| `browser` | objet | non | Réglages du navigateur imposés (ordinateur seulement) |
+
+### Adresses (`matches`, `exclude`)
+
+`<schéma>://<domaine>/<chemin>`
+
+- schéma : `https`, `http`, ou `*` pour les deux ;
+- domaine : `site.fr` (exact), `*.site.fr` (lui et ses sous-domaines), `*` (tous) ; en minuscules, sans port ;
+- chemin : commence par `/`, `*` remplace n'importe quoi ; la partie `?…` en fait partie, pas le `#…`.
+
+`"https://site.fr/*"` : tout le site. `"https://site.fr/"` : seulement l'accueil. `"<all_urls>"` : tout le web, à éviter.
+
+L'adresse est jugée **au chargement du document**. Un site qui change d'adresse sans
+recharger (YouTube…) garde l'addon : vise tout le site et suis `titan.onNavigate`.
+
+### `pages[]`
+
+| Clé | Défaut | Rôle |
+|---|---|---|
+| `matches` | — | Obligatoire, liste d'adresses |
+| `exclude` | `[]` | Adresses à exclure |
+| `js`, `css` | `[]` | Chemins relatifs au dossier, UTF-8, sans `..` |
+| `run_at` | `"start"` | `"start"` : avant tout script du site ; `"ready"` : document lu ; `"idle"` : page chargée |
+| `frames` | `false` | Aussi dans les cadres (`iframe`) |
+| `window` | `"any"` | `"any"`, `"app"` (application installée) ou `"tab"` (onglet) |
+| `when` | — | Clé d'un réglage `toggle` : règle active seulement s'il est activé |
+
+Chaque fichier JS devient le corps d'une fonction qui reçoit `titan` : `const` et
+`let` y sont locaux, `return` en haut du fichier est permis, `await` en haut du
+fichier **ne l'est pas** (utilise `(async () => { … })();`). Les fichiers d'une même
+règle ne partagent pas leurs variables.
+
+Quand un réglage `when` passe à faux, le CSS est retiré tout de suite ; le JS déjà
+lancé continue (écoute `titan.settings.onChange`).
+
+### `settings[]`
+
+| Clé | Rôle |
+|---|---|
+| `key` | Lettres, chiffres, `_` |
+| `type` | `toggle` (booléen), `choice` (texte parmi `options`), `number`, `text`, `color` (`"#rrggbb"`) |
+| `label`, `default` | Obligatoires ; `default` doit convenir au type |
+| `description`, `group` | Aide, et titre de section |
+| `options` | Pour `choice` : `[{ "value": "a", "label": "A" }]` |
+| `min`, `max`, `step`, `unit` | Pour `number` |
+
+TitanFox dessine l'écran de réglages : ne fabrique pas le tien.
+
+### `commands[]`
+
+`{ "id": "paroles", "title": "Afficher les paroles", "shortcut": "Alt+L" }`
+
+`shortcut` (facultatif) : modificateurs **dans cet ordre** `Ctrl`, `Alt`, `Shift`, puis la
+touche telle que `event.key` (une lettre en majuscule) : `"Ctrl+Shift+Y"`, `"Alt+L"`, `"F9"`.
+`Ctrl` vaut aussi `⌘` sur Mac. Évite les raccourcis du navigateur (Ctrl+T, W, L, F, P, O, J, H, D, R, 0-9…).
+
+### `sites[]`
+
+`{ "matches": ["https://site.fr/*"], "dark_mode": false, "keep_awake": true }`
+
+- `dark_mode` : `false` empêche le mode sombre de TitanFox de toucher au site, `true` le force. Vaut pour le domaine entier.
+- `keep_awake` : l'onglet n'est jamais mis en veille (musique, discussion).
+
+### `browser`
+
+Réglages imposés tant que l'addon est actif, sans modifier ceux de l'utilisateur.
+Ignoré sur Android. Clés acceptées (les autres sont ignorées) :
+`theme_mode`, `color`, `style`, `contrast`, `tab_layout`, `rail_collapsed`, `density`,
+`bookmarks_bar`, `bookmarks_bar_labels`, `address_bar_width`, `tab_theme_color`, `tab_hover`,
+`tab_hover_preview`, `tab_hover_resources`, `tab_close_on_hover`, `side_panel_visibility`,
+`side_panel_placement`, `search_suggestions`, `inline_autocomplete`, `default_zoom`, `home`, `dark_mode`.
+Valeurs : celles de `settings.json` (types dans `shell/src/settings.rs`). Pour un groupe
+(`home`, `dark_mode`), seules les clés données changent.
+
+```json
+"browser": { "bookmarks_bar": "never", "home": { "show_weather": false } }
+```
+
+## L'objet `titan`
+
+```ts
+titan.id, titan.name, titan.version: string
+titan.platform: "windows" | "macos" | "android" | "linux"
+titan.app: boolean        // fenêtre d'application installée
+titan.private: boolean    // navigation privée
+titan.log(...args): void  // console, avec le nom de l'addon
+titan.matches(pattern: string, url: string): boolean
+
+titan.css(text: string): { replace(text): void, remove(): void }
+titan.onNavigate(fn: (url: string, from: string) => void): () => void
+
+titan.settings.get(key): any
+titan.settings.all(): object
+titan.settings.set(key, value): void            // enregistré ; hors bornes : ramené dedans
+titan.settings.onChange(fn: (all: object, changed: string[]) => void): () => void
+
+titan.dom.ready(): Promise<void>                // document lu
+titan.dom.idle(): Promise<void>                 // page chargée
+titan.dom.wait(selector, seconds = 30): Promise<Element>   // rejetée si rien
+titan.dom.each(selector, fn: (el: Element) => void): () => void  // présents ET à venir, une fois chacun
+titan.dom.create(tag, attributes?, ...children): Element
+
+titan.net.json(pattern: string, fn: (data: any, url: string) => any | void): () => void
+
+titan.storage.get(key): Promise<any>            // null si absent
+titan.storage.set(key, value): Promise<void>
+titan.storage.remove(key): Promise<void>
+titan.fetch(url, { method?, headers?, body? }?): Promise<{ ok, status, url, text(), json() }>
+
+titan.commands.on(id, fn: () => void): () => void
+titan.browser.openTab(url): void                // http(s) seulement
+titan.browser.toast(text): void                 // message du navigateur, 200 caractères
+titan.browser.setColor("#rrggbb" | ""): void    // onglet et barre de titre ; "" : couleur du site
+titan.ui.openSettings(): void                   // réglages de l'addon, par-dessus la page
+```
+
+Les fonctions `() => void` renvoyées arrêtent l'écoute.
+
+**`dom.create`** : attributs ordinaires, plus `text` (contenu), `style` (objet), et
+`on…` (écouteur). `true` pose l'attribut vide, `false`/`null` l'omet. Les enfants
+`null`/`false` sont ignorés. Sait créer `svg`, `path`, `circle`, `g`, `rect`.
+
+```js
+titan.dom.create('button', { class: 'mien', title: 'Copier', onclick: copier }, 'Copier');
+```
+
+**`net.json`** : modifie les réponses JSON que **la page** reçoit par `fetch` et
+`XMLHttpRequest`. Modifie `data` sur place, ou renvoie un nouvel objet. Appelle-le
+**au premier niveau du fichier, avec `run_at: "start"`**, sinon des réponses passent avant.
+
+**`fetch`** : la requête part du navigateur, sans cookies et sans les limites du site
+(CORS, CSP). `https` seulement, domaines de `hosts` seulement (redirections comprises),
+8 Mo et 30 s au plus. `body` est un texte. Une erreur HTTP ne rejette pas : teste `ok`.
+
+**`storage`** : JSON, 8 Mo par addon, partagé entre les onglets, propre à l'appareil.
+En navigation privée, les écritures sont ignorées.
+
+## Règles qui évitent les pannes
+
+1. **Jamais `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval`.**
+   Beaucoup de sites les interdisent (Trusted Types, CSP). Utilise `titan.dom.create` et `textContent`.
+2. **Les styles passent par `css` dans `addon.json` ou par `titan.css`**, pas par une balise `<style>`. `@import` ne marche pas.
+3. Avec `run_at: "start"`, `document.body` et même `document.documentElement` valent `null` : attends `titan.dom.ready()`.
+4. Le site construit sa page peu à peu : `dom.wait` et `dom.each`, pas de `setTimeout` au hasard.
+5. Un sélecteur peut disparaître à la prochaine version du site : vérifie que l'élément existe, et préfère les API du navigateur (`navigator.mediaSession`, `<video>`) aux classes du site.
+6. Préfixe tes classes, `id` et variables CSS pour ne pas heurter celles du site.
+7. Dans un cadre (`frames: true`), `storage`, `fetch`, `commands`, `browser` et `ui` ne sont pas disponibles.
+8. N'envoie rien à un tiers sans un réglage `toggle` qui le dit dans sa `description`.
+9. Pas de travail permanent : pas de `setInterval` rapide ; arrête les animations quand `document.hidden`. Respecte `prefers-reduced-motion`.
+10. N'écris aucun secret dans l'addon : ses fichiers et ce qu'il fait sont visibles du site.
+
+## Exemple complet
+
+`addon.json`
+
+```json
+{
+  "id": "lecture-confort",
+  "name": "Lecture confort",
+  "version": "1.0",
+  "description": "Colonne plus étroite et temps de lecture.",
+  "pages": [
+    { "matches": ["https://*.exemple.fr/articles/*"], "js": ["page.js"], "run_at": "ready" },
+    { "matches": ["https://*.exemple.fr/*"], "css": ["sobre.css"], "when": "sobre" }
+  ],
+  "filters": ["exemple.fr##.newsletter"],
+  "settings": [
+    { "key": "largeur", "type": "number", "label": "Largeur du texte", "default": 70, "min": 40, "max": 120, "step": 5, "unit": "ch" },
+    { "key": "sobre", "type": "toggle", "label": "Couleurs sobres", "default": false }
+  ],
+  "commands": [{ "id": "temps", "title": "Temps de lecture", "shortcut": "Alt+T" }]
+}
+```
+
+`page.js`
+
+```js
+const style = titan.css('');
+const apply = () => style.replace(`article { max-width: ${titan.settings.get('largeur')}ch !important; margin-inline: auto !important; }`);
+apply();
+titan.settings.onChange(apply);
+
+titan.commands.on('temps', () => {
+  const article = document.querySelector('article');
+  if (!article) return titan.browser.toast('Pas d\'article sur cette page.');
+  const words = article.textContent.trim().split(/\s+/).length;
+  titan.browser.toast(`Environ ${Math.max(1, Math.round(words / 230))} min de lecture`);
+});
+```
+
+`sobre.css`
+
+```css
+body { background: #f6f3ec !important; color: #2b2a28 !important; }
+```
+
+## Installer et vérifier
+
+- Utilisateur : *Réglages › Addons › Installer un .zip…* (ou un dossier, sur ordinateur), puis recharger la page. Le `.zip` contient `addon.json` à sa racine ou dans un seul dossier.
+- Une erreur d'`addon.json` est affichée avec sa cause. Les erreurs du code sont dans la console de la page (F12).
+- Avant de livrer, relis : JSON strict ; clés de ce document seulement ; chaque `js`/`css` cité existe ; chaque clé de réglage lue dans le code est déclarée ; chaque domaine de `titan.fetch` est dans `hosts` ; aucune interdiction de la liste ci-dessus.
+
+## Dans le dépôt de TitanFox
+
+Pour livrer un addon avec TitanFox : son dossier dans `addons/<id>/`, ses fichiers
+dans la liste `ADDONS` de `shared/addons/src/builtin.rs`, et son code en français.
+Essai automatique, avec le vrai côté navigateur :
+`cargo build -p titanfox-addons --example pont && node shared/addons/tests/essai.mjs`.
+
+| Fichier | Rôle |
+|---|---|
+| `shared/addons/src/manifest.rs` | Lecture et contrôle d'`addon.json` |
+| `shared/addons/assets/runtime.js` | L'objet `titan` |
+| `shared/addons/src/host.rs` | Stockage, requêtes, messages des pages |
+| `shell/src/browser/addons.rs` | Ordinateur : réglages, menus, `browser` |
+| `shared/core-ffi/src/addons.rs`, `android/…/AddonsSection.kt` | Android |

@@ -82,6 +82,17 @@ Pour que les éléments flottants du shell GPUI (menus contextuels, panneau Bouc
 - Une page qui a ouvert un onglet ou une popup encore ouverts n'est jamais suspendue (`TrySuspend`) : une connexion ouvre souvent une fenêtre vide, puis la page d'origine y charge l'adresse de connexion et attend sa réponse.
 - Les fenêtres ouvertes par une extension (adresse `chrome-extension://`, ex. la fenêtre « Déverrouiller » de Bitwarden via `chrome.windows.create`) sont confiées à WebView2 lui-même (`Handled = false`) : seule sa propre fenêtre gère les API de fenêtres des extensions. Il en va de même si `SetNewWindow` échoue.
 
+- Avant d'ouvrir quoi que ce soit, `open_new_windows` juge la demande : listes (règles ordinaires et `$popup`, réécrites pour un second moteur dans `shared/pages/src/blocker.rs`), puis comportement (`popup::is_suspicious` : geste de l'utilisateur, ce qu'il a touché, site visé). Une fenêtre acceptée reste cachée (`held_windows`) jusqu'à sa première vraie adresse, 1,2 s au plus : une redirection vers une publicité n'affiche jamais d'onglet. Refus : `EngineMsg::WindowBlocked`, avis sous le bouclier (`shell/src/browser/blocked_windows.rs`).
+- Un onglet quitté pendant son chargement n'est suspendu qu'une fois chargé (`loads::Loads::busy`), sinon il resterait figé. Contrôlé dans la CI par `tools/bench/onglets.mjs`, avec de vrais clics.
+
+### Addons de TitanFox (`shared/addons`, `addons/`)
+Un addon = `addon.json` et des fichiers JS/CSS, livré (`addons/`, inclus dans le programme) ou installé dans `<données>/addons/<id>/`. Référence : `addons/README-IA.md`.
+- `titanfox-addons` fait tout ce qui est commun : lecture et contrôle, script de chaque document (`assets/runtime.js`, un script par addon), stockage (`<données>/addons-data/<id>.json`), requêtes, installation. Android l'utilise par `shared/core-ffi/src/addons.rs`.
+- Shell → moteur : `ShellMsg::SetAddons { scripts, live }`. Page → shell : `EngineMsg::AddonMessage`, vérifié par `Registry::handle` (secret propre à l'addon, adresse de la page) ; réponse par `EvalJs`.
+- Choix de l'utilisateur : `settings.json`, clé `addons`, partagée entre les fenêtres et synchronisée.
+- Clé `browser` : superposée aux réglages (`effective_settings`), jamais enregistrée, limitée à la liste `OVERRIDABLE` de `shell/src/browser/addons.rs`.
+- Essai : `shared/addons/tests/essai.mjs` (Chromium, vrai côté Rust, fausse page YouTube Music), lancé par la CI.
+
 ### Extensions Chrome Web Store (`shell/src/extensions.rs` + `webview/`)
 - Téléchargement direct depuis les serveurs de mise à jour Google (`clients2.google.com/service/update2/crx`) avec version Chromium déclarée à jour, extraction des en-têtes CRX2/CRX3 vers ZIP puis décompression dans `data/extensions/<id>/`.
 - Chargement natif dans le profil WebView2 (`ICoreWebView2Profile7::AddBrowserExtension`) lorsque les extensions sont activées, épinglage dans la barre d'outils et ouverture des popups d'extensions (`action.default_popup`).

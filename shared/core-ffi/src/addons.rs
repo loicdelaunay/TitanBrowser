@@ -1,0 +1,197 @@
+//! Addons de TitanFox sur Android : le code de l'ordinateur
+//! (`titanfox-addons`), avec les mêmes fichiers d'addons.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+
+use serde_json::json;
+use titanfox_addons::{self as addons, Action, Addon, Context, MESSAGE_PREFIX, Registry, States, Storage};
+
+use crate::CoreError;
+
+/// Commande d'un addon, pour le menu.
+#[derive(uniffi::Record)]
+pub struct AddonCommand {
+    pub addon: String,
+    pub command: String,
+    pub title: String,
+}
+
+/// Ce que l'application doit faire d'un message d'addon.
+#[derive(uniffi::Enum)]
+pub enum AddonAction {
+    /// Script à exécuter dans la page.
+    Run { script: String },
+    /// Réglage à enregistrer (`value` : JSON).
+    SaveSetting { addon: String, key: String, value: String },
+    OpenTab { url: String },
+    Toast { text: String },
+    Nothing,
+}
+
+struct Loaded {
+    list: Vec<Addon>,
+    /// Dossiers illisibles, avec la raison.
+    errors: Vec<(String, String)>,
+    states: States,
+    normal: Arc<Registry>,
+    private: Arc<Registry>,
+}
+
+impl Loaded {
+    fn new(data: &Path, states: States, previous: Option<&Self>) -> Self {
+        let (list, errors) = addons::load(data);
+        Self::with(list, errors, states, previous)
+    }
+
+    fn with(list: Vec<Addon>, errors: Vec<(String, String)>, states: States, previous: Option<&Self>) -> Self {
+        let registry = |private, previous: Option<&Arc<Registry>>| {
+            let context = Context { platform: "android".into(), app: false, private };
+            Arc::new(Registry::new(&list, &states, context, previous.map(Arc::as_ref)))
+        };
+        let normal = registry(false, previous.map(|loaded| &loaded.normal));
+        let private = registry(true, previous.map(|loaded| &loaded.private));
+        Self { list, errors, states, normal, private }
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct Addons {
+    data: PathBuf,
+    storage: Storage,
+    loaded: RwLock<Loaded>,
+}
+
+impl Addons {
+    fn read<T>(&self, read: impl FnOnce(&Loaded) -> T) -> T {
+        read(&self.loaded.read().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    fn registry(&self, incognito: bool) -> Arc<Registry> {
+        self.read(|loaded| if incognito { loaded.private.clone() } else { loaded.normal.clone() })
+    }
+
+    fn reload(&self) {
+        let mut loaded = self.loaded.write().unwrap_or_else(|p| p.into_inner());
+        *loaded = Loaded::new(&self.data, loaded.states.clone(), Some(&loaded));
+    }
+}
+
+#[uniffi::export]
+impl Addons {
+    /// `data_dir` : dossier des addons installés et de leurs données.
+    #[uniffi::constructor]
+    pub fn new(data_dir: String) -> Arc<Self> {
+        let data = PathBuf::from(data_dir);
+        Arc::new(Self { storage: Storage::new(&data), loaded: RwLock::new(Loaded::new(&data, States::new(), None)), data })
+    }
+
+    /// Choix de l'utilisateur (JSON : le réglage `addons` de l'ordinateur) ;
+    /// vrai si quelque chose a changé.
+    pub fn configure(&self, states_json: String) -> bool {
+        let states: States = serde_json::from_str(&states_json).unwrap_or_default();
+        let mut loaded = self.loaded.write().unwrap_or_else(|p| p.into_inner());
+        if loaded.states == states {
+            return false;
+        }
+        *loaded = Loaded::with(loaded.list.clone(), loaded.errors.clone(), states, Some(&loaded));
+        true
+    }
+
+    /// Addons et leurs réglages, pour l'écran des réglages (JSON).
+    pub fn list(&self) -> String {
+        self.read(|loaded| {
+            let addons: Vec<_> = loaded
+                .list
+                .iter()
+                .map(|addon| {
+                    let manifest = &addon.manifest;
+                    let values = addon.values(&loaded.states);
+                    let settings: Vec<_> = manifest
+                        .settings
+                        .iter()
+                        .map(|setting| {
+                            json!({
+                                "key": setting.key, "type": setting.kind.name(), "label": setting.label, "description": setting.description,
+                                "group": setting.group, "value": values[&setting.key], "unit": setting.unit,
+                                "min": setting.min.unwrap_or(0.), "max": setting.max.unwrap_or(100.), "step": setting.step.unwrap_or(1.),
+                                "options": setting.options.iter().map(|o| json!({ "value": o.value, "label": o.label })).collect::<Vec<_>>(),
+                            })
+                        })
+                        .collect();
+                    json!({
+                        "id": manifest.id, "name": manifest.name, "version": manifest.version, "description": manifest.description,
+                        "author": manifest.author, "builtin": addon.builtin, "enabled": addon.enabled(&loaded.states),
+                        "supported": manifest.supports("android"), "settings": settings,
+                    })
+                })
+                .collect();
+            json!({ "addons": addons, "errors": loaded.errors.iter().map(|(folder, error)| format!("{folder} : {error}")).collect::<Vec<_>>() })
+                .to_string()
+        })
+    }
+
+    pub fn scripts(&self, incognito: bool) -> Vec<String> {
+        self.registry(incognito).scripts()
+    }
+
+    pub fn live_script(&self, incognito: bool) -> String {
+        self.registry(incognito).live_script()
+    }
+
+    /// Règles pour le bloqueur, au format des listes.
+    pub fn filters(&self) -> Vec<String> {
+        self.registry(false).filters()
+    }
+
+    /// Sites où un addon coupe ou force le mode sombre de TitanFox.
+    pub fn dark_mode_sites(&self) -> std::collections::HashMap<String, bool> {
+        self.registry(false).dark_mode_sites().into_iter().collect()
+    }
+
+    pub fn keeps_awake(&self, url: String, incognito: bool) -> bool {
+        self.registry(incognito).keeps_awake(&url)
+    }
+
+    pub fn commands(&self, url: String, incognito: bool) -> Vec<AddonCommand> {
+        self.registry(incognito)
+            .commands(&url)
+            .into_iter()
+            .map(|(addon, command, title, _)| AddonCommand { addon, command, title })
+            .collect()
+    }
+
+    pub fn command_script(&self, addon: String, command: String, incognito: bool) -> Option<String> {
+        self.registry(incognito).command_script(&addon, &command)
+    }
+
+    /// Message d'une page. Bloquant (`titan.fetch`) : hors du fil principal.
+    pub fn handle(&self, url: String, message: String, incognito: bool) -> AddonAction {
+        let Some(body) = message.strip_prefix(MESSAGE_PREFIX) else { return AddonAction::Nothing };
+        match self.registry(incognito).handle(&url, body, &self.storage) {
+            Action::Reply(script) => AddonAction::Run { script },
+            Action::Fetch(request) => AddonAction::Run { script: request.run() },
+            Action::SaveSetting { addon, key, value } => AddonAction::SaveSetting { addon, key, value: value.to_string() },
+            Action::OpenTab(url) => AddonAction::OpenTab { url },
+            Action::Toast(text) => AddonAction::Toast { text },
+            Action::Ignore => AddonAction::Nothing,
+        }
+    }
+
+    /// Installe l'archive .zip `path` et renvoie le nom de l'addon.
+    pub fn install(&self, path: String) -> Result<String, CoreError> {
+        let addon = addons::install(&self.data, Path::new(&path))?;
+        self.reload();
+        Ok(format!("{} {}", addon.manifest.name, addon.manifest.version))
+    }
+
+    pub fn remove(&self, id: String) -> Result<(), CoreError> {
+        let addon = self.read(|loaded| loaded.list.iter().find(|addon| addon.id() == id).cloned());
+        if let Some(addon) = addon {
+            addons::remove(&self.data, &addon)?;
+            self.storage.clear(&id);
+            self.reload();
+        }
+        Ok(())
+    }
+}
