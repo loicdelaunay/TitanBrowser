@@ -1,12 +1,14 @@
 // Essai des onglets d'une version de TitanFox, sous Windows.
 //
-//   node onglets.mjs <titanfox.exe> chargement|publicites|survol|cote-a-cote|lecture|traduction|mots-de-passe [dossier des captures]
+//   node onglets.mjs <titanfox.exe> chargement|publicites|survol|cote-a-cote|lecture|traduction|mots-de-passe|assistant [dossier des captures]
 //
 // « chargement » : aucun onglet ne doit rester en « Chargement… ».
 // « publicites » : de vrais clics dans une page ; les onglets publicitaires
 // ne doivent jamais apparaître, les autres doivent s'ouvrir.
 // « survol » : la carte de chaque onglet (aperçu, mémoire, processeur) s'affiche
 // sans arrêter le moteur.
+// « assistant » : les outils du serveur MCP, communs avec Chrome DevTools MCP
+// (voir assistant.mjs).
 // « cote-a-cote » : deux pages affichées ensemble, un clic donne la main à l'autre.
 //
 // Le navigateur est piloté par son interface d'automatisation (MCP), avec un
@@ -16,6 +18,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { assistant, httpClient } from './assistant.mjs';
 
 const [exe, part = 'chargement', captures = 'essai-onglets'] = process.argv.slice(2);
 const PORT = 47811;
@@ -25,6 +28,8 @@ fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ restore_sessi
   // Les fenêtres de la partie « chargement » s'ouvrent sans geste.
   popup_level: part === 'chargement' ? 'ads' : 'suspicious',
   user_filters: ['||pub.localhost^$popup'],
+  // Débogage distant : le port DevTools de WebView2.
+  remote_devtools: part === 'assistant', remote_devtools_port: PORT + 2,
 }));
 
 /** Pages dont toute la surface réagit au clic : `other` est un autre site, `ad` un domaine publicitaire. */
@@ -355,6 +360,13 @@ try {
     await sleep(900);
     const other = await values();
     check('un autre site n\'obtient rien', !other.u && !other.p, other);
+    check('moteur toujours là', (await tool('get_state')).engine === 'ready');
+  } else if (part === 'assistant') {
+    const check = (what, ok, detail = '') => { console.log(`${ok ? 'ok    ' : 'ÉCHEC '} ${what}${ok ? '' : ` : ${typeof detail === 'string' ? detail : JSON.stringify(detail)}`}`); if (!ok) failures.push(what); };
+    const call = httpClient(`http://127.0.0.1:${PORT}/mcp`, () => fs.readFileSync(path.join(dir, 'mcp-token'), 'utf8').trim());
+    const version = await fetch(`http://127.0.0.1:${PORT + 2}/json/version`).then((r) => r.json()).catch((error) => error.message);
+    check('débogage distant : le port DevTools répond', !!version.webSocketDebuggerUrl, version);
+    await assistant({ call, check, screenshot, titanfox: true });
     check('moteur toujours là', (await tool('get_state')).engine === 'ready');
   } else if (part === 'publicites') {
     // Règles du bloqueur installées.
