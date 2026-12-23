@@ -571,6 +571,10 @@ impl Engine {
                 self.outbox.send(&EngineMsg::CdpResult { request, result: Err("Servo ne connaît pas le protocole DevTools".into()) });
             },
             ShellMsg::CdpWatch { .. } => {},
+            // Les addons, seuls à en avoir besoin, n'existent pas avec Servo.
+            ShellMsg::ReadCookies { request, .. } => {
+                self.outbox.send(&EngineMsg::Cookies { request, result: Err("indisponible avec le moteur Servo".into()) });
+            },
             // Pas d'outils de développement, d'impression ni d'extensions intégrés : le
             // shell a son inspecteur et imprime avec le WebView du système.
             ShellMsg::OpenDevTools { .. }

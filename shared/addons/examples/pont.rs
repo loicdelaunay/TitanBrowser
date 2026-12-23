@@ -43,7 +43,18 @@ fn main() -> anyhow::Result<()> {
             Action::OpenTab(url) => json!({ "action": "tab", "url": url }),
             Action::Toast(text) => json!({ "action": "toast", "text": text }),
             // Fausses réponses : les vraies viennent de titanfox-downloads.
-            Action::Media { ask, reply } => {
+            Action::Media { ask, reply, .. } => {
+                // Refus joué par l'essai : `{ sans | avec : [raison, code] }`, sans ou avec la session.
+                let key = match &ask {
+                    MediaAsk::Info { session, .. } => if *session { "avec" } else { "sans" },
+                    _ => "",
+                };
+                if let (Some(reason), Some(code)) = (message["refus"][key][0].as_str(), message["refus"][key][1].as_str()) {
+                    writeln!(out, "{}", json!({ "action": "media", "session": key == "avec", "script": reply.refusal(reason, code) }))?;
+                    out.flush()?;
+                    continue;
+                }
+                let session = key == "avec";
                 let answer = match &ask {
                     MediaAsk::Status => json!({ "ready": true, "received": 0, "total": 0 }),
                     MediaAsk::Info { .. } => message["info"].clone(),
@@ -53,7 +64,7 @@ fn main() -> anyhow::Result<()> {
                     MediaAsk::Download { url, value } => json!({ "url": url, "value": value }),
                     _ => Value::Null,
                 };
-                json!({ "action": "media", "asked": asked, "script": reply.script(Ok(answer)) })
+                json!({ "action": "media", "asked": asked, "session": session, "script": reply.script(Ok(answer)) })
             },
             Action::Ignore => json!({ "action": "ignore" }),
         };

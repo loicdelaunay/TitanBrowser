@@ -23,12 +23,12 @@
     {
       "author": "TitanFox",
       "description": "Téléchargement en MP3 et MP4, sans Shorts, séquences sponsorisées passées, qualité et vitesse par défaut, pages allégées.",
-      "file": "youtube/1.1.zip",
+      "file": "youtube/1.2.zip",
       "id": "youtube",
-      "min_titanfox": "0.5.18",
+      "min_titanfox": "0.5.21",
       "name": "YouTube",
-      "sha256": "740b28660bd7426dc6b56e87ac51fe4ad944aa64002f0cb0d9e62b6fe30bee07",
-      "version": "1.1"
+      "sha256": "b31939d04697062fa422d72e3df42d8e711964826692de9ea0461d27d61cb578",
+      "version": "1.2"
     },
     {
       "author": "TitanFox",

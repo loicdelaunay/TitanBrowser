@@ -1,8 +1,8 @@
 {
   "id": "youtube",
   "name": "YouTube",
-  "version": "1.1",
-  "min_titanfox": "0.5.18",
+  "version": "1.2",
+  "min_titanfox": "0.5.21",
   "description": "Téléchargement en MP3 et MP4, sans Shorts, séquences sponsorisées passées, qualité et vitesse par défaut, pages allégées.",
   "author": "TitanFox",
   "homepage": "https://github.com/loicdelaunay/TitanBrowser/tree/main/addons/youtube",
@@ -36,6 +36,7 @@
       ] },
     { "key": "speed", "type": "number", "group": "Lecteur", "label": "Vitesse au démarrage", "default": 1, "min": 0.25, "max": 2, "step": 0.25, "unit": "×" },
     { "key": "download_button", "type": "toggle", "group": "Lecteur", "label": "Bouton de téléchargement", "description": "Dans les commandes du lecteur, sur ordinateur (Alt+T).", "default": true },
+    { "key": "session_always", "type": "toggle", "group": "Téléchargement", "label": "Toujours utiliser ma session YouTube", "description": "Seulement quand YouTube exige une connexion, sans vous le redemander. Les téléchargements se font alors au nom de votre compte : YouTube peut limiter ou suspendre un compte qui télécharge beaucoup.", "default": false },
     { "key": "still_here", "type": "toggle", "group": "Lecteur", "label": "Ne pas s'interrompre", "description": "Évite la question « Voulez-vous continuer ? ».", "default": true },
     { "key": "hide_end_cards", "type": "toggle", "group": "Lecteur", "label": "Masquer les vignettes de fin", "default": false },
     { "key": "focus", "type": "toggle", "group": "Pages", "label": "Mode concentration", "description": "Sans suggestions, commentaires ni vignettes de fin (Alt+J).", "default": false },

@@ -8,6 +8,7 @@ mod db;
 mod dialogs;
 mod extensions_page;
 mod downloads;
+mod media_session;
 mod find;
 mod groups;
 mod home_page;
@@ -638,6 +639,8 @@ pub struct Browser {
     favicon_colors: HashMap<String, Option<u32>>,
     bar: bookmarks_bar::BarState,
     page_dialog: Option<dialogs::PageDialog>,
+    /// Vidéos demandées au nom du compte YouTube de l'utilisateur.
+    media_session: media_session::MediaSessionState,
     rename_bookmark: Option<dialogs::RenameBookmark>,
     inspector: Option<inspector::Inspector>,
     inspector_drag: bool,
@@ -1012,6 +1015,7 @@ impl Browser {
             favicon_colors: HashMap::new(),
             bar: bookmarks_bar::BarState::default(),
             page_dialog: None,
+            media_session: media_session::MediaSessionState::default(),
             rename_bookmark: None,
             inspector: None,
             inspector_drag: false,
@@ -1555,6 +1559,7 @@ impl Browser {
         self.adblock_rules = None;
         // Les demandes en attente partent avec l'ancien moteur.
         self.permission_prompts.clear();
+        self.media_session = media_session::MediaSessionState::default();
         self.permission_rect.set(None);
         self.extensions.runtime_ids.clear();
         self.extensions.open_popup = None;
@@ -1838,6 +1843,7 @@ impl Browser {
             && self.install.is_none()
             && self.page_dialog.is_none()
             && self.rename_bookmark.is_none()
+            && !self.media_session.is_asking()
             && self.engine_ready()
             && self.tabs.get(self.active).is_some_and(|tab| tab.is_web() && tab.crashed.is_none())
     }
@@ -2198,6 +2204,7 @@ impl Browser {
             EngineMsg::ScreenshotResult { request, result } => {
                 self.on_engine_result(request, result, window, cx)
             },
+            EngineMsg::Cookies { request, result } => self.on_media_cookies(request, result, window, cx),
             EngineMsg::PermissionRequest { id, request, origin, kind } => {
                 self.on_permission_request(id, request, origin, kind, cx);
             },

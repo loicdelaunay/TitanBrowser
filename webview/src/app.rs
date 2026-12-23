@@ -18,7 +18,7 @@ use titanfox_host::config::Config;
 use titanfox_host::ipc::{self, Outbox};
 use titanfox_host::{platform, shortcuts};
 use titanfox_ipc::{
-    DarkModeConfig, ENGINE_TAB_ID_BASE, EngineMsg, LoadState, PerformanceConfig, PopupLevel, PrivacyConfig,
+    Cookie, DarkModeConfig, ENGINE_TAB_ID_BASE, EngineMsg, LoadState, PerformanceConfig, PopupLevel, PrivacyConfig,
     Rect, ShellMsg, Shortcut, TabId, TabStat, TrackingLevel,
 };
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
@@ -1191,6 +1191,58 @@ fn cookie_header(list: &ICoreWebView2CookieList) -> String {
         }
     }
     parts.join("; ")
+}
+
+/// Lit les cookies de l'adresse `url` et les remet à `done`.
+fn read_cookies(core: &ICoreWebView2, url: &str, done: impl Fn(Result<Vec<Cookie>, String>) + 'static) -> Result<(), String> {
+    let handler = GetCookiesCompletedHandler::create(Box::new(move |result, list| {
+        done(match (result, list) {
+            (Ok(()), Some(list)) => Ok(cookies(&list)),
+            (Err(error), _) => Err(format!("cookies illisibles : {error}")),
+            (Ok(()), None) => Err("cookies illisibles".into()),
+        });
+        Ok(())
+    }));
+    // SAFETY: appels COM sur une WebView vivante, depuis son fil.
+    let started = unsafe {
+        core.cast::<ICoreWebView2_2>()
+            .and_then(|core2| core2.CookieManager())
+            .and_then(|manager| manager.GetCookies(&HSTRING::from(url), &handler))
+    };
+    started.map_err(|error| format!("cookies illisibles : {error}"))
+}
+
+/// Cookies d'une liste de WebView2.
+fn cookies(list: &ICoreWebView2CookieList) -> Vec<Cookie> {
+    let mut count = 0u32;
+    // SAFETY: lecture d'une liste COM valide pendant le rappel ; chaque texte
+    // reçu est libéré par `take_pwstr`.
+    unsafe {
+        let _ = list.Count(&mut count);
+        (0..count)
+            .filter_map(|index| {
+                let cookie = list.GetValueAtIndex(index).ok()?;
+                let (mut name, mut value) = (PWSTR::null(), PWSTR::null());
+                let (mut domain, mut path) = (PWSTR::null(), PWSTR::null());
+                let (mut secure, mut http_only, mut session) = (BOOL::default(), BOOL::default(), BOOL::default());
+                let mut expires = 0f64;
+                cookie.Name(&mut name).ok()?;
+                let name = take_pwstr(name);
+                cookie.Value(&mut value).ok()?;
+                let value = take_pwstr(value).into();
+                cookie.Domain(&mut domain).ok()?;
+                let domain = take_pwstr(domain);
+                cookie.Path(&mut path).ok()?;
+                let path = take_pwstr(path);
+                let _ = cookie.IsSecure(&mut secure);
+                let _ = cookie.IsHttpOnly(&mut http_only);
+                let _ = cookie.IsSession(&mut session);
+                let _ = cookie.Expires(&mut expires);
+                let expires = (!session.as_bool() && expires > 0.).then_some(expires as i64);
+                Some(Cookie { name, value, domain, path, secure: secure.as_bool(), http_only: http_only.as_bool(), expires })
+            })
+            .collect()
+    }
 }
 
 /// Titre du document affiché.
@@ -3709,6 +3761,19 @@ impl Engine {
                     let result = Err(format!("onglet {id} absent du moteur"));
                     self.shared.send(&EngineMsg::EvalResult { request, result });
                 },
+            },
+            ShellMsg::ReadCookies { id, request, origin } => {
+                let started = match self.tabs.get(&id) {
+                    Some(tab) if titanfox_ipc::same_origin(&source(&tab.core), &origin) => {
+                        let shared = self.shared.clone();
+                        read_cookies(&tab.core, &origin, move |result| shared.send(&EngineMsg::Cookies { request, result }))
+                    },
+                    Some(_) => Err("la page a changé de site".to_owned()),
+                    None => Err(format!("onglet {id} absent du moteur")),
+                };
+                if let Err(error) = started {
+                    self.shared.send(&EngineMsg::Cookies { request, result: Err(error) });
+                }
             },
             ShellMsg::Screenshot { id, request } => {
                 let result = match self.tabs.get(&id) {

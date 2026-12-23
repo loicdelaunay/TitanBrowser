@@ -665,6 +665,13 @@ impl State {
                     self.emit(EngineMsg::EvalResult { request, result: Err(format!("onglet {id} absent du moteur")) });
                 }
             },
+            ShellMsg::ReadCookies { id, request, origin } => match self.pages.get(&id).map(|page| page.view.webview()) {
+                Some(webview) if titanfox_ipc::same_origin(&page_url(&webview), &origin) => {
+                    capture::read_cookies(&webview, &origin, request, self.shared.emit.clone());
+                },
+                Some(_) => self.emit(EngineMsg::Cookies { request, result: Err("la page a changé de site".into()) }),
+                None => self.emit(EngineMsg::Cookies { request, result: Err(format!("onglet {id} absent du moteur")) }),
+            },
             ShellMsg::Screenshot { id, request } => match self.pages.get(&id) {
                 Some(page) => capture::screenshot(&page.view.webview(), request, self.shared.emit.clone()),
                 None => {

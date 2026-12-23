@@ -33,7 +33,8 @@ pub enum Action {
     OpenTab(String),
     Toast(String),
     /// Vidéos des sites (`titan.media`) : le navigateur répond avec [`Reply::script`].
-    Media { ask: MediaAsk, reply: Reply },
+    /// `addon` : celui qui demande.
+    Media { addon: String, ask: MediaAsk, reply: Reply },
     /// Message refusé ou sans suite.
     Ignore,
 }
@@ -43,11 +44,18 @@ pub enum Action {
 pub enum MediaAsk {
     /// Outils prêts ? Avancement de leur installation.
     Status,
-    /// Qualités proposées.
-    Info { url: String },
-    /// `value` : la demande, à vérifier par le gestionnaire de téléchargements.
+    /// Qualités proposées. `session` : au nom du compte de l'utilisateur, si
+    /// celui-ci l'accepte (au navigateur de le lui demander).
+    Info { url: String, session: bool },
+    /// `value` : la demande, à vérifier par le gestionnaire de téléchargements ;
+    /// `value.session` comme ci-dessus.
     Download { url: String, value: Value },
 }
+
+/// Réglage (`toggle`) par lequel un addon qui a la permission `media` peut
+/// utiliser le compte de l'utilisateur sans le redemander à chaque vidéo. Une
+/// page ne peut que le couper : l'activer se fait dans l'interface de TitanFox.
+pub const SESSION_ALWAYS: &str = "session_always";
 
 /// De quoi répondre plus tard à la page.
 #[derive(Clone, Debug)]
@@ -59,6 +67,11 @@ pub struct Reply {
 impl Reply {
     pub fn script(&self, result: Result<Value, String>) -> String {
         answer(&self.door, self.n, result.map_err(anyhow::Error::msg))
+    }
+
+    /// Refus que l'addon peut reconnaître à son `code` (`error.code`).
+    pub fn refusal(&self, reason: &str, code: &str) -> String {
+        call(&self.door, &json!({ "n": self.n, "error": reason, "code": code }))
     }
 }
 
@@ -111,6 +124,9 @@ impl Registry {
             "set" => reply(storage.set(&message.a, &message.key, message.value).map(|()| Value::Null)),
             "setting" => {
                 let known = manifest.settings.iter().find(|setting| setting.key == message.key);
+                if message.key == SESSION_ALWAYS && message.value != Value::Bool(false) {
+                    return Action::Ignore;
+                }
                 match known.and_then(|setting| setting.accept(&message.value)) {
                     Some(value) => Action::SaveSetting { addon: message.a, key: message.key, value },
                     None => Action::Ignore,
@@ -135,10 +151,10 @@ impl Registry {
                     "media_status" => MediaAsk::Status,
                     // Un addon ne télécharge que sur les sites où il agit.
                     _ if !manifest.runs_on(&message.url) => return reply(Err(anyhow::anyhow!("adresse hors des sites de l'addon"))),
-                    "media_info" => MediaAsk::Info { url: message.url },
+                    "media_info" => MediaAsk::Info { url: message.url, session: message.value["session"] == true },
                     _ => MediaAsk::Download { url: message.url, value: message.value },
                 };
-                Action::Media { ask, reply: Reply { door: active.door.clone(), n: message.n } }
+                Action::Media { addon: message.a, ask, reply: Reply { door: active.door.clone(), n: message.n } }
             },
             _ => Action::Ignore,
         }
@@ -342,11 +358,40 @@ mod tests {
             registry.handle("https://a.fr/", &message(registry, json!({ "m": "media_download", "url": url, "value": { "x": 1 } })), &storage)
         };
         let allowed = make(json!(["media"]));
-        let Action::Media { ask: MediaAsk::Download { url, value }, reply } = ask(&allowed, "https://a.fr/v") else { panic!("demande attendue") };
+        let Action::Media { ask: MediaAsk::Download { url, value }, reply, .. } = ask(&allowed, "https://a.fr/v") else { panic!("demande attendue") };
         assert_eq!((url.as_str(), value), ("https://a.fr/v", json!({ "x": 1 })));
         assert!(reply.script(Err("raison".into())).contains("raison"));
+        assert!(reply.refusal("raison", "account").contains(r#""code":"account""#));
         assert!(matches!(ask(&allowed, "https://ailleurs.fr/v"), Action::Reply(script) if script.contains("hors des sites")));
         assert!(matches!(ask(&make(json!([])), "https://a.fr/v"), Action::Reply(script) if script.contains("permissions")));
+    }
+
+    #[test]
+    fn a_page_cannot_allow_the_session_for_good() {
+        let manifest = json!({ "id": "essai", "name": "E", "version": "1", "permissions": ["media"], "pages": [{ "matches": ["https://a.fr/*"] }],
+            "settings": [{ "key": SESSION_ALWAYS, "type": "toggle", "label": "Toujours", "default": false }] });
+        let addon = Addon::new(&manifest.to_string(), crate::Origin::User, None, |_| bail!("absent")).unwrap();
+        let mut states = States::new();
+        let context = || Context { platform: "windows".into(), app: false, private: false };
+        let registry = Registry::new(std::slice::from_ref(&addon), &states, context(), None);
+        let storage = Storage::new(Path::new("absent"));
+        let send = |extra: Value| registry.handle("https://a.fr/", &message(&registry, extra), &storage);
+        for value in [json!(true), json!("true"), json!(1)] {
+            assert!(matches!(send(json!({ "m": "setting", "key": SESSION_ALWAYS, "value": value })), Action::Ignore));
+        }
+        assert!(matches!(send(json!({ "m": "setting", "key": SESSION_ALWAYS, "value": false })), Action::SaveSetting { .. }));
+        // Demandée vidéo par vidéo, elle est signalée au navigateur, qui décide.
+        let ask = |value: Value| match send(json!({ "m": "media_info", "url": "https://a.fr/v", "value": value })) {
+            Action::Media { addon, ask: MediaAsk::Info { session, .. }, .. } => (addon, session),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(ask(json!({ "session": true })), ("essai".to_owned(), true));
+        assert_eq!(ask(Value::Null), ("essai".to_owned(), false));
+
+        assert!(!registry.session_always("essai"));
+        states.entry("essai".into()).or_default().settings.insert(SESSION_ALWAYS.into(), json!(true));
+        let registry = Registry::new(&[addon], &states, context(), None);
+        assert!(registry.session_always("essai") && !registry.session_always("autre"));
     }
 
     #[test]

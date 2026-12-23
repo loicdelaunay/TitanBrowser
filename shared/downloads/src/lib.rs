@@ -11,6 +11,8 @@ mod http;
 #[cfg(not(target_os = "android"))]
 mod media;
 mod names;
+#[cfg(not(target_os = "android"))]
+mod session;
 mod state;
 #[cfg(not(target_os = "android"))]
 mod tools;
@@ -27,7 +29,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 #[cfg(not(target_os = "android"))]
-pub use crate::media::{Compression, MediaRequest, Output};
+pub use crate::media::{Compression, MediaRequest, Output, wants_account};
+#[cfg(not(target_os = "android"))]
+pub use crate::session::{Cookie, Session};
 /// Sans objet sur Android.
 #[cfg(target_os = "android")]
 pub type MediaRequest = serde_json::Value;
@@ -139,6 +143,9 @@ pub(crate) struct JobData {
     pub created_at: i64,
     pub request: HttpRequest,
     pub media: Option<MediaRequest>,
+    /// Session prêtée par l'utilisateur : en mémoire seulement, jamais enregistrée.
+    #[cfg(not(target_os = "android"))]
+    pub session: Option<Session>,
     pub stage: Option<Stage>,
     pub torrent: Option<torrent::TorrentData>,
     /// Octets reçus (torrents ; pour HTTP on additionne les segments).
@@ -168,6 +175,8 @@ impl JobData {
             created_at: now_unix(),
             request: HttpRequest::default(),
             media: None,
+            #[cfg(not(target_os = "android"))]
+            session: None,
             stage: None,
             torrent: None,
             received: 0,
@@ -216,6 +225,8 @@ pub(crate) struct Inner {
     engine: Mutex<Option<torrent::Engine>>,
     #[cfg(not(target_os = "android"))]
     tools: tools::Installer,
+    #[cfg(not(target_os = "android"))]
+    analyses: media::Analyses,
 }
 
 /// Gestionnaire de téléchargements (clonable, partageable entre threads).
@@ -229,6 +240,8 @@ impl Manager {
     /// les téléchargements qui étaient en cours ou en attente.
     pub fn new(state_dir: PathBuf, default_dir: PathBuf) -> Self {
         let saved = state::load(&state_dir).unwrap_or_default();
+        #[cfg(not(target_os = "android"))]
+        session::clean(&state_dir);
         let mut jobs = Vec::new();
         let mut max_id = 0;
         for s in saved.downloads {
@@ -238,6 +251,8 @@ impl Manager {
         let inner = Arc::new(Inner {
             #[cfg(not(target_os = "android"))]
             tools: tools::Installer::new(&state_dir),
+            #[cfg(not(target_os = "android"))]
+            analyses: media::Analyses::default(),
             state_dir,
             config: Mutex::new(Config { default_dir, max_segments: 8, max_concurrent: 3 }),
             jobs: Mutex::new(jobs),
@@ -344,26 +359,28 @@ impl Manager {
     }
 
     /// Qualités proposées pour une vidéo. Bloquant ; installe les outils la première fois.
+    /// `session` : demandées au nom du compte de l'utilisateur, avec son accord.
+    /// Un refus qu'un compte peut lever est reconnu par [`wants_account`].
     #[cfg(not(target_os = "android"))]
-    pub fn media_info(&self, url: &str) -> Result<serde_json::Value, String> {
+    pub fn media_info(&self, url: &str, session: Option<&Session>) -> Result<serde_json::Value, String> {
         if !url::Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https")) {
             return Err("adresse de vidéo refusée".into());
         }
-        let tools = self.inner.tools.ensure(false)?;
-        media::probe(&tools, url).or_else(|reason| {
-            // Les sites changent : une version plus récente de yt-dlp répare souvent.
-            let newer = if media::is_final(&reason) { None } else { self.inner.tools.ensure(true).ok() };
-            newer.filter(|newer| newer.version != tools.version).map_or(Err(reason), |newer| media::probe(&newer, url))
-        })
+        media::analyse(&self.inner, url, session)
     }
 
-    /// Ajoute une vidéo ou une musique à convertir.
+    /// Ajoute une vidéo ou une musique à convertir. `session` : nécessaire si
+    /// la demande la prévoit ([`MediaRequest::session`]), ignorée sinon.
     #[cfg(not(target_os = "android"))]
-    pub fn add_media(&self, request: MediaRequest) -> Result<DownloadId, String> {
+    pub fn add_media(&self, request: MediaRequest, session: Option<Session>) -> Result<DownloadId, String> {
         request.check()?;
+        if request.session && session.is_none() {
+            return Err(media::NO_SESSION.into());
+        }
         let id = self.inner.next_id.fetch_add(1, Ordering::SeqCst);
         let mut data = JobData::new(request.url.clone(), request.file_name(&request.title), State::Queued);
         data.resumable = true;
+        data.session = session.filter(|_| request.session);
         data.media = Some(request);
         lock(&self.inner.jobs).push(Arc::new(Job { id, kind: Kind::Media, data: Mutex::new(data) }));
         self.inner.dirty.store(true, Ordering::SeqCst);
@@ -455,6 +472,10 @@ impl Manager {
                 drop(d);
             }
             Kind::Media => {
+                #[cfg(not(target_os = "android"))]
+                {
+                    d.session = None;
+                }
                 if d.state == State::Completed {
                     if delete_files {
                         let _ = fs::remove_file(&d.path);
@@ -529,7 +550,14 @@ impl Manager {
             lock(&job.data).stop_run();
         }
         let deadline = Instant::now() + Duration::from_millis(1500);
-        while Instant::now() < deadline && jobs.iter().any(|j| lock(&j.data).workers > 0) {
+        let busy = || {
+            #[cfg(not(target_os = "android"))]
+            if inner.analyses.running() {
+                return true;
+            }
+            jobs.iter().any(|j| lock(&j.data).workers > 0)
+        };
+        while Instant::now() < deadline && busy() {
             thread::sleep(Duration::from_millis(20));
         }
         let engine = lock(&inner.engine).take();
