@@ -149,7 +149,8 @@ impl Sessions {
 
 /// Contexte d'un appel d'outil.
 pub struct Ctx<'a> {
-    /// Partagé : un outil qui dure (enregistrement vidéo) en garde un clone.
+    /// Partagé : un outil qui dure (enregistrement vidéo), ou une commande qu'un
+    /// dialogue bloque, en garde un clone dans son propre thread.
     pub backend: &'a Arc<dyn Backend>,
     pub sessions: &'a Sessions,
     pub access: Access,

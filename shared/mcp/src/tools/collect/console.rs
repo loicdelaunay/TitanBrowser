@@ -146,6 +146,30 @@ impl Store {
     }
 }
 
+/// Erreurs montrées avec la réponse d'un outil.
+const MAX_ERRORS: usize = 10;
+
+impl Store {
+    pub fn last_id(&self) -> u64 {
+        self.last_id
+    }
+
+    /// Erreurs arrivées après le message `id`, telles qu'un outil les signale.
+    pub fn errors_after(&self, id: u64) -> Option<String> {
+        let errors: Vec<_> = self.messages.iter().filter(|message| message.id > id && message.kind == "error").collect();
+        let groups: Vec<_> = errors.chunk_by(|a, b| a.repeats(b)).collect();
+        if groups.is_empty() {
+            return None;
+        }
+        let mut lines = vec!["## Console errors during this call".to_owned()];
+        lines.extend(groups.iter().take(MAX_ERRORS).map(|group| group[0].line(group.len(), false)));
+        if groups.len() > MAX_ERRORS {
+            lines.push(format!("{} more not shown. Call list_console_messages to list them.", groups.len() - MAX_ERRORS));
+        }
+        Some(lines.join("\n"))
+    }
+}
+
 fn message(navigation: u32, session: Option<&str>, kind: String) -> Message {
     Message {
         id: 0,
