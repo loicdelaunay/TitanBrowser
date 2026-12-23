@@ -1,7 +1,7 @@
 // Sonde temporaire : dialogues et onglets cachés sous un vrai WebView2.
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import http from 'node:http'; import fs from 'node:fs'; import path from 'node:path'; import os from 'node:os';
-export async function sonde(exe, out) {
+export async function sonde(exe, out, which) {
   const PORT = 47811, DEV = 47813, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const t0 = Date.now(); const log = (...a) => console.log(`[${((Date.now() - t0) / 1000).toFixed(2)}]`, ...a.map((x) => typeof x === 'string' ? x : JSON.stringify(x)));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-'));
@@ -25,27 +25,20 @@ export async function sonde(exe, out) {
     ws.onmessage = (m) => { const d = JSON.parse(m.data); if (d.id) { wait.get(d.id)?.(d); } else if (/ialog/.test(d.method)) log('   brut événement', d.method, d.params); };
     return { close: () => ws.close(), cmd: (method, params = {}, ms = 4000) => { const id = ++k; ws.send(JSON.stringify({ id, method, params })); return Promise.race([new Promise((r) => wait.set(id, (d) => r(d.result ?? d.error))), sleep(ms).then(() => 'SANS RÉPONSE')]).then((r) => { log(`   brut ${method} →`, JSON.stringify(r).slice(0, 160)); return r; }); } };
   };
-  log('=== A : page au premier plan, suivie');
-  const a = num(await tool('new_page', { url: `${base}/A` })); let s = await tool('take_snapshot', { pageId: a });
-  await tool('click', { pageId: a, uid: uid(s, 'Simple') }); await etat(a);
-  await tool('click', { pageId: a, uid: uid(s, 'Confirmer') }); await sleep(900); await tool('handle_dialog', { pageId: a, action: 'accept' }); await etat(a);
-  log('=== A2 : réponse immédiate'); await tool('click', { pageId: a, uid: uid(s, 'Confirmer') }); await tool('handle_dialog', { pageId: a, action: 'dismiss' }); await etat(a);
-  log('=== B : script avec dialogue'); await tool('evaluate_script', { pageId: a, function: '() => confirm("Encore ?")' }); await etat(a);
-  log('=== C : onglet caché'); const c = num(await tool('new_page', { url: `${base}/C` })); await tool('list_pages'); await etat(a);
-  s = await tool('take_snapshot', { pageId: a }); await tool('click', { pageId: a, uid: uid(s, 'Simple') }); await etat(a);
-  await tool('take_screenshot', { pageId: a, filePath: path.join(path.resolve(out), 'cachee.png') });
-  log('=== D : brut sur l’onglet caché'); let w = await raw('/A');
-  if (w) {
-    const e = () => w.cmd('Runtime.evaluate', { expression: '[etat.textContent,document.visibilityState,document.hasFocus(),innerWidth,innerHeight].join()', returnByValue: true });
-    await e(); const box = await w.cmd('Runtime.evaluate', { expression: '(({x,y,width,height})=>[x+width/2,y+height/2])(s.getBoundingClientRect())', returnByValue: true }); const [x, y] = box.result.value;
-    await w.cmd('Runtime.evaluate', { expression: 'etat.textContent="remis"' });
-    const click = async () => { for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await w.cmd('Input.dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: type === 'mouseMoved' ? 0 : 1 }); };
-    await click(); await e(); await w.cmd('Emulation.setFocusEmulationEnabled', { enabled: true }); await click(); await e(); await w.cmd('Page.bringToFront'); await click(); await e(); w.close();
+  const a = num(await tool('new_page', { url: `${base}/A` })); const c = num(await tool('new_page', { url: `${base}/C` }));
+  log(`=== scénario ${which}`);
+  if (which === 'devant') await tool('select_page', { pageId: a, bringToFront: true });
+  if (which === 'activer') await tool('activate_tab', { id: a });
+  if (which === 'fermer') await tool('close_page', { pageId: c });
+  if (which === 'libre') { await tool('open_tab', { url: `${base}/L` }); await sleep(1500); await tool('list_tabs'); await tool('activate_tab', { id: c }); }
+  await sleep(700); const t = Date.now(); await tool('list_pages'); await etat(which === 'libre' ? c : a);
+  if (Date.now() - t > 8000) {
+    const cdb = 'C:/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe'; log('figé ; cdb présent :', fs.existsSync(cdb));
+    for (const name of ['titanfox-webview.exe', 'titanfox.exe']) {
+      const pids = execFileSync('tasklist', ['/FI', `IMAGENAME eq ${name}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8' }).split('\n').map((l) => l.split('","')[1]).filter(Boolean);
+      for (const pid of pids) { try { console.log(`--- piles ${name} ${pid}\n` + execFileSync(cdb, ['-pv', '-p', pid, '-y', `${process.cwd()}\\version\\pdb;srv*https://msdl.microsoft.com/download/symbols`, '-c', '~0k 45;~*k 6;qd'], { encoding: 'utf8', timeout: 90000 }).slice(-9000)); } catch (e) { console.log('cdb', String(e).slice(0, 400), String(e.stdout ?? '').slice(-6000)); } }
+    }
   }
-  log('=== E : revenu au premier plan'); await tool('select_page', { pageId: a, bringToFront: true }); await sleep(500); await etat(a);
-  s = await tool('take_snapshot', { pageId: a }); await tool('click', { pageId: a, uid: uid(s, 'Confirmer') }); await tool('handle_dialog', { pageId: a, action: 'accept' }); await etat(a);
-  await tool('evaluate_script', { pageId: a, function: '() => confirm("Encore ?")' }); await etat(a);
-  log('=== F : dialogue dans la page cachée'); await tool('evaluate_script', { pageId: c, function: '() => confirm("Caché ?")' }); await etat(c);
   for (const f of ['shell.log', 'webview.log']) { try { console.log(`--- ${f}\n` + fs.readFileSync(path.join(dir, 'logs', f), 'utf8').slice(-3500)); } catch (e) { console.log(String(e)); } }
-  child.kill(); process.exit(0);
+  child.kill(); try { execFileSync('taskkill', ['/F', '/IM', 'titanfox-webview.exe']); } catch {} await sleep(1500);
 }

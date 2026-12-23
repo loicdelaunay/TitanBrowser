@@ -38,6 +38,7 @@ jobs:
           run=$(tr -d '[:space:]' < tools/captures/version.txt)
           if [ -n "$run" ]; then
             gh run download "$run" -n TitanFox-windows-x64 -D version/TitanFox
+            gh run download "$run" -n symboles-windows -D version/pdb
           else
             gh release download -p TitanFox-windows-x64.zip
             7z x TitanFox-windows-x64.zip -oversion > /dev/null

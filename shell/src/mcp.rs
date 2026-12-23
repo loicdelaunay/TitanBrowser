@@ -17,7 +17,7 @@ use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui::{App, Global, WindowHandle, WindowId};
 use serde_json::{Value, json};
-use titanfox_ipc::TabId;
+use titanfox_ipc::{ENGINE_TAB_ID_BASE, TabId};
 use titanfox_mcp::http::{self, Running};
 use titanfox_mcp::protocol::Server;
 use titanfox_mcp::{Backend, KeyStore, PageId, Sessions, stdio};
@@ -37,8 +37,26 @@ pub enum Call {
 /// Les pages des fenêtres au-delà de la première sont numérotées à partir de
 /// `rang × WINDOW_STEP`, pour rester uniques.
 const WINDOW_STEP: u64 = 1_000_000;
+/// Dans une fenêtre, les onglets ouverts par une page (numérotés par le
+/// moteur à partir de `ENGINE_TAB_ID_BASE`) commencent ici.
+const ENGINE_STEP: u64 = WINDOW_STEP / 2;
 /// Au-delà de ce silence, un nouvel appel est annoncé à l'utilisateur.
 const QUIET: Duration = Duration::from_secs(600);
+
+/// Numéro d'une page, d'après le rang de sa fenêtre et son onglet.
+fn number_of(rank: u64, tab: TabId) -> PageId {
+    rank * WINDOW_STEP + if tab >= ENGINE_TAB_ID_BASE { ENGINE_STEP + (tab - ENGINE_TAB_ID_BASE) } else { tab }
+}
+
+/// Rang de la fenêtre et onglet d'une page. Les anciens outils donnent
+/// l'identifiant de l'onglet tel quel, dans la première fenêtre.
+fn tab_of(page: PageId) -> (u64, TabId) {
+    if page >= ENGINE_TAB_ID_BASE {
+        return (0, page);
+    }
+    let (rank, tab) = (page / WINDOW_STEP, page % WINDOW_STEP);
+    (rank, if tab >= ENGINE_STEP { ENGINE_TAB_ID_BASE + (tab - ENGINE_STEP) } else { tab })
+}
 
 struct ShellBackend {
     calls: UnboundedSender<Call>,
@@ -220,7 +238,7 @@ impl McpHub {
     }
 
     fn page_id(&self, window: WindowId, tab: TabId) -> Option<PageId> {
-        self.ranks.get(&window).map(|rank| rank * WINDOW_STEP + tab)
+        self.ranks.get(&window).map(|rank| number_of(*rank, tab))
     }
 }
 
@@ -274,10 +292,10 @@ fn windows(cx: &mut App) -> Vec<(u64, WindowHandle<Browser>)> {
 
 /// Fenêtre et onglet d'une page.
 fn find(page: PageId, cx: &mut App) -> Result<(WindowHandle<Browser>, TabId), String> {
-    let tab = page % WINDOW_STEP;
+    let (wanted, tab) = tab_of(page);
     windows(cx)
         .into_iter()
-        .find(|(rank, window)| *rank == page / WINDOW_STEP && window.read(cx).is_ok_and(|browser| browser.has_tab(tab)))
+        .find(|(rank, window)| *rank == wanted && window.read(cx).is_ok_and(|browser| browser.has_tab(tab)))
         .map(|(_, window)| (window, tab))
         .ok_or_else(|| format!("page {page} introuvable : voir list_pages"))
 }
@@ -292,7 +310,7 @@ fn pages(cx: &mut App) -> Vec<Value> {
     for (rank, window) in windows {
         if let Ok(browser) = window.read(cx) {
             pages.extend(browser.mcp_pages().into_iter().map(|mut page| {
-                page["id"] = json!(rank * WINDOW_STEP + page["id"].as_u64().unwrap_or_default());
+                page["id"] = json!(number_of(rank, page["id"].as_u64().unwrap_or_default()));
                 page["selected"] = json!(page["selected"] == true && Some(rank) == front);
                 page
             }));
@@ -370,7 +388,7 @@ fn browser_call(command: &str, args: Value, reply: Reply, cx: &mut App) {
     let rank = cx.global::<McpHub>().ranks.get(&window.window_id()).copied().unwrap_or_default();
     let command = command.to_owned();
     let failed = reply.clone();
-    let done = window.update(cx, |browser, window, cx| browser.mcp_browser(&command, tab, args, rank * WINDOW_STEP, reply, window, cx));
+    let done = window.update(cx, |browser, window, cx| browser.mcp_browser(&command, tab, args, &|tab| number_of(rank, tab), reply, window, cx));
     if done.is_err() {
         let _ = failed.send(Err("la fenêtre se ferme".into()));
     }
@@ -388,7 +406,7 @@ fn open_private(args: Value, reply: Reply, cx: &mut App) {
                 let rank = cx.global::<McpHub>().ranks.get(&window.window_id()).copied().unwrap_or_default();
                 let page = window.read(cx).ok().and_then(|browser| browser.mcp_pages().into_iter().next());
                 page.map(|mut page| {
-                    let id = rank * WINDOW_STEP + page["id"].as_u64().unwrap_or_default();
+                    let id = number_of(rank, page["id"].as_u64().unwrap_or_default());
                     page["id"] = json!(id);
                     cx.global_mut::<McpHub>().selected = Some(id);
                     page
@@ -487,6 +505,20 @@ pub mod setup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_tab_has_its_own_page_number() {
+        let mut seen = std::collections::HashSet::new();
+        for rank in 0..3 {
+            for tab in [1, 2, 499_999, ENGINE_TAB_ID_BASE, ENGINE_TAB_ID_BASE + 3] {
+                let page = number_of(rank, tab);
+                assert_eq!(tab_of(page), (rank, tab));
+                assert!(seen.insert(page));
+            }
+        }
+        assert_eq!(number_of(0, 7), 7);
+        assert_eq!(tab_of(ENGINE_TAB_ID_BASE + 2), (0, ENGINE_TAB_ID_BASE + 2), "identifiant donné par list_tabs");
+    }
 
     #[test]
     fn own_tools_are_described_unless_hidden() {

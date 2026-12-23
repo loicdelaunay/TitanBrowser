@@ -203,10 +203,10 @@ impl Browser {
     }
 
     /// Commande du serveur MCP pour l'onglet `id` de cette fenêtre (l'onglet
-    /// visé, ou celui qui était sélectionné). `base` : numéro de la première
-    /// page de la fenêtre.
+    /// visé, ou celui qui était sélectionné). `number` : numéro de page d'un
+    /// onglet.
     #[allow(clippy::too_many_arguments)]
-    pub fn mcp_browser(&mut self, command: &str, id: TabId, mut args: Value, base: u64, reply: Reply, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn mcp_browser(&mut self, command: &str, id: TabId, mut args: Value, number: &dyn Fn(TabId) -> u64, reply: Reply, window: &mut Window, cx: &mut Context<Self>) {
         // Les anciens outils prennent l'onglet affiché quand « id » manque.
         if args.get("id").is_some_and(|id| !id.is_null()) {
             args["id"] = json!(id);
@@ -235,7 +235,7 @@ impl Browser {
                 let result = self.mcp_now(command, id, &args, window, cx).map(|mut value| {
                     // Une page rendue porte son numéro parmi toutes les fenêtres.
                     if command == "new_page" {
-                        value["id"] = json!(base + value["id"].as_u64().unwrap_or_default());
+                        value["id"] = json!(number(value["id"].as_u64().unwrap_or_default()));
                     }
                     value
                 });
