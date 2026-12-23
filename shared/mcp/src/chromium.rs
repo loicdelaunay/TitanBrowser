@@ -290,6 +290,8 @@ pub struct Bench {
 
 impl Bench {
     /// `routes` : chemin → type MIME et corps. Un chemin inconnu donne 404.
+    /// D'autres en-têtes peuvent suivre le type, un par ligne ; `Location`
+    /// fait une redirection.
     pub fn new(devtools: bool, routes: &'static [(&'static str, &'static str, &'static str)]) -> Self {
         let sessions = Arc::<Sessions>::default();
         let backend = Chromium::launch(sessions.clone(), devtools).expect("Chromium");
@@ -345,9 +347,12 @@ fn serve(routes: &'static [(&'static str, &'static str, &'static str)]) -> std::
                     Some((_, mime, body)) => ("200 OK", *mime, *body),
                     None => ("404 Not Found", "text/plain", "introuvable"),
                 };
+                let (mime, more) = mime.split_once('\n').unwrap_or((mime, ""));
+                let status = if more.contains("Location:") { "302 Found" } else { status };
+                let more: String = more.lines().map(|line| format!("{line}\r\n")).collect();
                 let _ = write!(
                     stream,
-                    "HTTP/1.1 {status}\r\nContent-Type: {mime}; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status}\r\nContent-Type: {mime}; charset=utf-8\r\n{more}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
             });

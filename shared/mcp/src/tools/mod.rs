@@ -8,7 +8,7 @@ pub mod measure;
 
 use serde_json::{Map, Value, json};
 
-use crate::ctx::{Backend, CDP_TIMEOUT, Ctx, Output, lock};
+use crate::ctx::{Backend, CDP_TIMEOUT, Ctx, Output, PageId, PageInfo, lock};
 use crate::keys::Access;
 
 pub struct Tool {
@@ -78,6 +78,34 @@ pub fn exists(backend: &dyn Backend, name: &str) -> bool {
     all().any(|tool| tool.name == name) || backend.own_tools().iter().any(|tool| tool["name"] == name)
 }
 
+/// Exécute un outil en suivant la page qu'il vise ([`collect::follow`]), pour
+/// que sa console et ses requêtes soient connues ensuite. Un suivi qui échoue
+/// n'empêche pas l'outil.
+fn following(ctx: &Ctx, tool: &Tool, page: Option<PageInfo>, run: impl FnOnce() -> Result<Output, String>) -> Result<Output, String> {
+    let follow = |page: PageId| {
+        if let Err(error) = collect::follow(ctx, page) {
+            log::debug!("MCP : page {page} non suivie : {error}");
+        }
+    };
+    if tool.name == "new_page" {
+        let before = ctx.pages();
+        let result = run();
+        if let (Ok(before), Ok(after)) = (before, ctx.pages()) {
+            let new = |page: &&PageInfo| page.web && before.iter().all(|other| other.id != page.id);
+            after.iter().filter(new).for_each(|page| follow(page.id));
+        }
+        return result;
+    }
+    // Un outil concurrent passe pendant un dialogue : la page ne répondrait pas.
+    let aimed = !tool.concurrent && tool.name != "close_page" && (tool.params)().iter().any(|(name, _)| name.trim_end_matches('*') == "pageId");
+    let page = page.filter(|page| page.web && aimed).map(|page| page.id);
+    page.into_iter().for_each(follow);
+    let result = run();
+    // Les cadres apparus entre-temps.
+    page.into_iter().for_each(follow);
+    result
+}
+
 const READ_ONLY: &str = "cette clé est en lecture seule : elle ne peut pas utiliser cet outil";
 
 /// Exécute un outil connu ([`exists`]).
@@ -89,9 +117,13 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Result<Output, String> {
         if !available(tool, ctx.backend) {
             return Err(format!("« {name} » n'existe pas avec ce moteur : il faut WebView2 (Windows)"));
         }
-        let state = ctx.page(args).ok().map(|page| ctx.sessions.page(page.id));
+        let page = ctx.page(args).ok();
+        let state = page.as_ref().map(|page| ctx.sessions.page(page.id));
         let _busy = state.as_ref().filter(|_| !tool.concurrent).map(|state| lock(&state.busy));
-        return if ctx.backend.has_cdp() { (tool.run)(ctx, args) } else { lite::run(ctx, name, args) };
+        if !ctx.backend.has_cdp() {
+            return lite::run(ctx, name, args);
+        }
+        return following(ctx, tool, page, || (tool.run)(ctx, args));
     }
     let own = ctx.backend.own_tools();
     let tool = own.iter().find(|tool| tool["name"] == name).ok_or_else(|| format!("outil inconnu : {name}"))?;
