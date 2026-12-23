@@ -5,7 +5,7 @@ page des mises à jour, suivi du détail par sections.
 
 ## 0.5.21 — 2026-12-23
 
-Pilotage par un assistant refait : il s'allume tout de suite, avec une clé par assistant, et offre les outils du serveur MCP de Chrome.
+Pilotage par un assistant refait : il s'allume tout de suite, avec une clé par assistant, et offre les outils du serveur MCP de Chrome. Les favoris se rangent par glisser-déposer jusque dans les dossiers, et YouTube se télécharge avec votre session quand il l'exige.
 
 ### Nouveautés
 - Ordinateur : **clés d'accès pour les assistants** (Réglages › Développeurs). Une clé par assistant, avec ses droits (agir ou seulement lire, fichiers du PC, réseau local), la date de son dernier usage et un bouton pour la révoquer.
