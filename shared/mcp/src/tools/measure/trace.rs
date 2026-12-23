@@ -181,7 +181,7 @@ fn finish(ctx: &Ctx, page: PageId, path: Option<&str>) -> Result<Output, String>
     saved.map_err(|error| format!("{} : {error}", path.display()))?;
 
     let trace = Arc::new(analysis::analyze(&events::read(&raw)?));
-    let mut output = Output::text(format!("Trace arrêtée. Trace brute enregistrée dans {}.\n", path.display()));
+    let mut output = Output::text(format!("The raw trace data was saved to {}.\nThe performance trace has been stopped.\n", path.display()));
     output.push(insights::summary(&trace));
     lock(&state.measure).trace.last = Some(trace);
     Ok(output)

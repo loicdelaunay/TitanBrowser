@@ -118,7 +118,7 @@ fn a_page_is_audited_and_its_screen_restored() {
     let before = value(&bench, page, screen);
 
     let text = bench.call("lighthouse_audit", json!({ "pageId": page, "outputDirPath": dir })).unwrap();
-    has(&text, &["ce n'est pas Lighthouse", "(accessibility)", "(seo)", "(best-practices)", "(agentic-browsing)"]);
+    has(&text, &["not Lighthouse itself", "(accessibility)", "(seo)", "(best-practices)", "(agentic-browsing)"]);
     has(&text, &["- color-contrast [accessibility]", "selector=\"h1\"", "- image-alt [accessibility, seo]", "- meta-description [seo]", "- errors-in-console [best-practices]", "raté"]);
     assert_eq!(value(&bench, page, screen), before);
     assert_eq!(value(&bench, page, "typeof axe"), "undefined", "la page ne voit pas axe-core");
@@ -135,7 +135,7 @@ fn a_page_is_audited_and_its_screen_restored() {
     value(&bench, page, "document.title = 'gardée'");
     let before = value(&bench, page, screen);
     let text = bench.call("lighthouse_audit", json!({ "pageId": page, "mode": "snapshot", "device": "mobile" })).unwrap();
-    has(&text, &["Mode : snapshot", "Appareil : mobile", "- html-has-lang"]);
+    has(&text, &["Mode: snapshot", "Device: mobile", "- html-has-lang"]);
     assert!(!text.contains("http-status-code") && !text.contains("- document-title"), "{text}");
     assert_eq!(value(&bench, page, screen), before);
     assert_eq!(value(&bench, page, "document.title"), "gardée");

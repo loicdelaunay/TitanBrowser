@@ -125,7 +125,7 @@ fn run(ctx: &Ctx, args: &Value) -> Result<Output, String> {
         None => temporary_dir()?,
     };
     let mut text = summary(&report);
-    text += "### Rapports\n";
+    text += "### Reports\n";
     for (name, content) in [("report.json", serde_json::to_string_pretty(&report).unwrap_or_default()), ("report.html", html(&report))] {
         use std::io::Write;
         let path = dir.join(name);
@@ -253,9 +253,9 @@ fn str_of(value: &Value) -> &str {
     value.as_str().unwrap_or_default()
 }
 
-/// Note sur 100, ou « sans objet ».
+/// Note sur 100, ou « n/a ».
 fn percent(score: &Value) -> String {
-    score.as_f64().map_or("sans objet".into(), |score| format!("{:.0}", score * 100.))
+    score.as_f64().map_or("n/a".into(), |score| format!("{:.0}", score * 100.))
 }
 
 fn failed(audit: &Value) -> bool {
@@ -270,30 +270,42 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Nom d'une catégorie dans la réponse, celui de Lighthouse.
+fn category_name(category: &Value) -> &str {
+    match str_of(&category["id"]) {
+        "accessibility" => "Accessibility",
+        "best-practices" => "Best Practices",
+        "seo" => "SEO",
+        _ => str_of(&category["title"]),
+    }
+}
+
+/// Réponse de l'outil, présentée comme celle de Chrome ; elle dit qu'elle
+/// vient d'un autre audit.
 fn summary(report: &Value) -> String {
     let mut text = format!(
-        "## Audit de la page (propre à TitanFox, ce n'est pas Lighthouse)\nMode : {}\nAppareil : {}\nURL : {}\n### Notes\n",
+        "## Lighthouse audit results\nNote: audit made by TitanFox (axe-core and its own checks), scored like Lighthouse but not Lighthouse itself.\nMode: {}\nDevice: {}\nURL: {}\n### Category scores\n",
         str_of(&report["mode"]),
         str_of(&report["device"]),
         str_of(&report["url"])
     );
     for category in list(&report["categories"]) {
-        text += &format!("- {} : {} ({})\n", str_of(&category["title"]), percent(&category["score"]), str_of(&category["id"]));
+        text += &format!("- {}: {} ({})\n", category_name(category), percent(&category["score"]), str_of(&category["id"]));
     }
     let failures: Vec<&Value> = list(&report["audits"]).filter(|audit| failed(audit)).collect();
-    text += &format!("### Vérifications\nRéussies : {}\nÉchouées : {}\nDurée : {} ms\n", passed(report), failures.len(), report["duration"]);
+    text += &format!("### Audit summary\nPassed: {}\nFailed: {}\nTotal timing: {}ms\n", passed(report), failures.len(), report["duration"]);
     if !failures.is_empty() {
-        text += "### Échecs\n";
+        text += "### Failed audits\n";
     }
     for audit in failures {
         let categories: Vec<&str> = list(&audit["categories"]).map(str_of).collect();
-        text += &format!("- {} [{}] : attendu « {} » (score : {})\n  {}\n", str_of(&audit["id"]), categories.join(", "), str_of(&audit["title"]), audit["score"], str_of(&audit["description"]));
+        text += &format!("- {} [{}]: {} (score: {})\n  {}\n", str_of(&audit["id"]), categories.join(", "), str_of(&audit["title"]), audit["score"], str_of(&audit["description"]));
         if let Some(detail) = audit["detail"].as_str() {
-            text += &format!("  Constat : {}\n", one_line(detail));
+            text += &format!("  Found: {}\n", one_line(detail));
         }
         let (shown, total) = (list(&audit["nodes"]).count() as u64, audit["totalNodes"].as_u64().unwrap_or_default());
         if total > 0 {
-            text += &format!("  Éléments ({total}{}) :\n", if total > shown { format!(", dont {shown} montrés") } else { String::new() });
+            text += &format!("  Nodes ({total}{}):\n", if total > shown { format!(", showing {shown}") } else { String::new() });
         }
         for node in list(&audit["nodes"]) {
             // Écrits en JSON : guillemets et espaces ne prêtent pas à confusion.
@@ -363,7 +375,7 @@ mod tests {
             ],
         });
         let text = summary(&report);
-        for part in ["Référencement : 50 (seo)", "Vide : sans objet", "Réussies : 1", "Échouées : 1", "(12, dont 1 montrés)", "deux lignes"] {
+        for part in ["SEO: 50 (seo)", "Vide: n/a", "Passed: 1", "Failed: 1", "(12, showing 1)", "deux lignes"] {
             assert!(text.contains(part), "« {part} » absent de :\n{text}");
         }
         assert!(!html(&report).contains("<script>"));
