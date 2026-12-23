@@ -296,6 +296,7 @@ impl Browser {
         layers.extend(self.render_hover_card(window, cx));
         layers.extend(self.render_page_dialog(cx).map(IntoElement::into_any_element));
         layers.extend(self.render_rename_bookmark_dialog(cx).map(IntoElement::into_any_element));
+        layers.extend(self.render_media_session_dialog(cx).map(IntoElement::into_any_element));
         layers.extend(self.render_install_dialog(window, cx).map(IntoElement::into_any_element));
         layers.extend(self.render_update_toast(window, cx));
         layers.extend(self.render_popup_notice(window, cx));
@@ -1990,7 +1991,11 @@ impl Browser {
             (TabContent::Page(page), _) => panel.child(self.render_page(*page, window, cx)),
             // Un dialogue recouvre la page : le moteur, dessiné au-dessus de
             // la fenêtre, est masqué pendant ce temps.
-            (TabContent::Web, _) if self.install.is_some() || self.page_dialog.is_some() || self.rename_bookmark.is_some() => panel,
+            (TabContent::Web, _)
+                if self.install.is_some() || self.page_dialog.is_some() || self.rename_bookmark.is_some() || self.media_session.is_asking() =>
+            {
+                panel
+            },
             (TabContent::Web, EngineState::Failed(reason)) => panel.child(Self::message_panel(
                 &theme,
                 Icon::Error,

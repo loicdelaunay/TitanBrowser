@@ -27,8 +27,8 @@ async function bridge(folder, app) {
   const { scripts } = JSON.parse((await lines.next()).value);
   let queue = Promise.resolve();
   const actions = [];
-  const send = (page, body, extra) => (queue = queue.then(async () => {
-    child.stdin.write(JSON.stringify({ page, body, info: extra }) + '\n');
+  const send = (page, body, extra, refus) => (queue = queue.then(async () => {
+    child.stdin.write(JSON.stringify({ page, body, info: extra, refus }) + '\n');
     const action = JSON.parse((await lines.next()).value);
     actions.push(action);
     return action;
@@ -371,7 +371,82 @@ async function youtubeDownload() {
   host.close();
 }
 
-try { await Promise.all([runtime(), youtube(), youtubeDownload(), twitch(), youtubeVideos(), github()]); } catch (error) { check('essai mené au bout', false, error.stack); }
+// YouTube exige une connexion : proposer la session, sans jamais l'utiliser sans un clic.
+async function youtubeSession() {
+  const robot = ['le site demande de prouver que vous n\'êtes pas un robot', 'account'];
+  const info = { title: 'Un clip à garder', author: 'La chaîne', duration: 212, audio: null, video: [{ id: '137', label: '1080p', height: 1080, codec: 'H.264', hdr: false, size: 74e6 }] };
+  const routes = (url) => (url.host === 'www.youtube.com' ? html('<title>YouTube</title><body style="margin:0;background:#0f0f0f"><div id="movie_player"><video></video><div class="ytp-right-controls"></div></div>') : null);
+  const start = async (refus) => {
+    const host = await bridge(source('youtube'));
+    const tab = await open(browser, { ...host, send: (url, body) => host.send(url, body, info, refus) }, 'https://www.youtube.com/watch?v=abcdefghijk', routes);
+    const text = () => tab.page.$eval('.tfy-dl-body', (body) => body.textContent);
+    const until = (part) => tab.page.waitForFunction((part) => document.querySelector('.tfy-dl-body')?.textContent.includes(part), part, { timeout: 5000 }).catch(() => {});
+    const sessions = () => host.actions.filter((a) => a.action === 'media' && a.session).length;
+    await tab.page.keyboard.press('Alt+t');
+    return { ...tab, host, text, until, sessions, stop: async () => { await tab.close(); host.close(); } };
+  };
+  const use = '.tfy-dl-go:has-text("Utiliser ma session YouTube")';
+
+  let one = await start({ sans: robot });
+  await one.until('robot');
+  let shown = await one.text();
+  check('Session : raison, risque et proposition', /^Le site demande de prouver/.test(shown) && /au nom de votre compte/.test(shown) && /suspendre/.test(shown) && /ne quitte pas cet ordinateur/.test(shown) && await one.page.$(use), shown);
+  check('Session : rien sans un clic', one.sessions() === 0);
+  if (process.env.CAPTURES) await one.page.screenshot({ path: path.join(process.env.CAPTURES, 'session.png') });
+  await one.page.click(use);
+  await one.page.waitForSelector('.tfy-dl-list button', { timeout: 5000 });
+  await one.page.click('.tfy-dl-go');
+  await one.page.waitForFunction(() => !document.querySelector('.tfy-dl'), null, { timeout: 3000 });
+  const asked = one.host.actions.find((a) => a.asked)?.asked;
+  check('Session : le téléchargement la demande aussi', asked?.value.session === true && asked.value.output.id === '137', asked);
+  await one.page.keyboard.press('Alt+t');
+  await one.page.waitForSelector('.tfy-dl-list button', { timeout: 5000 });
+  check('Session : fenêtre rouverte sans nouveau refus', one.sessions() === 2, one.sessions());
+  await one.stop();
+
+  const again = 'vidéo refusée : le site demande encore de prouver que vous n\'êtes pas un robot, même avec votre session. Réessayez plus tard';
+  one = await start({ sans: robot, avec: [again, ''] });
+  await one.until('robot');
+  await one.page.click(use);
+  await one.until('même avec votre session');
+  await one.page.waitForTimeout(400);
+  shown = await one.text();
+  check('Session : refus persistant dit, sans nouvel essai', shown.includes('même avec votre session') && one.sessions() === 1 && !(await one.page.$(use)), [shown, one.sessions()]);
+  await one.stop();
+
+  one = await start({ sans: robot, avec: ['vous n\'êtes pas connecté à YouTube dans TitanFox', 'signed_out'] });
+  await one.until('robot');
+  await one.page.click(use);
+  await one.until('pas connecté');
+  check('Session : pas connecté', /Connectez-vous sur cette page/.test(await one.text()), await one.text());
+  await one.stop();
+
+  one = await start({ sans: robot, avec: ['votre session n\'a pas été utilisée', 'cancelled'] });
+  await one.until('robot');
+  await one.page.click(use);
+  await one.until('demande une connexion');
+  check('Session : question refusée, proposition gardée', !!(await one.page.$(use)) && one.sessions() === 1, await one.text());
+  // « Toujours » : sans question de l'addon ; la page ne peut pas l'activer elle-même.
+  const door = /"door":"(\w+)"/.exec(one.host.scripts[0])[1];
+  const token = /"token":"(\w+)"/.exec(one.host.scripts[0])[1];
+  const forged = await one.host.send('https://www.youtube.com/', '__tf_addon:' + JSON.stringify({ a: 'youtube', t: token, m: 'setting', key: 'session_always', value: true }));
+  check('Session : « Toujours » ne s\'active pas depuis la page', forged.action === 'ignore', forged);
+  await one.page.keyboard.press('Escape');
+  await one.page.evaluate(([door, settings]) => window[door]({ settings }), [door, { session_always: true, download_button: true }]);
+  const before = one.sessions();
+  await one.page.keyboard.press('Alt+t');
+  await one.until('demande une connexion');
+  check('Session : « Toujours » la demande une seule fois', one.sessions() === before + 1, one.sessions());
+  await one.stop();
+
+  // Navigateur d'avant 0.5.21 : pas de code, le message seul.
+  one = await start({ sans: ['le site demande de prouver que vous n\'êtes pas un robot : réessayez plus tard', ''] });
+  await one.until('robot');
+  check('Session : ancien navigateur, simple message', /^Impossible : /.test(await one.text()) && !(await one.page.$(use)), await one.text());
+  await one.stop();
+}
+
+try { await Promise.all([runtime(), youtube(), youtubeDownload(), youtubeSession(), twitch(), youtubeVideos(), github()]); } catch (error) { check('essai mené au bout', false, error.stack); }
 await browser.close();
 fs.rmSync(temp, { recursive: true, force: true });
 console.log(failures ? `${failures} ÉCHEC(S)` : `Tout va bien (${((Date.now() - started) / 1000).toFixed(1)} s).`);

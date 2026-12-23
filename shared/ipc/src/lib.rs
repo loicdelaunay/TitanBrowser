@@ -454,6 +454,11 @@ pub enum ShellMsg {
     FocusContent,
     /// Vide le cache HTTP.
     ClearCache,
+    /// Cookies que la page de l'onglet enverrait à son site, pour un
+    /// téléchargement que l'utilisateur vient d'autoriser en son nom. Le moteur
+    /// refuse si la page affichée n'est plus de l'origine `origin`.
+    /// Réponse : [`EngineMsg::Cookies`].
+    ReadCookies { id: TabId, request: u64, origin: String },
     /// Exécute du JavaScript dans la page ; réponse : [`EngineMsg::EvalResult`].
     EvalJs { id: TabId, request: u64, script: String },
     /// Capture la page en PNG ; réponse : [`EngineMsg::ScreenshotResult`].
@@ -567,6 +572,30 @@ pub enum ShellMsg {
     /// TitanFox. Le moteur n'écrit rien si la page affichée n'est plus de
     /// l'origine `origin`. `field` : champ annoncé par la page.
     FillPassword { id: TabId, origin: String, field: u32, username: Option<String>, password: Option<Secret> },
+}
+
+/// Cookie d'un site ([`ShellMsg::ReadCookies`]).
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Cookie {
+    pub name: String,
+    pub value: Secret,
+    /// `.exemple.fr` : aussi pour les sous-domaines.
+    pub domain: String,
+    pub path: String,
+    pub secure: bool,
+    pub http_only: bool,
+    /// Secondes Unix ; `None` : jusqu'à la fermeture du navigateur.
+    pub expires: Option<i64>,
+}
+
+/// Deux adresses de la même origine (protocole, nom d'hôte, port) ?
+pub fn same_origin(page: &str, origin: &str) -> bool {
+    let of = |url: &str| {
+        let (scheme, rest) = url.split_once("://")?;
+        let host = rest.split(['/', '?', '#']).next()?;
+        (!host.is_empty()).then(|| format!("{scheme}://{host}").to_ascii_lowercase())
+    };
+    of(page).is_some_and(|page| of(origin) == Some(page))
 }
 
 /// Ressources d'un onglet : celles de son processus de rendu.
@@ -801,6 +830,8 @@ pub enum EngineMsg {
         filename: Option<String>,
         size: Option<u64>,
     },
+    /// Réponse à [`ShellMsg::ReadCookies`].
+    Cookies { request: u64, result: Result<Vec<Cookie>, String> },
     /// Document que ce moteur n'affiche pas (PDF avec Servo).
     OpenPdf { id: TabId, url: String },
     /// Le zoom de la page a changé côté moteur (Ctrl+molette avec WebView2).
@@ -934,6 +965,34 @@ mod tests {
         write_msg(&mut buf, &msg).unwrap();
         let back: EngineMsg = read_msg(&mut io::BufReader::new(&buf[..])).unwrap().unwrap();
         assert_eq!(back, msg);
+    }
+
+    #[test]
+    fn cookies_are_never_shown() {
+        let cookie = Cookie {
+            name: "SID".into(),
+            value: "valeur-secrete".into(),
+            domain: ".exemple.fr".into(),
+            path: "/".into(),
+            secure: true,
+            http_only: true,
+            expires: None,
+        };
+        let msg = EngineMsg::Cookies { request: 1, result: Ok(vec![cookie]) };
+        assert!(!format!("{msg:?}").contains("secrete"));
+        let mut buf = Vec::new();
+        write_msg(&mut buf, &msg).unwrap();
+        assert_eq!(read_msg::<_, EngineMsg>(&mut io::BufReader::new(&buf[..])).unwrap(), Some(msg));
+    }
+
+    #[test]
+    fn origins_are_compared_whole() {
+        let origin = "https://www.exemple.fr/";
+        assert!(same_origin("https://WWW.exemple.fr/a?b#c", origin));
+        for other in ["http://www.exemple.fr/", "https://exemple.fr/", "https://www.exemple.fr.pirate.net/", "https://www.exemple.fr:8443/", "https://a@www.exemple.fr/", "about:blank", ""] {
+            assert!(!same_origin(other, origin), "{other}");
+        }
+        assert!(!same_origin("", ""));
     }
 
     #[test]

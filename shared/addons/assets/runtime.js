@@ -324,7 +324,14 @@ function titanfoxAddon(D, code) {
     @media (prefers-reduced-motion:reduce){*{transition:none!important}}`;
   function control(def) {
     const el = dom.create;
-    const set = (value) => settings.set(def.key, value);
+    const set = (value) => {
+      // Une page ne peut que retirer cet accord : TitanFox ignorerait le reste.
+      if (def.key === 'session_always' && value) {
+        send({ m: 'toast', text: `« ${def.label} » s'active dans les réglages de TitanFox, rubrique Addons.` });
+        return panel && panel.refresh();
+      }
+      settings.set(def.key, value);
+    };
     if (def.type === 'toggle') {
       const input = el('input', { type: 'checkbox', class: 'switch', role: 'switch', 'aria-label': def.label, onchange: () => set(input.checked) });
       return [input, () => { input.checked = values[def.key]; }];
@@ -399,10 +406,10 @@ function titanfoxAddon(D, code) {
       available: !!D.media && top,
       /** `{ ready, received, total }` : outils prêts, ou avancement de leur installation. */
       status: () => ask({ m: 'media_status' }),
-      /** Qualités proposées ; installe les outils la première fois (≈ 100 Mo). */
-      info: (address) => ask({ m: 'media_info', url: absolute(address) }, 1800),
-      /** Ajoute aux téléchargements : `{ title, output }`, voir README-IA.md. */
-      download: (address, { title = '', output }) => ask({ m: 'media_download', url: absolute(address), value: { title, output } }, 600),
+      /** Qualités proposées ; installe les outils la première fois (≈ 100 Mo). `session` : au nom du compte de l'utilisateur, que TitanFox interroge. */
+      info: (address, { session = false } = {}) => ask({ m: 'media_info', url: absolute(address), ...(session ? { value: { session: true } } : {}) }, 1800),
+      /** Ajoute aux téléchargements : `{ title, output, session }`, voir README-IA.md. */
+      download: (address, { title = '', output, session = false }) => ask({ m: 'media_download', url: absolute(address), value: { title, output, ...(session ? { session: true } : {}) } }, 600),
     }),
     commands: Object.freeze({ on(id, fn) { handlers.set(id, fn); return () => handlers.delete(id); } }),
     browser: Object.freeze({
@@ -426,7 +433,7 @@ function titanfoxAddon(D, code) {
         const one = waiting.get(message.n);
         if (!one) return;
         waiting.delete(message.n);
-        if (message.error) one.reject(new Error(message.error)); else one.resolve(message.value);
+        if (message.error) one.reject(Object.assign(new Error(message.error), message.code ? { code: message.code } : {})); else one.resolve(message.value);
       },
     });
   }

@@ -90,7 +90,7 @@ fn video_and_music() {
     let manager = Manager::new(dir.join("etat"), saved.clone());
 
     // Installation, sans rien demander à un site.
-    let refused = manager.media_info("http://127.0.0.1:9/rien").unwrap_err();
+    let refused = manager.media_info("http://127.0.0.1:9/rien", None).unwrap_err();
     assert!(refused.contains("impossible"), "{refused}");
     assert!(manager.media_status().0, "outils prêts");
     let ffmpeg = find_tool(&dir, "ffmpeg");
@@ -106,11 +106,11 @@ fn video_and_music() {
     assert!(made.success());
     let url = format!("{}/clip.mpd", serve(site));
 
-    let info = manager.media_info(&url).unwrap();
+    let info = manager.media_info(&url, None).unwrap();
     let labels: Vec<&str> = info["video"].as_array().unwrap().iter().filter_map(|v| v["label"].as_str()).collect();
     assert_eq!(labels, ["720p", "360p"], "{info}");
 
-    let add = |output: Value| manager.add_media(serde_json::from_value::<MediaRequest>(json!({ "url": url, "title": "clip", "output": output })).unwrap()).unwrap();
+    let add = |output: Value| manager.add_media(serde_json::from_value::<MediaRequest>(json!({ "url": url, "title": "clip", "output": output })).unwrap(), None).unwrap();
     let done = |id| wait(&manager, id, |d| d.state == State::Completed);
 
     // Pause pendant la réception, puis reprise.

@@ -23,6 +23,9 @@ const videoId = () => (location.pathname === '/watch' ? new URLSearchParams(loca
 const clock = (s) => `${s >= 3600 ? `${Math.floor(s / 3600)}:` : ''}${String(Math.floor((s % 3600) / 60)).padStart(s >= 3600 ? 2 : 1, '0')}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const weight = (bytes) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1).replace('.', ',')} Go` : `${Math.max(1, Math.round(bytes / 1e6))} Mo`);
 
+// Vidéo que l'utilisateur a accepté de demander avec son compte : la fenêtre
+// rouverte ne repasse pas par le refus de YouTube.
+let signed = null;
 let panel = null;
 function close() {
   panel?.remove();
@@ -46,20 +49,53 @@ async function openPanel() {
   // En plein écran, seul l'élément agrandi est visible.
   (document.fullscreenElement || document.body).append(mine);
   mine.firstElementChild.focus();
-  const show = (...content) => { if (panel === mine) body.replaceChildren(...content); };
+  const show = (...content) => {
+    if (panel !== mine) return;
+    // Le bouton cliqué disparaît : le clavier (Échap) reste à la fenêtre.
+    const inside = body.contains(document.activeElement);
+    body.replaceChildren(...content);
+    if (inside) mine.firstElementChild.focus();
+  };
 
-  async function search() {
-    show(el('p', { class: 'tfy-dl-wait', text: 'Recherche des qualités…' }));
+  const button = (text, onclick) => el('button', { type: 'button', class: 'tfy-dl-go', text, onclick });
+  const wait = (text) => el('p', { class: 'tfy-dl-wait', text });
+
+  // `session` : au nom du compte de l'utilisateur. TitanFox lui pose la
+  // question et garde la session pour lui : cette page n'en voit rien.
+  async function search(session = signed === id) {
+    show(wait(session ? 'Recherche des qualités avec votre session…' : 'Recherche des qualités…'));
+    await find(session);
+  }
+
+  async function find(session) {
     try {
-      const info = await media.info(address);
+      const info = await media.info(address, session ? { session } : undefined);
+      if (session) signed = id;
       if (panel === mine) form(info);
     } catch (error) {
-      show(el('p', { class: 'tfy-dl-wait', text: `Impossible : ${error.message}.` }), el('footer', {}, el('button', { type: 'button', class: 'tfy-dl-go', text: 'Réessayer', onclick: search })));
+      if (session) signed = null;
+      if (panel !== mine) return;
+      // Navigateur sans `code` (avant 0.5.21) : le message seul.
+      if (error.code === 'account' && settings.get('session_always')) return search(true);
+      if (error.code === 'account') return offer(error.message);
+      if (error.code === 'cancelled') return offer('YouTube demande une connexion pour cette vidéo');
+      if (error.code === 'signed_out') {
+        return show(el('p', { text: 'Vous n\'êtes pas connecté à YouTube dans TitanFox. Connectez-vous sur cette page, puis recommencez.' }), el('footer', {}, button('Réessayer', () => search(true))));
+      }
+      show(wait(`Impossible : ${error.message}.`), el('footer', {}, button('Réessayer', () => search(session))));
     }
   }
 
+  // YouTube veut un compte : l'utilisateur peut présenter le sien.
+  function offer(reason) {
+    show(
+      el('p', { text: `${reason[0].toUpperCase()}${reason.slice(1)}. Vous pouvez télécharger avec le compte connecté ici.` }),
+      el('p', { class: 'tfy-dl-note', text: 'Le téléchargement se fera au nom de votre compte : YouTube peut limiter ou suspendre un compte qui télécharge beaucoup. Votre session ne quitte pas cet ordinateur.' }),
+      el('footer', {}, el('button', { type: 'button', text: 'Fermer', onclick: close }), button('Utiliser ma session YouTube', () => search(true))));
+  }
+
   async function install() {
-    const text = el('p', { class: 'tfy-dl-wait', text: 'Installation…' });
+    const text = wait('Installation…');
     const bar = el('i');
     show(text, el('div', { class: 'tfy-dl-bar' }, bar));
     let running = true;
@@ -73,14 +109,8 @@ async function openPanel() {
         await new Promise((resolve) => setTimeout(resolve, 500));
       }
     })();
-    try {
-      const info = await media.info(address);
-      running = false;
-      if (panel === mine) form(info);
-    } catch (error) {
-      running = false;
-      show(el('p', { class: 'tfy-dl-wait', text: `Impossible : ${error.message}.` }), el('footer', {}, el('button', { type: 'button', class: 'tfy-dl-go', text: 'Réessayer', onclick: install })));
-    }
+    await find(false);
+    running = false;
   }
 
   function select(label, options, value, change) {
@@ -135,7 +165,7 @@ async function openPanel() {
         ? { format: 'mp3', kbps: choice.kbps, mono: choice.mono }
         : { format: 'mp4', id: video.id, height: video.height, audio_kbps: choice.audio, compression: codec === 'size' ? { codec, mb: choice.mb } : crf ? { codec, crf: Number(crf) } : { codec } };
       try {
-        await media.download(address, { title: info.title || '', output });
+        await media.download(address, { title: info.title || '', output, ...(signed === id ? { session: true } : {}) });
         if (panel === mine) close();
       } catch (error) {
         go.disabled = false;
@@ -157,7 +187,7 @@ async function openPanel() {
   if (ready) return search();
   show(
     el('p', { text: 'La première fois, TitanFox installe les outils qui téléchargent et convertissent : yt-dlp, ffmpeg et deno. Environ 100 Mo, vérifiés par leur empreinte.' }),
-    el('footer', {}, el('button', { type: 'button', class: 'tfy-dl-go', text: 'Installer et continuer', onclick: install })));
+    el('footer', {}, button('Installer et continuer', install)));
 }
 
 titan.commands.on('download', openPanel);

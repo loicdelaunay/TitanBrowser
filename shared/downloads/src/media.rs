@@ -5,19 +5,21 @@
 //! (conversion), voir `tools.rs`. Une page ne choisit que des valeurs de
 //! [`MediaRequest`], toutes vérifiées : elle n'écrit jamais de ligne de commande.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::session::{PrivateFile, Session};
 use crate::tools::Tools;
 use crate::{Inner, Job, Stage, State, lock, names};
 
@@ -31,6 +33,10 @@ pub struct MediaRequest {
     pub output: Output,
     #[serde(default)]
     pub dir: Option<PathBuf>,
+    /// Au nom du compte de l'utilisateur. La session elle-même n'est pas ici :
+    /// elle ne doit pas être enregistrée avec le téléchargement.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub session: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -221,7 +227,8 @@ fn run_lines(command: &mut Command, stop: &AtomicBool, mut line: impl FnMut(&str
         }
         match receiver.recv_timeout(Duration::from_millis(100)) {
             Ok((false, text)) => line(&text),
-            Ok((true, text)) if !text.is_empty() => {
+            // Une ligne refusée du fichier de session est citée par yt-dlp : jamais gardée.
+            Ok((true, text)) if !text.is_empty() && !text.contains("cookie file entry") => {
                 errors.push(text);
                 if errors.len() > 40 {
                     errors.remove(0);
@@ -237,39 +244,86 @@ fn run_lines(command: &mut Command, stop: &AtomicBool, mut line: impl FnMut(&str
 
 // --- yt-dlp ---------------------------------------------------------------------
 
-fn yt_dlp(tools: &Tools) -> Command {
+/// `cookies` : session prêtée par l'utilisateur, dans un fichier qui lui est
+/// réservé (jamais en argument : la ligne de commande se lit).
+fn yt_dlp(tools: &Tools, cookies: Option<&PrivateFile>) -> Command {
     let mut command = Command::new(&tools.yt_dlp);
     // Aucune configuration ni extension de l'utilisateur : le résultat est le même partout.
     command
-        .args(["--ignore-config", "--no-plugin-dirs", "--no-warnings", "--no-playlist", "--no-colors", "--encoding", "utf-8", "--socket-timeout", "20"])
+        .args(["--ignore-config", "--no-plugin-dirs", "--no-playlist", "--no-colors", "--encoding", "utf-8", "--socket-timeout", "20"])
         .args(["--js-runtimes", &format!("deno:{}", tools.deno.display())])
         .arg("--ffmpeg-location")
         .arg(&tools.ffmpeg);
+    if let Some(file) = cookies {
+        command.arg("--cookies").arg(file.path());
+    }
     command
 }
 
-/// Message clair à la place de celui de yt-dlp.
-fn explain(errors: &[String]) -> String {
-    let last = errors.iter().rev().find(|line| line.starts_with("ERROR:")).or(errors.last()).cloned().unwrap_or_default();
+/// Réponses du site qu'un compte peut lever.
+const ROBOT: &str = "le site demande de prouver que vous n'êtes pas un robot";
+const ADULTS: &str = "vidéo réservée aux adultes : elle demande un compte";
+const PRIVATE: &str = "vidéo privée";
+const MEMBERS: &str = "vidéo réservée aux membres de la chaîne";
+const SIGN_IN: &str = "vidéo réservée aux personnes connectées";
+/// Trop de demandes : inutile d'insister.
+const TOO_MANY: &str = "trop de demandes : réessayez dans quelques minutes";
+pub(crate) const NO_SESSION: &str = "vidéo demandée avec votre compte, dont la session n'est pas gardée : relancez le téléchargement depuis la page de la vidéo";
+
+/// Refus qu'un compte peut lever : se connecter est ce que le site demande.
+pub fn wants_account(reason: &str) -> bool {
+    [ROBOT, ADULTS, PRIVATE, MEMBERS, SIGN_IN].contains(&reason)
+}
+
+/// Dernière erreur de yt-dlp ; ses avertissements n'en sont pas.
+fn last_error(errors: &[String]) -> &str {
+    errors
+        .iter()
+        .rev()
+        .find(|line| line.starts_with("ERROR:"))
+        .or_else(|| errors.iter().rev().find(|line| !line.starts_with("WARNING:")))
+        .map(String::as_str)
+        .unwrap_or_default()
+}
+
+/// Message clair à la place de celui de yt-dlp. `signed` : demandé avec la
+/// session de l'utilisateur.
+fn explain(errors: &[String], signed: bool) -> String {
+    let last = last_error(errors);
     let lower = last.to_lowercase();
     let known = [
-        ("not a bot", "le site demande de prouver que vous n'êtes pas un robot : réessayez plus tard"),
-        ("confirm your age", "vidéo réservée aux adultes : elle demande un compte"),
-        ("private video", "vidéo privée"),
-        ("members-only", "vidéo réservée aux membres de la chaîne"),
-        ("join this channel", "vidéo réservée aux membres de la chaîne"),
+        ("not a bot", ROBOT),
+        ("confirm your age", ADULTS),
+        ("private video", PRIVATE),
+        ("members-only", MEMBERS),
+        ("join this channel", MEMBERS),
+        ("available to this channel's members", MEMBERS),
         ("live event will begin", "direct pas encore commencé"),
         ("premieres in", "vidéo pas encore sortie"),
         ("not available in your country", "vidéo indisponible dans ce pays"),
         ("drm protected", "vidéo protégée contre la copie"),
+        ("rate-limited by youtube", TOO_MANY),
         ("video unavailable", "vidéo indisponible"),
-        ("http error 429", "trop de demandes : réessayez dans quelques minutes"),
+        ("http error 429", TOO_MANY),
         ("no space left", "plus de place sur le disque"),
+        ("please sign in", SIGN_IN),
         ("unable to download", "connexion au site impossible"),
         ("getaddrinfo", "connexion au site impossible"),
     ];
     if let Some((_, text)) = known.iter().find(|(part, _)| lower.contains(part)) {
-        return (*text).to_owned();
+        if !signed || !wants_account(text) {
+            return (*text).to_owned();
+        }
+        // Le compte a déjà été présenté : le proposer encore ne servirait à rien.
+        if errors.iter().any(|line| line.contains("cookies are no longer valid")) {
+            return "vidéo refusée : YouTube a renouvelé votre session. Rechargez la page, puis réessayez".into();
+        }
+        return match *text {
+            ROBOT => "vidéo refusée : le site demande encore de prouver que vous n'êtes pas un robot, même avec votre session. Réessayez plus tard".into(),
+            ADULTS => "vidéo réservée aux adultes : votre compte ne permet pas de la voir".into(),
+            MEMBERS => "vidéo réservée aux membres : votre compte n'est pas membre de la chaîne".into(),
+            _ => "vidéo inaccessible avec votre compte".into(),
+        };
     }
     let text = last.trim_start_matches("ERROR:").trim();
     // « [youtube] abc: raison ; please report this issue… »
@@ -278,27 +332,137 @@ fn explain(errors: &[String]) -> String {
 }
 
 /// Échec qu'une version plus récente de yt-dlp ne réglerait pas.
-pub(crate) fn is_final(reason: &str) -> bool {
+fn is_final(reason: &str) -> bool {
     ["vidéo ", "direct pas", "plus de place", "connexion au site", "trop de demandes"].iter().any(|start| reason.starts_with(start))
 }
 
+/// Journal d'un échec : la raison du site et ce qui a pu y conduire (moteur
+/// JavaScript absent, session renouvelée…). Rien de la session n'y figure.
+fn log_failure(url: &str, errors: &[String]) {
+    log::warn!("média {url} : {}", last_error(errors));
+    for line in errors.iter().filter(|line| line.starts_with("WARNING:")).take(5) {
+        log::warn!("yt-dlp : {}", line.chars().take(300).collect::<String>());
+    }
+}
+
+// --- Analyse --------------------------------------------------------------------
+
+/// Analyse gardée : la fenêtre rouverte et le téléchargement ne la refont pas.
+/// Les adresses qu'elle contient valent environ six heures.
+const FRESH: Duration = Duration::from_secs(3600);
+/// Refus gardé : insister aussitôt ne ferait que l'aggraver.
+const REFUSED: Duration = Duration::from_secs(60);
+const MAX_ANALYSES: usize = 6;
+
+/// Adresse, et compte au nom duquel elle est demandée.
+type Asked = (String, Option<u64>);
+/// Réponse de yt-dlp (JSON), ou raison du refus.
+type Answer = Result<Arc<str>, String>;
+
+/// Analyses récentes, une seule à la fois : deux demandes de la même vidéo
+/// n'interrogent le site qu'une fois.
+#[derive(Default)]
+pub(crate) struct Analyses {
+    known: Mutex<HashMap<Asked, (Instant, Answer)>>,
+    turn: Mutex<()>,
+}
+
+impl Analyses {
+    fn get(&self, asked: &Asked) -> Option<Answer> {
+        let known = lock(&self.known);
+        let (at, result) = known.get(asked)?;
+        let limit = if result.is_ok() { FRESH } else { REFUSED };
+        (at.elapsed() < limit).then(|| result.clone())
+    }
+
+    fn keep(&self, asked: Asked, result: Answer) {
+        let mut known = lock(&self.known);
+        known.retain(|_, (at, _)| at.elapsed() < FRESH);
+        if known.len() >= MAX_ANALYSES
+            && let Some(oldest) = known.iter().min_by_key(|(_, (at, _))| *at).map(|(asked, _)| asked.clone())
+        {
+            known.remove(&oldest);
+        }
+        known.insert(asked, (Instant::now(), result));
+    }
+
+    fn forget(&self, asked: &Asked) {
+        lock(&self.known).remove(asked);
+    }
+
+    pub fn running(&self) -> bool {
+        matches!(self.turn.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+    }
+}
+
 /// Qualités proposées pour une adresse (bloquant).
-pub(crate) fn probe(tools: &Tools, url: &str) -> Result<Value, String> {
+pub(crate) fn analyse(inner: &Inner, url: &str, session: Option<&Session>) -> Result<Value, String> {
+    let _turn = lock(&inner.analyses.turn);
+    let asked = (url.to_owned(), session.map(Session::account));
+    let found = match inner.analyses.get(&asked) {
+        Some(found) => found?,
+        None => {
+            let tools = inner.tools.ensure(false)?;
+            let result = probe(inner, &tools, url, session).or_else(|reason| {
+                // Les sites changent : une version plus récente de yt-dlp répare souvent.
+                let newer = if is_final(&reason) { None } else { inner.tools.ensure(true).ok() };
+                newer.filter(|newer| newer.version != tools.version).map_or(Err(reason), |newer| probe(inner, &newer, url, session))
+            });
+            let refused = |reason: &str| wants_account(reason) || reason == TOO_MANY || reason.starts_with("vidéo refusée");
+            if result.as_ref().map_or_else(|reason| refused(reason), |_| true) {
+                inner.analyses.keep(asked, result.clone());
+            }
+            result?
+        },
+    };
+    let info: Value = serde_json::from_str(&found).map_err(|_| "réponse illisible du téléchargeur".to_owned())?;
+    Ok(describe(&info))
+}
+
+/// Interroge le site : la réponse de yt-dlp, réutilisable par le téléchargement.
+fn probe(inner: &Inner, tools: &Tools, url: &str, session: Option<&Session>) -> Answer {
     let mut text = String::new();
-    let never = AtomicBool::new(false);
-    let ended = run_lines(yt_dlp(tools).args(["-J", "--", url]), &never, |line| {
+    let file = session.map(|session| session.write(&inner.state_dir)).transpose()?;
+    let ended = run_lines(yt_dlp(tools, file.as_ref()).args(["-J", "--", url]), &inner.stopping, |line| {
         if line.starts_with('{') {
             text = line.to_owned();
         }
-    })?;
-    if !ended.ok {
-        return Err(explain(&ended.errors));
+    });
+    drop(file);
+    let ended = ended?;
+    if !ended.finished {
+        return Err("TitanFox se ferme".into());
     }
-    let info: Value = serde_json::from_str(&text).map_err(|_| "réponse illisible du téléchargeur".to_owned())?;
+    if !ended.ok {
+        log_failure(url, &ended.errors);
+        return Err(explain(&ended.errors, session.is_some()));
+    }
+    let mut info: Value = serde_json::from_str(&text).map_err(|_| "réponse illisible du téléchargeur".to_owned())?;
     if info["is_live"] == true {
         return Err("direct en cours : à télécharger une fois terminé".into());
     }
-    Ok(describe(&info))
+    trim(&mut info);
+    Ok(info.to_string().into())
+}
+
+/// Retire de l'analyse ce qui ne sert pas, et tout cookie : une session n'est
+/// jamais gardée avec elle.
+fn trim(info: &mut Value) {
+    if let Some(info) = info.as_object_mut() {
+        for key in ["subtitles", "automatic_captions", "requested_subtitles", "heatmap", "cookies"] {
+            info.remove(key);
+        }
+        for key in ["formats", "requested_formats", "requested_downloads"] {
+            for format in info.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
+                if let Some(format) = format.as_object_mut() {
+                    format.remove("cookies");
+                    if let Some(headers) = format.get_mut("http_headers").and_then(Value::as_object_mut) {
+                        headers.retain(|name, _| !name.eq_ignore_ascii_case("cookie"));
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Réponse de yt-dlp ramenée à ce qui se choisit : une ligne par qualité.
@@ -481,6 +645,9 @@ pub(crate) fn run(ctx: Ctx) {
         let mut data = lock(&ctx.job.data);
         data.workers = data.workers.saturating_sub(1);
         data.stage = None;
+        if finished || data.removed || result.is_err() {
+            data.session = None;
+        }
         let current = data.run.as_ref().is_some_and(|run| Arc::ptr_eq(run, &ctx.stop));
         if current && !data.removed {
             match result {
@@ -510,8 +677,14 @@ pub(crate) fn run(ctx: Ctx) {
 
 /// `Ok(false)` : arrêté à la demande.
 fn download(ctx: &Ctx, work: &Path) -> Result<bool, String> {
-    let Some(request) = lock(&ctx.job.data).media.clone() else { return Err("demande perdue".into()) };
+    let (request, session) = {
+        let data = lock(&ctx.job.data);
+        (data.media.clone().ok_or("demande perdue")?, data.session.clone())
+    };
     request.check()?;
+    if request.session && session.is_none() {
+        return Err(NO_SESSION.into());
+    }
     let inner = || ctx.inner.upgrade().ok_or_else(|| "TitanFox se ferme".to_owned());
     let stage = |label: String, fraction: f32| lock(&ctx.job.data).stage = Some(Stage { label, fraction });
     stage("Préparation des outils".into(), 0.);
@@ -520,20 +693,28 @@ fn download(ctx: &Ctx, work: &Path) -> Result<bool, String> {
 
     let mut meta = Meta::default();
     let mut updated = false;
+    // L'analyse faite pour la fenêtre de téléchargement évite d'interroger le site deux fois.
+    let asked = (request.url.clone(), session.as_ref().map(Session::account));
+    let mut analysis = inner()?.analyses.get(&asked).and_then(Result::ok);
     loop {
         if ctx.stop.load(Ordering::SeqCst) {
             return Ok(false);
         }
         stage("Recherche de la vidéo".into(), 0.);
-        let ended = fetch(ctx, &tools, &request, work, &mut meta)?;
+        let ended = fetch(ctx, &tools, &request, session.as_ref(), analysis.as_deref(), work, &mut meta)?;
         if !ended.finished {
             return Ok(false);
         }
         if ended.ok {
             break;
         }
-        let reason = explain(&ended.errors);
-        log::warn!("média {} : {}", request.url, ended.errors.last().map(String::as_str).unwrap_or_default());
+        let reason = explain(&ended.errors, session.is_some());
+        log_failure(&request.url, &ended.errors);
+        inner()?.analyses.forget(&asked);
+        // Adresses périmées : une analyse neuve, une seule fois.
+        if analysis.take().is_some() && !reason.starts_with("plus de place") {
+            continue;
+        }
         // Les sites changent : une version plus récente répare souvent.
         if updated || is_final(&reason) {
             return Err(reason);
@@ -598,8 +779,20 @@ fn find(work: &Path, start: &str, extensions: &[&str]) -> Option<PathBuf> {
     })
 }
 
-fn fetch(ctx: &Ctx, tools: &Tools, request: &MediaRequest, work: &Path, meta: &mut Meta) -> Result<Ended, String> {
-    let mut command = yt_dlp(tools);
+/// `analysis` : réponse de [`probe`], sinon yt-dlp interroge le site.
+fn fetch(
+    ctx: &Ctx,
+    tools: &Tools,
+    request: &MediaRequest,
+    session: Option<&Session>,
+    analysis: Option<&str>,
+    work: &Path,
+    meta: &mut Meta,
+) -> Result<Ended, String> {
+    // Effacés à la sortie de cette fonction, quelle qu'en soit la raison.
+    let cookies = session.map(|session| session.write(&ctx.state_dir)).transpose()?;
+    let analysis = analysis.map(|text| PrivateFile::new(work, "analyse", text.as_bytes())).transpose().map_err(|e| format!("dossier de travail : {e}"))?;
+    let mut command = yt_dlp(tools, cookies.as_ref());
     command
         .args(["--newline", "--no-simulate", "--progress", "--no-mtime", "-N", "4", "-R", "5"])
         .args(["--print", "before_dl:TFT%(.{title,uploader,duration,filesize,filesize_approx})j"])
@@ -608,7 +801,11 @@ fn fetch(ctx: &Ctx, tools: &Tools, request: &MediaRequest, work: &Path, meta: &m
     if matches!(request.output, Output::Mp3 { .. }) {
         command.arg("--write-thumbnail");
     }
-    command.arg("-o").arg(work.join("media.%(ext)s")).args(["--", &request.url]);
+    command.arg("-o").arg(work.join("media.%(ext)s"));
+    match &analysis {
+        Some(file) => command.arg("--load-info-json").arg(file.path()),
+        None => command.args(["--", &request.url]),
+    };
 
     // Image puis son : les octets des formats terminés s'ajoutent.
     let mut before = 0;
@@ -683,6 +880,7 @@ mod tests {
             title: String::new(),
             output: Output::Mp4 { height: 1080, id: "137".into(), compression, audio_kbps: 128 },
             dir: None,
+            session: false,
         }
     }
 
@@ -756,9 +954,55 @@ mod tests {
 
     #[test]
     fn errors_are_translated() {
-        let one = |text: &str| explain(&["autre".into(), text.into()]);
-        assert!(one("ERROR: [youtube] x: Sign in to confirm you're not a bot").contains("robot"));
+        let one = |text: &str| explain(&["autre".into(), text.into()], false);
         assert!(is_final(&one("ERROR: [youtube] x: Private video. Sign in")));
         assert_eq!(one("ERROR: [youtube] x: Bizarre; please report this issue on…"), "[youtube] x: Bizarre");
+        // Un avertissement n'est pas la raison de l'échec.
+        assert_eq!(explain(&["raison".into(), "WARNING: détail".into()], false), "raison");
+    }
+
+    #[test]
+    fn an_account_is_offered_only_when_it_helps() {
+        let of = |text: &str, signed| explain(&[format!("ERROR: [youtube] x: {text}")], signed);
+        for text in [
+            "Sign in to confirm you’re not a bot. Use --cookies-from-browser or --cookies for the authentication",
+            "Sign in to confirm your age. This video may be inappropriate for some users",
+            "Private video. Sign in if you've been granted access to this video",
+            "Join this channel to get access to members-only content like this video",
+            "Please sign in. Use --cookies-from-browser or --cookies for the authentication",
+        ] {
+            assert!(wants_account(&of(text, false)), "{text}");
+            // Déjà présenté : jamais proposé une seconde fois, ni réessayé tout seul.
+            let again = of(text, true);
+            assert!(!wants_account(&again) && is_final(&again), "{again}");
+        }
+        for text in ["Video unavailable", "HTTP Error 429: Too Many Requests", "Unable to download webpage", "Requested format is not available"] {
+            assert!(!wants_account(&of(text, false)), "{text}");
+        }
+        let rotated = ["WARNING: The provided YouTube account cookies are no longer valid.".into(), "ERROR: x: Sign in to confirm you're not a bot".into()];
+        assert!(explain(&rotated, true).contains("Rechargez la page"));
+    }
+
+    #[test]
+    fn a_kept_analysis_has_no_cookie() {
+        let mut info = json!({ "title": "T", "cookies": "SID=secret", "subtitles": { "fr": [] }, "formats": [
+            { "format_id": "137", "cookies": "SID=secret", "http_headers": { "Cookie": "SID=secret", "User-Agent": "x" } },
+        ] });
+        trim(&mut info);
+        assert_eq!(info, json!({ "title": "T", "formats": [{ "format_id": "137", "http_headers": { "User-Agent": "x" } }] }));
+    }
+
+    #[test]
+    fn analyses_are_kept_by_account() {
+        let analyses = Analyses::default();
+        let asked = |account| ("https://a.fr/v".to_owned(), account);
+        analyses.keep(asked(Some(1)), Ok("{}".into()));
+        assert!(analyses.get(&asked(Some(1))).is_some());
+        assert!(analyses.get(&asked(None)).is_none() && analyses.get(&asked(Some(2))).is_none());
+        for n in 0..20 {
+            analyses.keep((n.to_string(), None), Err(ROBOT.into()));
+        }
+        assert!(lock(&analyses.known).len() <= MAX_ANALYSES);
+        assert_eq!(analyses.get(&("19".into(), None)), Some(Err(ROBOT.into())));
     }
 }

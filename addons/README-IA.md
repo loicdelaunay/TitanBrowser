@@ -146,9 +146,13 @@ titan.commands.on(id, fn: () => void): () => void
 // Vidéos des sites de l'addon ; ordinateur seulement ; "permissions": ["media"], "min_titanfox": "0.5.18"
 titan.media.available: boolean                  // false sur Android et dans un cadre : ne rien proposer
 titan.media.status(): Promise<{ ready, received, total }>   // outils prêts, ou octets de leur installation
-titan.media.info(url): Promise<{ title, author, duration, audio: { kbps, codec } | null,
-                                 video: [{ id, label, height, codec, hdr, size }] }>   // installe les outils (≈ 100 Mo) si besoin
-titan.media.download(url, { title?, output }): Promise<number>   // rejoint les téléchargements de TitanFox
+titan.media.info(url, { session? }): Promise<{ title, author, duration, audio: { kbps, codec } | null,
+                                               video: [{ id, label, height, codec, hdr, size }] }>   // installe les outils (≈ 100 Mo) si besoin
+// session : refus que le compte de l'utilisateur peut lever : error.code === 'account' (depuis 0.5.21). Propose alors, sur un clic,
+// info(url, { session: true }) puis download(url, { …, session: true }) : TitanFox pose lui-même la question (YouTube seulement,
+// onglet affiché) et ne donne jamais la session à la page. Autres codes : 'cancelled', 'signed_out', 'session'.
+// Réglage toggle « session_always » (default false) : TitanFox ne redemande plus. Une page peut le couper, jamais l'activer.
+titan.media.download(url, { title?, output, session? }): Promise<number>   // rejoint les téléchargements de TitanFox
 //   output : { format: "mp3", kbps: 0|64|96|128|160|192|256|320, mono? }          0 : débit variable
 //          | { format: "mp4", height, id?, audio_kbps?, compression? }            height et id : ceux de info()
 //   compression : { codec: "none" } | { codec: "h264"|"h265", crf: 10 à 45 } | { codec: "size", mb }

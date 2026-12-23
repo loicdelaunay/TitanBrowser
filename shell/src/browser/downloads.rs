@@ -11,10 +11,11 @@ use gpui::{
 };
 use serde_json::{Value, json};
 use titanfox_addons::{MediaAsk, Reply};
-use titanfox_downloads::{DownloadInfo, HttpRequest, Kind, Manager, MediaRequest, State, TorrentSource};
+use titanfox_downloads::{DownloadInfo, HttpRequest, Kind, Manager, MediaRequest, Session, State, TorrentSource, wants_account};
 
 use super::Browser;
 use super::TabId;
+use super::media_session::{Work, is_youtube};
 use super::overlay::OverlayKind;
 use super::settings_page::human_size;
 use crate::assets::Icon;
@@ -113,55 +114,79 @@ impl Browser {
         cx.notify();
     }
 
-    /// Un addon demande les qualités d'une vidéo, ou son téléchargement.
-    pub(super) fn on_addon_media(&mut self, id: TabId, ask: MediaAsk, reply: Reply, window: &Window, cx: &mut Context<Self>) {
-        let manager = manager(cx);
+    /// L'addon `addon` demande les qualités d'une vidéo, ou son téléchargement.
+    pub(super) fn on_addon_media(&mut self, id: TabId, addon: String, ask: MediaAsk, reply: Reply, window: &Window, cx: &mut Context<Self>) {
         match ask {
             MediaAsk::Status => {
-                let (ready, received, total) = manager.media_status();
+                let (ready, received, total) = manager(cx).media_status();
                 self.run_in_page(id, reply.script(Ok(json!({ "ready": ready, "received": received, "total": total }))));
             },
-            MediaAsk::Info { url } => {
-                cx.spawn(async move |this, cx| {
-                    let found = cx.background_executor().spawn(async move { manager.media_info(&url) }).await;
-                    let _ = this.update(cx, |this, _| this.run_in_page(id, reply.script(found)));
-                })
-                .detach();
-            },
+            MediaAsk::Info { url, session: true } => self.ask_media_session(id, addon, Work::Info { url }, reply, cx),
+            MediaAsk::Info { url, session: false } => self.find_media(id, url, None, reply, cx),
             MediaAsk::Download { url, mut value } => {
                 value["url"] = Value::String(url);
                 // Le dossier ne se choisit jamais depuis une page.
                 value["dir"] = Value::Null;
                 let request = serde_json::from_value::<MediaRequest>(value).map_err(|error| format!("demande illisible : {error}"));
-                let request = match request.and_then(|request| request.check().map(|()| request)) {
-                    Ok(request) => request,
-                    Err(error) => return self.run_in_page(id, reply.script(Err(error))),
-                };
-                if !self.settings().download_ask {
-                    let added = manager.add_media(request).map(|id| json!(id));
-                    self.run_in_page(id, reply.script(added));
-                    self.downloads_seen = true;
-                    self.open_downloads_panel(window, cx);
-                    cx.notify();
-                    return;
+                match request.and_then(|request| request.check().map(|()| request)) {
+                    Ok(request) if request.session => self.ask_media_session(id, addon, Work::Download { request }, reply, cx),
+                    Ok(request) => self.add_media(id, request, None, reply, window, cx),
+                    Err(error) => self.run_in_page(id, reply.script(Err(error))),
                 }
-                // « Toujours demander où enregistrer » : le nom vient de la vidéo, seul le dossier se choisit.
-                let receiver = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Enregistrer ici".into()) });
-                cx.spawn(async move |this, cx| {
-                    let folder = receiver.await.ok().and_then(Result::ok).flatten().and_then(|paths| paths.into_iter().next());
-                    let _ = this.update(cx, |this, cx| {
-                        let added = match folder {
-                            Some(dir) => manager.add_media(MediaRequest { dir: Some(dir), ..request }).map(|id| json!(id)),
-                            None => Err("téléchargement annulé".into()),
-                        };
-                        this.downloads_seen |= added.is_ok();
-                        this.run_in_page(id, reply.script(added));
-                        cx.notify();
-                    });
-                })
-                .detach();
             },
         }
+    }
+
+    /// Qualités d'une vidéo, demandées au site hors du fil d'interface.
+    pub(super) fn find_media(&mut self, id: TabId, url: String, session: Option<Session>, reply: Reply, cx: &mut Context<Self>) {
+        let manager = manager(cx);
+        // Seule la session de YouTube peut être prêtée.
+        let can_sign_in = session.is_none() && is_youtube(&url);
+        cx.spawn(async move |this, cx| {
+            let found = cx.background_executor().spawn(async move { manager.media_info(&url, session.as_ref()) }).await;
+            let script = match found {
+                Err(reason) if can_sign_in && wants_account(&reason) => reply.refusal(&reason, "account"),
+                found => reply.script(found),
+            };
+            let _ = this.update(cx, |this, _| this.run_in_page(id, script));
+        })
+        .detach();
+    }
+
+    /// Ajoute une vidéo aux téléchargements, déjà vérifiée.
+    pub(super) fn add_media(
+        &mut self,
+        id: TabId,
+        request: MediaRequest,
+        session: Option<Session>,
+        reply: Reply,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let manager = manager(cx);
+        if !self.settings().download_ask {
+            let added = manager.add_media(request, session).map(|id| json!(id));
+            self.run_in_page(id, reply.script(added));
+            self.downloads_seen = true;
+            self.open_downloads_panel(window, cx);
+            cx.notify();
+            return;
+        }
+        // « Toujours demander où enregistrer » : le nom vient de la vidéo, seul le dossier se choisit.
+        let receiver = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Enregistrer ici".into()) });
+        cx.spawn(async move |this, cx| {
+            let folder = receiver.await.ok().and_then(Result::ok).flatten().and_then(|paths| paths.into_iter().next());
+            let _ = this.update(cx, |this, cx| {
+                let added = match folder {
+                    Some(dir) => manager.add_media(MediaRequest { dir: Some(dir), ..request }, session).map(|id| json!(id)),
+                    None => Err("téléchargement annulé".into()),
+                };
+                this.downloads_seen |= added.is_ok();
+                this.run_in_page(id, reply.script(added));
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Demande où enregistrer le fichier, puis le télécharge là (rien si on annule).

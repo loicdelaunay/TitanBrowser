@@ -214,6 +214,7 @@ impl Browser {
             && self.install.is_none()
             && self.page_dialog.is_none()
             && self.rename_bookmark.is_none()
+            && !self.media_session.is_asking()
             && self.engine_ready()
             && self.settings().engine == EngineKind::System
             && self.side_panel_visibility() == SidePanelVisibility::Open
