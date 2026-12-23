@@ -1,6 +1,7 @@
 //! Une fenêtre de TitanFox : le navigateur, ou une application web
 //! installée. Onglets, navigation, liaison avec le moteur.
 
+mod bookmark_editor;
 mod bookmarks_bar;
 pub(crate) mod chrome;
 mod dark_mode;
@@ -708,7 +709,12 @@ pub struct Browser {
     saved_geometry: Option<crate::store::WindowGeometry>,
     _bounds_observer: Option<gpui::Subscription>,
     /// Glisser-déposer d'un favori dans la barre.
-    bar_drop: Option<bookmarks_bar::BarDrop>,
+    bar_drop: Option<(String, bookmarks_bar::BarDrop)>,
+    /// Ouverture prochaine du dossier survolé pendant un glisser-déposer.
+    drag_open: Option<Task<()>>,
+    /// Panneau du favori (nom, dossier), et coin de l'étoile sous lequel il s'ouvre.
+    bookmark_editor: Option<bookmark_editor::BookmarkEditor>,
+    star_corner: Rc<Cell<Option<gpui::Point<Pixels>>>>,
     /// Navigation privée : autorisations accordées « toujours », le temps de la fenêtre.
     private_permissions: HashMap<(String, String), bool>,
     /// Un téléchargement a été lancé : le bouton reste dans la barre d'outils.
@@ -1060,6 +1066,9 @@ impl Browser {
             saved_geometry: None,
             _bounds_observer: None,
             bar_drop: None,
+            drag_open: None,
+            bookmark_editor: None,
+            star_corner: Rc::default(),
             private_permissions: HashMap::new(),
             downloads_seen: false,
             downloads_active_before: false,
@@ -2307,7 +2316,7 @@ impl Browser {
             Shortcut::NextTab => self.cycle_tab(true, window, cx),
             Shortcut::PreviousTab => self.cycle_tab(false, window, cx),
             Shortcut::FocusAddressBar => self.focus_address_bar(window, cx),
-            Shortcut::ToggleBookmark => self.toggle_bookmark(cx),
+            Shortcut::ToggleBookmark => self.toggle_bookmark(window, cx),
             Shortcut::ShowHistory => self.show_page(InternalPage::History, window, cx),
             Shortcut::ShowBookmarks => self.show_page(InternalPage::Bookmarks, window, cx),
             Shortcut::ShowSettings => self.show_page(InternalPage::Settings, window, cx),
@@ -2477,22 +2486,6 @@ impl Browser {
 
     fn is_bookmarked(&self, url: &str) -> bool {
         self.store.as_ref().is_some_and(|store| store.is_bookmarked(url).unwrap_or(false))
-    }
-
-    fn toggle_bookmark(&mut self, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.get(self.active).filter(|tab| tab.is_web()) else { return };
-        if !is_web_url(&tab.url) {
-            return;
-        }
-        let (url, title) = (tab.url.clone(), tab.display_title());
-        if self.is_bookmarked(&url) {
-            self.with_store(|store| store.remove_bookmark(&url));
-        } else {
-            // Rangé dans le dossier de la barre : il y apparaît aussitôt.
-            let folder = self.bar_folder();
-            self.with_store(|store| store.add_bookmark(&url, &title, &folder, now()));
-        }
-        self.refresh_bar(cx);
     }
 
     // --- Icônes des sites --------------------------------------------------
@@ -3820,7 +3813,7 @@ impl Render for Browser {
             .on_action(cx.listener(|this, _: &Reload, _, cx| this.reload(cx)))
             .on_action(cx.listener(|this, _: &GoBack, _, cx| this.go_back(cx)))
             .on_action(cx.listener(|this, _: &GoForward, _, cx| this.go_forward(cx)))
-            .on_action(cx.listener(|this, _: &ToggleBookmark, _, cx| this.toggle_bookmark(cx)))
+            .on_action(cx.listener(|this, _: &ToggleBookmark, window, cx| this.toggle_bookmark(window, cx)))
             .on_action(cx.listener(|this, _: &ShowHistory, window, cx| {
                 this.show_page(InternalPage::History, window, cx)
             }))

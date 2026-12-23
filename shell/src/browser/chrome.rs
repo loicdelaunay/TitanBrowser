@@ -1763,14 +1763,21 @@ impl Browser {
         bar = bar.children(self.render_translate_button(cx));
         let tab = &self.tabs[self.active];
         if tab.is_web() && is_web_url(&tab.url) {
-            let (glyph, color) = if self.is_bookmarked(&tab.url) {
-                (Icon::StarFill, theme.primary)
+            let (glyph, color, tip) = if self.is_bookmarked(&tab.url) {
+                (Icon::StarFill, theme.primary, "Modifier le favori (Ctrl+D)")
             } else {
-                (Icon::Star, theme.on_surface_variant)
+                (Icon::Star, theme.on_surface_variant, "Ajouter aux favoris (Ctrl+D)")
             };
+            let corner = self.star_corner.clone();
             bar = bar.child(
-                small_button("bookmark", glyph, color, "Ajouter aux favoris (Ctrl+D)")
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_bookmark(cx))),
+                small_button("bookmark", glyph, color, tip)
+                    .relative()
+                    .child(
+                        canvas(move |bounds, _, _| corner.set(Some(bounds.bottom_right() + point(px(0.), sp(6.)))), |_, _, _, _| {})
+                            .absolute()
+                            .size_full(),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_bookmark(window, cx))),
             );
         }
         div().flex_1().min_w_0().flex().items_center().justify_center().px(sp(4.)).child(bar)

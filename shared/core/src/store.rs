@@ -942,30 +942,53 @@ impl Store {
 
     /// Déplace un marque-page dans `folder`, juste avant `before` (n'importe
     /// quel autre marque-page) ou, sans `before`, après le dernier de ce
-    /// dossier. L'ordre est global : les dossiers de la barre, placés selon
+    /// dossier et de ses sous-dossiers. L'ordre est global : les dossiers de la barre, placés selon
     /// leur premier marque-page, gardent leur place.
     pub fn move_bookmark(&mut self, id: i64, folder: &str, before: Option<i64>) -> Result<()> {
+        self.move_block(|other, _| other == id, |_| folder.to_owned(), folder, before)
+    }
+
+    /// Déplace un dossier, avec tout son contenu, dans le dossier `into`
+    /// (vide : la racine), juste avant `before` ou à la fin. Un dossier du même
+    /// nom qui s'y trouve déjà reçoit son contenu. Sans effet vers lui-même.
+    pub fn move_bookmark_folder(&mut self, path: &str, into: &str, before: Option<i64>) -> Result<()> {
+        if path.is_empty() || is_inside(into, path) {
+            return Ok(());
+        }
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let new = if into.is_empty() { name.to_owned() } else { format!("{into}/{name}") };
+        self.move_block(|_, folder| is_inside(folder, path), |folder| format!("{new}{}", &folder[path.len()..]), into, before)
+    }
+
+    /// Déplace ensemble les marque-pages choisis par `moved`, qui gardent leur
+    /// ordre ; `rename` donne leur nouveau dossier.
+    fn move_block(
+        &mut self,
+        moved: impl Fn(i64, &str) -> bool,
+        rename: impl Fn(&str) -> String,
+        into: &str,
+        before: Option<i64>,
+    ) -> Result<()> {
         let tx = self.conn.transaction()?;
         let all: Vec<(i64, String)> = {
             let mut statement = tx.prepare_cached("SELECT id, folder FROM bookmarks ORDER BY position, id")?;
             let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
-        let mut order: Vec<i64> = all.iter().map(|(other, _)| *other).filter(|other| *other != id).collect();
-        let at = match before.and_then(|before| order.iter().position(|other| *other == before)) {
-            Some(at) => at,
-            None => all
-                .iter()
-                .filter(|(other, other_folder)| *other != id && other_folder == folder)
-                .filter_map(|(other, _)| order.iter().position(|o| o == other))
-                .max()
-                .map_or(order.len(), |last| last + 1),
-        };
-        order.insert(at, id);
-        tx.execute("UPDATE bookmarks SET folder = ?1 WHERE id = ?2", params![folder, id])?;
+        let (block, mut order): (Vec<_>, Vec<_>) = all.into_iter().partition(|(id, folder)| moved(*id, folder));
+        let at = before
+            .and_then(|before| order.iter().position(|(other, _)| *other == before))
+            .or_else(|| order.iter().rposition(|(_, folder)| is_inside(folder, into)).map(|last| last + 1))
+            .unwrap_or(order.len());
+        for (id, folder) in &block {
+            tx.execute("UPDATE bookmarks SET folder = ?1 WHERE id = ?2 AND folder <> ?1", params![rename(folder), id])?;
+        }
+        order.splice(at..at, block);
         {
-            let mut update = tx.prepare_cached("UPDATE bookmarks SET position = ?1 WHERE id = ?2")?;
-            for (position, id) in order.iter().enumerate() {
+            // Seules les places qui changent sont écrites : la synchronisation
+            // n'envoie que celles-là.
+            let mut update = tx.prepare_cached("UPDATE bookmarks SET position = ?1 WHERE id = ?2 AND position <> ?1")?;
+            for (position, (id, _)) in order.iter().enumerate() {
                 update.execute(params![position as i64 + 1, id])?;
             }
         }
@@ -1230,6 +1253,11 @@ fn like_pattern(query: &str) -> String {
     pattern
 }
 
+/// Le dossier `folder` est-il `parent` ou un de ses sous-dossiers ?
+fn is_inside(folder: &str, parent: &str) -> bool {
+    parent.is_empty() || folder.strip_prefix(parent).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1261,6 +1289,36 @@ mod tests {
         // Un nouveau marque-page va à la fin.
         s.add_bookmark("https://e.test/", "e", "Barre", 10).unwrap();
         assert_eq!(titles(&s, "Barre").last().map(String::as_str), Some("e"));
+    }
+
+    #[test]
+    fn whole_bookmark_folders_can_be_moved() {
+        let mut s = store();
+        for (i, (title, folder)) in
+            [("a", "Barre"), ("n1", "Barre/NAS"), ("n2", "Barre/NAS/Films"), ("t", "Barre/True"), ("x", "Autre")].iter().enumerate()
+        {
+            s.add_bookmark(&format!("https://{title}.test/"), title, folder, i as i64).unwrap();
+        }
+        let id = |s: &Store, title: &str| s.all_bookmarks().unwrap().into_iter().find(|b| b.title == title).unwrap().id;
+        let all = |s: &Store| -> Vec<String> {
+            s.all_bookmarks().unwrap().into_iter().map(|b| format!("{}:{}", b.folder, b.title)).collect()
+        };
+        // Sans voisin, un favori va après les sous-dossiers, pas avant.
+        let (a, t) = (id(&s, "a"), id(&s, "t"));
+        s.move_bookmark(a, "Barre", None).unwrap();
+        assert_eq!(all(&s), ["Barre/NAS:n1", "Barre/NAS/Films:n2", "Barre/True:t", "Barre:a", "Autre:x"]);
+        // Un dossier change de place avec son contenu…
+        s.move_bookmark_folder("Barre/True", "Barre", Some(id(&s, "n1"))).unwrap();
+        assert_eq!(all(&s), ["Barre/True:t", "Barre/NAS:n1", "Barre/NAS/Films:n2", "Barre:a", "Autre:x"]);
+        // … ou de dossier.
+        s.move_bookmark_folder("Barre/NAS", "Barre/True", None).unwrap();
+        assert_eq!(all(&s), ["Barre/True:t", "Barre/True/NAS:n1", "Barre/True/NAS/Films:n2", "Barre:a", "Autre:x"]);
+        s.move_bookmark_folder("Barre/True/NAS", "", Some(t)).unwrap();
+        assert_eq!(all(&s)[..3], ["NAS:n1", "NAS/Films:n2", "Barre/True:t"]);
+        // Dans lui-même : rien ne bouge.
+        let before = all(&s);
+        s.move_bookmark_folder("NAS", "NAS/Films", None).unwrap();
+        assert_eq!(all(&s), before);
     }
 
     #[test]
