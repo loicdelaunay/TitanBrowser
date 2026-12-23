@@ -63,7 +63,7 @@ pub struct State {
     /// Cadres et workers attachés (session, type), dont les domaines restent à
     /// activer : impossible depuis `on_event`.
     arrived: Vec<(String, String)>,
-    console: console::Store,
+    pub console: console::Store,
     network: network::Store,
     sheets: css::Sheets,
     logpoints: logpoints::State,
