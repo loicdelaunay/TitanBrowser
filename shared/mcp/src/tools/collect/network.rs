@@ -391,8 +391,13 @@ fn get(ctx: &Ctx, args: &Value) -> Result<Output, String> {
     push_headers(&mut out, request.request_headers(), ctx.access.control);
     if request.has_body {
         out.push("### Request Body");
-        let body = request.body.clone().or_else(|| fetch_request_body(ctx, page, &request));
-        push_body(&mut out, body.ok_or("<Request body not available anymore>".into()), request_file)?;
+        // Un formulaire de connexion envoyé s'y lirait en clair.
+        if ctx.access.control {
+            let body = request.body.clone().or_else(|| fetch_request_body(ctx, page, &request));
+            push_body(&mut out, body.ok_or("<Request body not available anymore>".into()), request_file)?;
+        } else {
+            out.push(MASKED);
+        }
     }
     if request.status.is_some() {
         out.push("### Response Headers");
