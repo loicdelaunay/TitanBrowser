@@ -187,6 +187,13 @@ private fun Account(model: AppModel, sync: SyncManager.State) {
                     )
                 }
             }
+            sync.info?.let { info ->
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "${info.name.ifBlank { "Serveur" }} · version ${info.version}",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             sync.usage?.let { usage ->
                 Spacer(Modifier.height(12.dp))
                 val ratio = if (usage.quotaBytes > 0u) (usage.bytes.toDouble() / usage.quotaBytes.toDouble()).toFloat() else 0f

@@ -271,6 +271,32 @@ mod devices {
         // Rien de neuf : rien à renvoyer.
         assert_eq!(a.sync(vec![]).pushed, 0);
 
+        // A range ses favoris : un dossier entier et un favori changent de
+        // place, B retrouve les mêmes dossiers dans le même ordre.
+        let order = |device: &Device| -> Vec<String> {
+            device.store().all_bookmarks().unwrap().into_iter().map(|b| format!("{}:{}", b.folder, b.title)).collect()
+        };
+        for (title, folder) in [("Bbox", "Serveurs"), ("NAS 1", "Serveurs/NAS"), ("NAS 2", "Serveurs/NAS"), ("VPS", "Serveurs/VPS")] {
+            a.store().add_bookmark(&format!("https://exemple.fr/{}", title.replace(' ', "")), title, folder, 2).unwrap();
+        }
+        a.sync(vec![]);
+        b.sync(vec![]);
+        assert_eq!(order(&a), order(&b));
+        let id = |title: &str| a.store().all_bookmarks().unwrap().into_iter().find(|b| b.title == title).unwrap().id;
+        a.store().move_bookmark_folder("Serveurs/VPS", "Serveurs", Some(id("Bbox"))).unwrap();
+        a.store().move_bookmark(id("Bbox"), "Serveurs/NAS", Some(id("NAS 2"))).unwrap();
+        a.sync(vec![]);
+        assert!(b.sync(vec![]).effects.contains(&Effect::DataChanged));
+        assert_eq!(order(&b)[1..], ["Serveurs/VPS:VPS", "Serveurs/NAS:NAS 1", "Serveurs/NAS:Bbox", "Serveurs/NAS:NAS 2"]);
+        assert_eq!(order(&a), order(&b));
+        // Ce qui vient d'être reçu n'est pas renvoyé.
+        assert_eq!(b.sync(vec![]).pushed, 0);
+        for title in ["VPS", "NAS 1", "Bbox", "NAS 2"] {
+            a.store().remove_bookmark(&format!("https://exemple.fr/{}", title.replace(' ', ""))).unwrap();
+        }
+        a.sync(vec![]);
+        b.sync(vec![]);
+
         // B retire le favori et envoie un onglet à A.
         b.store().remove_bookmark("https://exemple.fr/").unwrap();
         let command = data::Command {

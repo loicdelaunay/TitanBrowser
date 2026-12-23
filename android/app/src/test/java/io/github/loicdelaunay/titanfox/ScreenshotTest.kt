@@ -60,6 +60,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import uniffi.titanfox_core_ffi.AccountUsage
+import uniffi.titanfox_core_ffi.ServerInfo
 import uniffi.titanfox_core_ffi.Bookmark
 import uniffi.titanfox_core_ffi.Device
 import uniffi.titanfox_core_ffi.HistoryEntry
@@ -278,6 +279,7 @@ class ScreenshotTest {
             SyncManager.State(
                 signedIn = true, login = "loic", server = "https://sync.exemple.fr", status = SyncManager.Status.Synced(System.currentTimeMillis() - 30_000),
                 usage = AccountUsage(3_400_000u, 1200u, 200_000_000u),
+                info = ServerInfo("Serveur de la maison", "0.5.21", "invite"),
                 devices = listOf(
                     Device("a", "Galaxy Z Fold7", "android", System.currentTimeMillis(), true),
                     Device("b", "PC du salon", "windows", System.currentTimeMillis() - 600_000, false),

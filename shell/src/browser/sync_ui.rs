@@ -121,9 +121,31 @@ fn host(url: &str) -> String {
     url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_else(|| url.to_owned())
 }
 
+/// Nom et version du serveur, et ce qu'il faut en penser.
+fn server_version(info: &crate::sync::api::Info) -> String {
+    use crate::update::Version;
+    let current = Version::current();
+    let advice = match Version::parse(&info.version) {
+        Some(version) if version < current => {
+            format!(". La {} est disponible sur la page des versions de TitanFox", env!("CARGO_PKG_VERSION"))
+        },
+        Some(version) if version == current => ", la même que TitanFox".to_owned(),
+        _ => String::new(),
+    };
+    let name = if info.name.trim().is_empty() { "titanfox-sync" } else { info.name.trim() };
+    format!("{name} · version {}{advice}.", info.version)
+}
+
 impl Browser {
     fn sync_hub(cx: &Context<Self>) -> Option<Entity<SyncHub>> {
         hub::hub(cx)
+    }
+
+    /// Envoie bientôt aux autres appareils ce qui vient de changer ici.
+    pub(super) fn sync_soon(&self, cx: &mut Context<Self>) {
+        if let Some(hub) = Self::sync_hub(cx) {
+            hub.update(cx, |hub, cx| hub.schedule_soon(cx));
+        }
     }
 
     /// Abonnements au service : affichage à jour et effets reçus.
@@ -141,8 +163,7 @@ impl Browser {
                 {
                     self.page_data.apps = apps;
                 }
-                self.refresh_bar(cx);
-                self.refresh_page_data(cx);
+                self.reload_bar(cx);
             },
             Effect::ExtensionsChanged if main => {
                 let before: Vec<String> = self.extensions.list.iter().map(|e| format!("{}:{}", e.id, e.enabled)).collect();
@@ -473,6 +494,7 @@ impl Browser {
             format!("{} éléments · {}{quota}", account.usage.records, super::settings_page::human_size(account.usage.bytes))
         });
         let (busy, message, recovery_key) = (hub.busy, hub.message.clone(), hub.recovery_key.clone());
+        let info = hub.info.clone();
 
         let mut rows = Vec::new();
         if let Some(key) = recovery_key {
@@ -535,6 +557,9 @@ impl Browser {
                 })),
             ),
         );
+        if let Some(info) = &info {
+            rows.push(Row::new("Serveur", server_version(info)).keywords("serveur version mise a jour"));
+        }
         if let Some(usage) = usage {
             rows.push(Row::new("Espace sur le serveur", usage).keywords("quota espace stockage"));
         }
@@ -1017,5 +1042,19 @@ impl Browser {
             return Vec::new();
         }
         hub.remote.devices.iter().map(|d| (d.id.clone(), d.set.device.clone())).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_server_version_is_compared_to_ours() {
+        let info = |version: &str| crate::sync::api::Info { name: "Maison".into(), version: version.into(), protocol: 1, registration: "open".into() };
+        assert!(server_version(&info(env!("CARGO_PKG_VERSION"))).contains("la même que TitanFox"));
+        assert!(server_version(&info("0.0.1")).starts_with("Maison · version 0.0.1. La "));
+        assert_eq!(server_version(&info("999.0.0")), "Maison · version 999.0.0.");
+        assert_eq!(server_version(&info("dev")), "Maison · version dev.");
     }
 }

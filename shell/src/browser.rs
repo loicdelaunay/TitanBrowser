@@ -1100,7 +1100,7 @@ impl Browser {
             this.page_data.apps = apps;
         }
         this.load_addons();
-        this.refresh_bar(cx);
+        this.reload_bar(cx);
         this.apply_theme(window, cx);
         // Chaque fenêtre du navigateur a sa session (comme Firefox) : celle
         // qu'on rouvre, ou au lancement celles de la dernière fois.

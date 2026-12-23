@@ -232,8 +232,23 @@ impl Browser {
             .map_or_else(String::new, |name| (*name).to_owned())
     }
 
-    /// Relit les favoris après un changement.
+    /// Après un changement des favoris fait ici : les relit, prévient les
+    /// autres fenêtres et l'envoie tout de suite aux autres appareils.
     pub(super) fn refresh_bar(&mut self, cx: &mut Context<Self>) {
+        let before = std::mem::take(&mut self.bar.bookmarks);
+        self.reload_bar(cx);
+        if self.bar.bookmarks == before {
+            return;
+        }
+        for window in cx.windows().into_iter().filter_map(|window| window.downcast::<Browser>()) {
+            // Celle-ci, en cours de mise à jour, est ignorée.
+            let _ = window.update(cx, |browser, _, cx| browser.reload_bar(cx));
+        }
+        self.sync_soon(cx);
+    }
+
+    /// Relit les favoris.
+    pub(super) fn reload_bar(&mut self, cx: &mut Context<Self>) {
         if let Some(store) = &self.store {
             match store.all_bookmarks() {
                 Ok(bookmarks) => self.bar.bookmarks = bookmarks,

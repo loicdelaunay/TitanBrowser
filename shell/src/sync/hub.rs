@@ -20,6 +20,7 @@ use crate::store::Store;
 
 /// Attente après un changement local avant d'envoyer (regroupe les rafales).
 const DEBOUNCE: Duration = Duration::from_secs(3);
+const SOON: Duration = Duration::from_millis(500);
 /// Cycle de secours, même sans signal du serveur.
 const PERIOD: Duration = Duration::from_secs(5 * 60);
 
@@ -315,11 +316,21 @@ impl SyncHub {
 
     /// Changement local : envoi groupé quelques secondes plus tard.
     pub fn schedule(&mut self, cx: &mut Context<Self>) {
+        self.schedule_in(DEBOUNCE, cx);
+    }
+
+    /// Changement voulu par l'utilisateur (favori rangé, supprimé…) : ses
+    /// autres appareils le voient presque aussitôt.
+    pub fn schedule_soon(&mut self, cx: &mut Context<Self>) {
+        self.schedule_in(SOON, cx);
+    }
+
+    fn schedule_in(&mut self, delay: Duration, cx: &mut Context<Self>) {
         if self.credentials.is_none() {
             return;
         }
         self._debounce = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(DEBOUNCE).await;
+            cx.background_executor().timer(delay).await;
             let _ = this.update(cx, |hub, cx| hub.sync_now(cx));
         }));
     }
