@@ -7,7 +7,7 @@
 //! passent par le thread de l'interface et repartent par un canal.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
@@ -43,6 +43,18 @@ const QUIET: Duration = Duration::from_secs(600);
 struct ShellBackend {
     calls: UnboundedSender<Call>,
     has_cdp: Arc<AtomicBool>,
+    data_dir: PathBuf,
+}
+
+/// ffmpeg installé avec le téléchargement de vidéos, s'il l'a déjà été.
+fn installed_ffmpeg(data_dir: &Path) -> Option<PathBuf> {
+    let tools = std::fs::read_dir(data_dir.join("downloads").join("outils")).ok()?;
+    let name = format!("ffmpeg{}", std::env::consts::EXE_SUFFIX);
+    tools
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("ffmpeg-"))
+        .map(|entry| entry.path().join(&name))
+        .find(|path| path.is_file())
 }
 
 impl ShellBackend {
@@ -55,9 +67,8 @@ impl ShellBackend {
 
 impl Backend for ShellBackend {
     fn browser(&self, command: &str, args: Value, timeout: Duration) -> Result<Value, String> {
-        // Les processus de l'ordinateur ne concernent pas l'interface.
         if command == "ffmpeg" {
-            return Ok(Value::Null);
+            return Ok(json!(installed_ffmpeg(&self.data_dir)));
         }
         self.ask(timeout, |reply| Call::Browser { command: command.to_owned(), args, reply })
     }
@@ -116,7 +127,7 @@ pub fn init(data_dir: &Path, cx: &mut App) {
     let keys = KeyStore::open(data_dir).map(Arc::new).inspect_err(|error| log::error!("clés du serveur MCP : {error}")).ok();
     let (calls, mut receiver) = unbounded();
     let (sessions, has_cdp) = (Arc::<Sessions>::default(), Arc::new(AtomicBool::new(false)));
-    let backend = Arc::new(ShellBackend { calls, has_cdp: has_cdp.clone() });
+    let backend = Arc::new(ShellBackend { calls, has_cdp: has_cdp.clone(), data_dir: data_dir.to_owned() });
     cx.set_global(McpHub {
         keys,
         server: Some(Arc::new(Server { backend, sessions: sessions.clone() })),

@@ -178,6 +178,11 @@ jobs:
           node shared/pages/tests/essai-mots-de-passe.mjs
           cargo build -q -p titanfox-translate --example pont
           node shared/translate/tests/essai.mjs
+      # Serveur MCP : chaque outil, dans le même Chromium.
+      - name: Serveur MCP
+        run: |
+          export CHROMIUM=$(node -p "require('playwright').chromium.executablePath()")
+          cargo test -p titanfox-mcp --features chromium
       - uses: actions/upload-artifact@v4
         if: always()
         with:
