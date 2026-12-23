@@ -39,7 +39,7 @@ note.addEventListener('keydown', (e) => { if (e.ctrlKey) etat.textContent = 'ctr
 
 fn run(bench: &Bench, name: &str, args: Value) -> Result<Output, String> {
     let access = Access { control: true, files: true, lan: false };
-    lite::run(&Ctx { backend: &*bench.server.backend, sessions: &bench.server.sessions, access }, name, &args)
+    lite::run(&Ctx { backend: &bench.server.backend, sessions: &bench.server.sessions, access }, name, &args)
 }
 
 fn call(bench: &Bench, name: &str, args: Value) -> String {

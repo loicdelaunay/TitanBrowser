@@ -313,12 +313,12 @@ impl Browser {
             format!(
                 "Ouvre le protocole DevTools sur 127.0.0.1:{port}, pour Playwright, chrome://inspect ou « chrome-devtools-mcp --browserUrl \
                  http://127.0.0.1:{port} ». Sans clé : tout programme de ce PC pourra lire vos pages. Laissez-le éteint pour le pilotage \
-                 par MCP, qui n'en a pas besoin. Pris en compte au prochain démarrage."
+                 par MCP, qui n'en a pas besoin. Les pages se rechargent."
             )
         } else {
             format!(
                 "Ouvre le serveur de débogage de Servo sur 127.0.0.1:{port} : dans Firefox, about:debugging › Configurer, ajoutez cette \
-                 adresse. Pris en compte au prochain démarrage du moteur."
+                 adresse. Les pages se rechargent."
             )
         };
         let debugging = Block {
@@ -328,7 +328,12 @@ impl Browser {
                 Row::new("Ouvrir le port de débogage", description)
                     .keywords("devtools firefox chrome playwright remote debugging inspecteur debogueur")
                     .control(switch("remote-devtools", settings.remote_devtools, theme).on_click(cx.listener(
-                        |this, _: &ClickEvent, _, cx| this.update_settings(cx, |s| s.remote_devtools = !s.remote_devtools),
+                        |this, _: &ClickEvent, window, cx| {
+                            this.update_settings(cx, |s| s.remote_devtools = !s.remote_devtools);
+                            // Option de lancement du moteur ; les autres fenêtres
+                            // redémarrent le leur en reprenant le réglage.
+                            this.restart_engine(window, cx);
+                        },
                     ))),
             ],
             advanced: vec![],

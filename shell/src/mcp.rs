@@ -157,6 +157,8 @@ pub fn apply(settings: &Settings, cx: &mut App) {
         return;
     }
     let hub = cx.global_mut::<McpHub>();
+    // Décide des outils annoncés, avant même le premier appel.
+    hub.has_cdp.store(cfg!(windows) && settings.engine == crate::settings::EngineKind::System, Ordering::Relaxed);
     let wanted = match forced_port() {
         Some(port) => Some((port, false)),
         None => settings.mcp_enabled.then_some((settings.mcp_port, settings.mcp_lan)),
