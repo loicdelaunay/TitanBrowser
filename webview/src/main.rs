@@ -11,6 +11,7 @@
 
 #[cfg(windows)]
 mod app;
+mod devtools;
 #[cfg(windows)]
 mod lists;
 mod loads;
