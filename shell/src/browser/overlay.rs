@@ -17,6 +17,7 @@ use gpui::{
 };
 use titanfox_ipc::{PageMenuEntry, PageOption, Rect, ShellMsg, TabId};
 
+use super::bookmarks_bar::Slot;
 use super::Browser;
 use super::chrome::to_physical;
 use crate::assets::Icon;
@@ -35,9 +36,15 @@ pub(super) struct MenuItem {
     checked: Option<bool>,
     /// Ouvre un sous-niveau (flèche à droite, le menu reste ouvert).
     submenu: bool,
+    /// Le menu reste ouvert après un clic.
+    keep_open: bool,
     action: Handler,
     /// Action secondaire (clic molette ou Ctrl+clic : ouvrir en arrière-plan).
     background_action: Option<Handler>,
+    /// Favori ou dossier de la liste : se glisse et reçoit les autres.
+    slot: Option<Slot>,
+    /// Clic droit.
+    context_action: Option<Handler>,
 }
 
 impl MenuItem {
@@ -53,9 +60,22 @@ impl MenuItem {
             enabled: true,
             checked: None,
             submenu: false,
+            keep_open: false,
             action: Rc::new(action),
             background_action: None,
+            slot: None,
+            context_action: None,
         }
+    }
+
+    pub fn slot(mut self, slot: Slot) -> Self {
+        self.slot = Some(slot);
+        self
+    }
+
+    pub fn context(mut self, action: impl Fn(&mut Browser, &mut Window, &mut Context<Browser>) + 'static) -> Self {
+        self.context_action = Some(Rc::new(action));
+        self
     }
 
     pub fn background(
@@ -93,6 +113,13 @@ impl MenuItem {
 
     pub fn submenu(mut self) -> Self {
         self.submenu = true;
+        self.keep_open = true;
+        self
+    }
+
+    /// Ligne qui ramène au niveau précédent (le menu reste ouvert).
+    pub fn back(mut self) -> Self {
+        self.keep_open = true;
         self
     }
 }
@@ -152,6 +179,8 @@ pub(super) enum OverlayKind {
     GroupEditor(super::groups::GroupId),
     /// Panneau de la traduction de la page.
     Translate,
+    /// Nom et dossier d'un favori, à son ajout ou pour le modifier.
+    BookmarkEditor,
 }
 
 /// Famille de panneau : un second clic sur le bouton qui l'a ouvert le ferme.
@@ -165,6 +194,7 @@ pub(super) enum Tag {
     Windows,
     Other,
     Translate,
+    BookmarkEditor,
 }
 
 impl OverlayKind {
@@ -177,6 +207,7 @@ impl OverlayKind {
             Self::Extensions => Tag::Extensions,
             Self::Windows => Tag::Windows,
             Self::Translate => Tag::Translate,
+            Self::BookmarkEditor => Tag::BookmarkEditor,
             _ => Tag::Other,
         }
     }
@@ -247,6 +278,7 @@ impl Browser {
                 self.group_editor_sub = None;
                 self.save_session(false);
             },
+            OverlayKind::BookmarkEditor => self.finish_bookmark_editor(cx),
             _ => {},
         }
         self.overlay_rect.set(None);
@@ -329,9 +361,10 @@ impl Browser {
             OverlayKind::GroupEditor(gid) => self.render_group_editor(*gid, cx),
             OverlayKind::Select(_) => self.render_select_popup(window, cx),
             OverlayKind::Translate => self.render_translate_panel(cx),
+            OverlayKind::BookmarkEditor => self.render_bookmark_editor(cx),
             _ => {
                 let entries = self.menu_entries(window, cx);
-                Self::render_menu(entries, cx)
+                self.render_menu(entries, cx)
             },
         };
         let panel = self
@@ -373,12 +406,13 @@ impl Browser {
             | OverlayKind::Downloads
             | OverlayKind::Extensions
             | OverlayKind::GroupEditor(_)
-            | OverlayKind::Translate => Vec::new(),
+            | OverlayKind::Translate
+            | OverlayKind::BookmarkEditor => Vec::new(),
         }
     }
 
     /// Menu Material 3 : lignes avec icône, libellé et raccourci.
-    pub(super) fn render_menu(entries: Vec<MenuEntry>, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_menu(&self, entries: Vec<MenuEntry>, cx: &mut Context<Self>) -> Div {
         let theme = Theme::get(cx);
         let mut list = div().id("menu-list").flex().flex_col().py(sp(6.)).max_h(px(640.)).overflow_y_scroll();
         for (index, entry) in entries.into_iter().enumerate() {
@@ -395,14 +429,14 @@ impl Browser {
                     .child(text)
                     .into_any_element(),
                 MenuEntry::Custom(element) => element,
-                MenuEntry::Item(item) => Self::render_menu_item(index, item, &theme, cx).into_any_element(),
+                MenuEntry::Item(item) => self.render_menu_item(index, item, &theme, cx).into_any_element(),
             });
         }
         div().min_w(sp(232.)).max_w(px(420.)).child(list)
     }
 
-    fn render_menu_item(index: usize, item: MenuItem, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
-        let MenuItem { label, icon: glyph, image, shortcut, enabled, checked, submenu, action, background_action } = item;
+    fn render_menu_item(&self, index: usize, item: MenuItem, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let MenuItem { label, icon: glyph, image, shortcut, enabled, checked, submenu, keep_open, action, background_action, slot, context_action } = item;
         let content = if enabled { theme.on_surface } else { theme.on_surface.opacity(0.38) };
         let muted = if enabled { theme.on_surface_variant } else { theme.on_surface.opacity(0.38) };
         let hover = theme.hover(theme.on_surface);
@@ -426,11 +460,23 @@ impl Browser {
             .child(div().flex_1().min_w_0().truncate().child(label))
             .children(shortcut.map(|s| div().pl(sp(16.)).body_small().text_color(muted).child(s)))
             .children(submenu.then(|| icon(Icon::ChevronRight, ic(18.), muted)));
+        if let Some(context) = context_action {
+            row = row.on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    context(this, window, cx);
+                }),
+            );
+        }
+        if let Some(slot) = slot {
+            row = self.drag_slot(row, slot, keep_open.then(|| action.clone()), cx);
+        }
         if enabled {
             let bg_click = background_action.clone();
             row = row.hover(move |style| style.bg(hover)).on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 let run_bg = event.modifiers().secondary(cx) && bg_click.is_some();
-                if !submenu {
+                if !keep_open {
                     this.overlay_rect.set(None);
                     // Le menu est fermé avant l'action : elle peut en ouvrir un autre.
                     if let Some(overlay) = this.overlay.take() {

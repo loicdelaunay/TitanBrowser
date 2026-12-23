@@ -269,7 +269,7 @@ De petits modules propres à TitanFox, à installer depuis *Réglages › Addons
 | **Autorisations** | Caméra, micro et position par site · oubli en un clic · fenêtres autorisées par site |
 | **Reprise** | Favoris de Chrome, Edge, Brave, Firefox, Opera et Vivaldi |
 | **Mises à jour** | Cherchées toutes les heures, annoncées avec leurs nouveautés, installées au redémarrage |
-| **Curieux** | Moteur Servo, écrit en Rust, à essayer d'un clic · pilotage par une IA (serveur MCP, coupé par défaut) |
+| **Curieux** | Moteur Servo, écrit en Rust, à essayer d'un clic · pilotage par une IA avec les outils de Chrome DevTools MCP, une clé par assistant, sur ce PC ou le réseau local (coupé par défaut) |
 
 </details>
 

@@ -8,6 +8,7 @@
 //! n'a pas d'équivalent public.
 
 use std::collections::{HashMap, HashSet};
+use std::ptr::NonNull;
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -20,11 +21,11 @@ use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSBitmapImageFileType,
     NSBitmapImageRep, NSImage, NSImageCompressionFactor,
 };
-use objc2_foundation::{NSDate, NSDictionary, NSError, NSNumber, NSPoint, NSRect, NSSet, NSSize, NSString};
+use objc2_foundation::{NSArray, NSDate, NSDictionary, NSError, NSHTTPCookie, NSNumber, NSPoint, NSRect, NSSet, NSSize, NSString};
 use objc2_web_kit::{
     WKSnapshotConfiguration, WKWebView, WKWebsiteDataStore, WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache,
 };
-use titanfox_ipc::{EngineMsg, TabId, TabStat};
+use titanfox_ipc::{Cookie, EngineMsg, TabId, TabStat};
 use wry::WryWebView;
 
 use super::Emit;
@@ -59,6 +60,37 @@ pub(super) fn tab_preview(webview: &WKWebView, id: TabId, emit: Emit) {
         configuration.setSnapshotWidth(Some(&NSNumber::numberWithDouble(PREVIEW_WIDTH / scale)));
         webview.takeSnapshotWithConfiguration_completionHandler(Some(&configuration), &done);
     }
+}
+
+/// Cookies que la page enverrait au site `origin`, dans son propre magasin
+/// (celui d'une fenêtre privée ne contient que les siens).
+pub(super) fn read_cookies(webview: &WKWebView, origin: &str, request: u64, emit: Emit) {
+    let host = origin.split("://").nth(1).unwrap_or_default().split(['/', ':']).next().unwrap_or_default().to_ascii_lowercase();
+    let done = RcBlock::new(move |list: NonNull<NSArray<NSHTTPCookie>>| {
+        // SAFETY: liste passée par WebKit, vivante pendant le rappel.
+        let cookies = unsafe { list.as_ref() }
+            .iter()
+            .filter(|cookie| {
+                let domain = cookie.domain().to_string().to_ascii_lowercase();
+                match domain.strip_prefix('.') {
+                    Some(base) => host == base || host.ends_with(&domain),
+                    None => host == domain,
+                }
+            })
+            .map(|cookie| Cookie {
+                name: cookie.name().to_string(),
+                value: cookie.value().to_string().into(),
+                domain: cookie.domain().to_string(),
+                path: cookie.path().to_string(),
+                secure: cookie.isSecure(),
+                http_only: cookie.isHTTPOnly(),
+                expires: cookie.expiresDate().map(|date| date.timeIntervalSince1970() as i64),
+            })
+            .collect();
+        emit(EngineMsg::Cookies { request, result: Ok(cookies) });
+    });
+    // SAFETY: objets WebKit sur le fil principal.
+    unsafe { webview.configuration().websiteDataStore().httpCookieStore().getAllCookies(&done) };
 }
 
 /// Capture de la partie visible de la page, en PNG (base64).

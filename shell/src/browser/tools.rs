@@ -1,22 +1,24 @@
 //! Pilotage par MCP, et requêtes au moteur dont la réponse arrive plus tard
 //! (exécution de JavaScript, capture d'écran).
 
-use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
 
-use futures::StreamExt;
-use gpui::{Context, Window};
+use gpui::{Context, Window, px, size};
 use serde_json::{Value, json};
 use titanfox_ipc::{ShellMsg, TabId};
 
 use super::{Browser, EngineState};
-use crate::mcp::{self, McpCall};
+use crate::mcp::Reply;
 use crate::omnibox::{self, Destination};
 use crate::theme::Theme;
+
+/// Un onglet reste éveillé ce temps-là après la dernière commande d'un assistant.
+const DRIVEN_FOR: Duration = Duration::from_secs(600);
 
 /// Réponse attendue du moteur.
 pub(super) enum Pending {
     /// Résultat d'un outil MCP.
-    Mcp { reply: Sender<Result<Value, String>>, screenshot: bool },
+    Mcp { reply: Reply, screenshot: bool },
     /// Informations de la page pour l'installation d'une application.
     PageInfo,
     /// Requête de l'inspecteur.
@@ -28,31 +30,6 @@ pub(super) enum Pending {
 }
 
 impl Browser {
-    /// Démarre le serveur MCP s'il est activé dans les réglages, ou si
-    /// `TITANFOX_MCP_PORT` est définie (développement).
-    pub(super) fn start_mcp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let forced = std::env::var("TITANFOX_MCP_PORT").ok().and_then(|port| port.parse::<u16>().ok());
-        let Some(port) = forced.or(self.settings().mcp_enabled.then_some(self.settings().mcp_port)) else {
-            return;
-        };
-        let started = mcp::load_or_create_token(&self.profile.data_dir).and_then(|token| mcp::start(port, token));
-        match started {
-            Ok((address, mut calls)) => {
-                log::info!("serveur MCP : http://{address}/mcp");
-                self.mcp_address = Some(address);
-                self.mcp_task = Some(cx.spawn_in(window, async move |this, cx| {
-                    while let Some(call) = calls.next().await {
-                        let alive = this.update_in(cx, |this, window, cx| this.mcp_call(call, window, cx));
-                        if alive.is_err() {
-                            break;
-                        }
-                    }
-                }));
-            },
-            Err(error) => log::error!("serveur MCP non démarré sur le port {port} : {error}"),
-        }
-    }
-
     /// Envoie une requête au moteur et note qui attend la réponse.
     pub(super) fn request(&mut self, pending: Pending, build: impl FnOnce(u64) -> ShellMsg) -> u64 {
         let request = self.next_request;
@@ -150,15 +127,96 @@ impl Browser {
         Ok(tab.id)
     }
 
-    fn mcp_call(&mut self, call: McpCall, window: &mut Window, cx: &mut Context<Self>) {
-        let McpCall { tool, args, reply } = call;
-        // Outils dont la réponse vient du moteur.
-        match tool.as_str() {
-            "eval_js" | "screenshot" => {
-                let screenshot = tool == "screenshot";
-                let target = self.loaded_tab(&args);
+    /// Le moteur connaît-il le protocole DevTools de Chromium (WebView2) ?
+    pub fn has_devtools_protocol(&self) -> bool {
+        cfg!(windows) && (self.is_private() || self.settings().engine == crate::settings::EngineKind::System)
+    }
+
+    pub fn has_tab(&self, id: TabId) -> bool {
+        self.index_of(id).is_some()
+    }
+
+    /// Onglets de la fenêtre, au format des pages du serveur MCP.
+    pub fn mcp_pages(&self) -> Vec<Value> {
+        let page = |(index, tab): (usize, &super::Tab)| {
+            json!({
+                "id": tab.id,
+                "url": tab.url,
+                "title": tab.display_title(),
+                "selected": index == self.active,
+                "loading": tab.loading,
+                "web": tab.is_web(),
+            })
+        };
+        self.tabs.iter().enumerate().map(page).collect()
+    }
+
+    /// Dit à l'utilisateur qu'un assistant pilote le navigateur.
+    pub fn announce_assistant(&mut self, cx: &mut Context<Self>) {
+        if self.settings().mcp_notice {
+            self.notice = Some("Un assistant pilote TitanFox. Pour l'arrêter : Réglages › Développeurs › Pilotage par MCP.".into());
+            cx.notify();
+        }
+    }
+
+    /// Un onglet piloté ne se met ni en veille ni en pause.
+    fn mcp_touch(&mut self, id: TabId) {
+        let first = self.mcp_driven.insert(id, Instant::now()).is_none_or(|last| last.elapsed() > DRIVEN_FOR);
+        if first && let Some(index) = self.index_of(id) {
+            self.send_keep_awake(index);
+        }
+    }
+
+    /// Onglet piloté il y a peu par un assistant.
+    pub(super) fn is_driven(&self, id: TabId) -> bool {
+        self.mcp_driven.get(&id).is_some_and(|last| last.elapsed() < DRIVEN_FOR)
+    }
+
+    /// Rend au rythme normal les onglets que plus aucun assistant ne pilote.
+    pub(super) fn release_driven_tabs(&mut self) {
+        let done: Vec<TabId> = self.mcp_driven.iter().filter(|(_, last)| last.elapsed() >= DRIVEN_FOR).map(|(id, _)| *id).collect();
+        for id in done {
+            self.mcp_driven.remove(&id);
+            if let Some(index) = self.index_of(id) {
+                self.send_keep_awake(index);
+            }
+        }
+    }
+
+    /// L'onglet a-t-il été recréé dans le moteur depuis la dernière question ?
+    pub fn take_renewed(&mut self, id: TabId) -> bool {
+        self.mcp_renewed.remove(&id)
+    }
+
+    /// Commande DevTools d'un assistant.
+    pub fn mcp_cdp(&mut self, id: TabId, session: Option<String>, method: String, params: &Value, reply: Reply) {
+        if let Err(error) = self.loaded_tab(&json!({ "id": id })) {
+            return drop(reply.send(Err(error)));
+        }
+        self.mcp_touch(id);
+        let params = params.to_string();
+        self.request(Pending::Mcp { reply, screenshot: false }, |request| ShellMsg::Cdp { id, request, session, method, params });
+    }
+
+    pub fn mcp_watch(&mut self, id: TabId, events: Vec<String>) {
+        self.send(ShellMsg::CdpWatch { id, events });
+    }
+
+    /// Commande du serveur MCP pour l'onglet `id` de cette fenêtre (l'onglet
+    /// visé, ou celui qui était sélectionné). `number` : numéro de page d'un
+    /// onglet.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mcp_browser(&mut self, command: &str, id: TabId, mut args: Value, number: &dyn Fn(TabId) -> u64, reply: Reply, window: &mut Window, cx: &mut Context<Self>) {
+        // Les anciens outils prennent l'onglet affiché quand « id » manque.
+        if args.get("id").is_some_and(|id| !id.is_null()) {
+            args["id"] = json!(id);
+        }
+        self.mcp_touch(id);
+        match command {
+            "eval" | "eval_js" | "screenshot" => {
+                let screenshot = command == "screenshot";
                 let script = args.get("script").and_then(Value::as_str).map(str::to_owned);
-                match (target, script) {
+                match (self.loaded_tab(&json!({ "id": id })), script) {
                     (Err(error), _) => drop(reply.send(Err(error))),
                     (Ok(_), None) if !screenshot => drop(reply.send(Err("paramètre « script » manquant".into()))),
                     (Ok(id), script) => {
@@ -171,12 +229,131 @@ impl Browser {
                         });
                     },
                 }
-                return;
             },
-            _ => {},
+            "wake_page" => self.wake_for_assistant(id, reply, window, cx),
+            _ => {
+                let result = self.mcp_now(command, id, &args, window, cx).map(|mut value| {
+                    // Une page rendue porte son numéro parmi toutes les fenêtres.
+                    if command == "new_page" {
+                        value["id"] = json!(number(value["id"].as_u64().unwrap_or_default()));
+                    }
+                    value
+                });
+                let _ = reply.send(result);
+            },
         }
-        let result = self.mcp_call_now(&tool, &args, window, cx);
-        let _ = reply.send(result);
+    }
+
+    /// Charge une page en veille, et répond quand le moteur l'a.
+    fn wake_for_assistant(&mut self, id: TabId, reply: Reply, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let limit = Instant::now() + Duration::from_secs(14);
+            loop {
+                let ready = this.update_in(cx, |this, window, cx| {
+                    let index = this.index_of(id).ok_or("l'onglet a été fermé")?;
+                    if let EngineState::Failed(reason) = &this.engine_state {
+                        return Err(format!("le moteur ne marche pas : {reason}"));
+                    }
+                    if !this.tabs[index].in_engine {
+                        this.tabs[index].hibernated = false;
+                        this.ensure_in_engine(index);
+                        cx.notify();
+                    }
+                    let ready = this.tabs[index].in_engine && this.engine_ready();
+                    if ready && this.take_renewed(id) {
+                        crate::mcp::forget(window.window_handle().window_id(), id, cx);
+                    }
+                    Ok(ready)
+                });
+                let result = match ready {
+                    Ok(Ok(true)) => Ok(Value::Null),
+                    Ok(Ok(false)) if Instant::now() < limit => {
+                        cx.background_executor().timer(Duration::from_millis(100)).await;
+                        continue;
+                    },
+                    Ok(Ok(false)) => Err("la page ne se charge pas : le moteur démarre encore".to_owned()),
+                    Ok(Err(error)) => Err(error),
+                    Err(_) => Err("la fenêtre a été fermée".to_owned()),
+                };
+                let _ = reply.send(result);
+                return;
+            }
+        })
+        .detach();
+    }
+
+    /// Commandes communes aux navigateurs (voir `titanfox_mcp::Backend`),
+    /// sinon outils propres à TitanFox.
+    fn mcp_now(&mut self, command: &str, id: TabId, args: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        let index = self.index_of(id).ok_or("onglet introuvable")?;
+        match command {
+            "new_page" => {
+                let input = args.get("url").and_then(Value::as_str).unwrap_or("about:blank");
+                let destination = omnibox::resolve(input, self.settings().search_engine).ok_or("url vide")?;
+                let background = args["background"] == true;
+                if !self.visible && !background {
+                    self.reveal(Vec::new(), window, cx);
+                }
+                let before = self.next_tab_id;
+                match destination {
+                    Destination::Url(url) if background => self.open_url_in_background_tab(url, cx),
+                    Destination::Url(url) => self.open_url_in_new_tab(url, window, cx),
+                    Destination::Internal(page) => self.show_page(page, window, cx),
+                }
+                let opened = self.index_of(before).unwrap_or(self.active);
+                return Ok(self.mcp_pages().swap_remove(opened));
+            },
+            "close_page" => self.close_tab(index, window, cx),
+            "select_page" => {
+                if args["front"] == true {
+                    if !self.visible {
+                        self.reveal(Vec::new(), window, cx);
+                    }
+                    self.activate(index, window, cx);
+                    if !window.is_window_active() {
+                        window.activate_window();
+                    }
+                }
+            },
+            // Ces commandes de l'interface visent l'onglet affiché : dans un
+            // autre, la page s'en charge elle-même.
+            "navigate" | "reload" | "back" | "forward" if index != self.active && args.get("id").is_some() => {
+                let script = match command {
+                    "navigate" => {
+                        let input = args.get("url").and_then(Value::as_str).ok_or("paramètre « url » manquant")?;
+                        match omnibox::resolve(input, self.settings().search_engine) {
+                            Some(Destination::Url(url)) => {
+                                self.send(ShellMsg::Navigate { id, url });
+                                return Ok(Value::Null);
+                            },
+                            _ => return Err("adresse web attendue pour un onglet en arrière-plan".into()),
+                        }
+                    },
+                    "reload" => "location.reload()",
+                    "back" => "history.back()",
+                    _ => "history.forward()",
+                };
+                self.send(ShellMsg::EvalJs { id, request: 0, script: script.into() });
+            },
+            "back" => self.go_back(cx),
+            "forward" => self.go_forward(cx),
+            "resize_page" => {
+                let side = |name: &str| args.get(name).and_then(Value::as_f64).filter(|side| (1.0..=10000.0).contains(side));
+                let (Some(width), Some(height)) = (side("width"), side("height")) else {
+                    return Err("« width » et « height » attendus, en pixels".into());
+                };
+                // La fenêtre grandit ou rétrécit d'autant que la page.
+                let (page, scale, now) = (self.active_page_rect(), window.scale_factor(), window.viewport_size());
+                let grow = |side: gpui::Pixels, wanted: f64, current: i32| side + px(wanted as f32 - current as f32 / scale);
+                window.resize(size(grow(now.width, width, page.width as i32), grow(now.height, height, page.height as i32)));
+            },
+            "open_devtools" => {
+                self.activate(index, window, cx);
+                self.send(ShellMsg::OpenDevTools { id });
+            },
+            _ => return self.mcp_call_now(command, args, window, cx),
+        }
+        Ok(Value::Null)
     }
 
     fn mcp_call_now(&mut self, tool: &str, args: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
@@ -264,10 +441,6 @@ impl Browser {
             "reload" => self.reload(cx),
             "go_back" => self.go_back(cx),
             "go_forward" => self.go_forward(cx),
-            "open_private_window" => {
-                let urls = args.get("url").and_then(Value::as_str).map(|url| vec![url.to_owned()]).unwrap_or_default();
-                crate::open_private_window(urls, cx);
-            },
             "split_tab" => {
                 let active = self.tabs[self.active].id;
                 match args.get("id").and_then(Value::as_u64) {

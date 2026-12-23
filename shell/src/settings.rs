@@ -384,6 +384,11 @@ pub struct Settings {
     /// Serveur MCP local pour piloter le navigateur (désactivé par défaut).
     pub mcp_enabled: bool,
     pub mcp_port: u16,
+    /// Le serveur MCP accepte les autres appareils du réseau local (avec une
+    /// clé qui a ce droit).
+    pub mcp_lan: bool,
+    /// Prévenir quand un assistant se met à piloter le navigateur.
+    pub mcp_notice: bool,
     /// Rouvrir les onglets de la dernière fois.
     pub restore_session: bool,
     /// Mise en veille des onglets inactifs (0 : jamais).
@@ -547,6 +552,8 @@ impl Default for Settings {
             gpu: GpuPreference::default(),
             mcp_enabled: false,
             mcp_port: 47800,
+            mcp_lan: false,
+            mcp_notice: true,
             restore_session: true,
             hibernate_after_minutes: 30,
             cache_size_mb: 250,

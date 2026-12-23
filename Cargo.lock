@@ -7696,6 +7696,7 @@ dependencies = [
  "titanfox-core",
  "titanfox-downloads",
  "titanfox-ipc",
+ "titanfox-mcp",
  "titanfox-pages",
  "titanfox-translate",
  "unicode-segmentation",
@@ -7775,6 +7776,8 @@ dependencies = [
  "tokio",
  "ureq",
  "url",
+ "windows-sys 0.61.2",
+ "zeroize",
  "zip",
 ]
 
@@ -7797,6 +7800,21 @@ dependencies = [
  "serde",
  "serde_json",
  "zeroize",
+]
+
+[[package]]
+name = "titanfox-mcp"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "flate2",
+ "getrandom 0.4.4",
+ "image",
+ "log",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tungstenite",
 ]
 
 [[package]]

@@ -18,7 +18,7 @@ use titanfox_host::config::Config;
 use titanfox_host::ipc::{self, Outbox};
 use titanfox_host::{platform, shortcuts};
 use titanfox_ipc::{
-    DarkModeConfig, ENGINE_TAB_ID_BASE, EngineMsg, LoadState, PerformanceConfig, PopupLevel, PrivacyConfig,
+    Cookie, DarkModeConfig, ENGINE_TAB_ID_BASE, EngineMsg, LoadState, PerformanceConfig, PopupLevel, PrivacyConfig,
     Rect, ShellMsg, Shortcut, TabId, TabStat, TrackingLevel,
 };
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
@@ -62,7 +62,9 @@ use crate::lists::ListCache;
 use crate::loads::{Loads, Page};
 use crate::{popup, scripts};
 
+mod cdp;
 mod native_blocker;
+use cdp::{Driven, PageDialog};
 use native_blocker::{NativeBlocker, NativeEvent};
 mod translator;
 
@@ -108,6 +110,9 @@ pub enum UserEvent {
     SettingsResult(String),
     /// Bloqueur intégré au moteur (extension `declarativeNetRequest`).
     Native(NativeEvent),
+    /// Dialogue d'une page pilotée, resté sans réponse de l'assistant : à
+    /// montrer à l'utilisateur.
+    ShowPageDialog { id: TabId },
 }
 
 /// Lecture ou écriture des réglages synchronisés d'une extension.
@@ -300,6 +305,10 @@ struct Shared {
     /// les WebView ne soumettent plus à `on_request` que leurs pages.
     native_wanted: bool,
     native_fast: Cell<bool>,
+    /// Dialogue JavaScript ouvert dans chaque page pilotée (voir `cdp`).
+    page_dialogs: RefCell<HashMap<TabId, PageDialog>>,
+    /// Page dont le shell affiche le dialogue.
+    shown_dialog: Cell<Option<TabId>>,
 }
 
 impl Shared {
@@ -1193,6 +1202,58 @@ fn cookie_header(list: &ICoreWebView2CookieList) -> String {
     parts.join("; ")
 }
 
+/// Lit les cookies de l'adresse `url` et les remet à `done`.
+fn read_cookies(core: &ICoreWebView2, url: &str, done: impl Fn(Result<Vec<Cookie>, String>) + 'static) -> Result<(), String> {
+    let handler = GetCookiesCompletedHandler::create(Box::new(move |result, list| {
+        done(match (result, list) {
+            (Ok(()), Some(list)) => Ok(cookies(&list)),
+            (Err(error), _) => Err(format!("cookies illisibles : {error}")),
+            (Ok(()), None) => Err("cookies illisibles".into()),
+        });
+        Ok(())
+    }));
+    // SAFETY: appels COM sur une WebView vivante, depuis son fil.
+    let started = unsafe {
+        core.cast::<ICoreWebView2_2>()
+            .and_then(|core2| core2.CookieManager())
+            .and_then(|manager| manager.GetCookies(&HSTRING::from(url), &handler))
+    };
+    started.map_err(|error| format!("cookies illisibles : {error}"))
+}
+
+/// Cookies d'une liste de WebView2.
+fn cookies(list: &ICoreWebView2CookieList) -> Vec<Cookie> {
+    let mut count = 0u32;
+    // SAFETY: lecture d'une liste COM valide pendant le rappel ; chaque texte
+    // reçu est libéré par `take_pwstr`.
+    unsafe {
+        let _ = list.Count(&mut count);
+        (0..count)
+            .filter_map(|index| {
+                let cookie = list.GetValueAtIndex(index).ok()?;
+                let (mut name, mut value) = (PWSTR::null(), PWSTR::null());
+                let (mut domain, mut path) = (PWSTR::null(), PWSTR::null());
+                let (mut secure, mut http_only, mut session) = (BOOL::default(), BOOL::default(), BOOL::default());
+                let mut expires = 0f64;
+                cookie.Name(&mut name).ok()?;
+                let name = take_pwstr(name);
+                cookie.Value(&mut value).ok()?;
+                let value = take_pwstr(value).into();
+                cookie.Domain(&mut domain).ok()?;
+                let domain = take_pwstr(domain);
+                cookie.Path(&mut path).ok()?;
+                let path = take_pwstr(path);
+                let _ = cookie.IsSecure(&mut secure);
+                let _ = cookie.IsHttpOnly(&mut http_only);
+                let _ = cookie.IsSession(&mut session);
+                let _ = cookie.Expires(&mut expires);
+                let expires = (!session.as_bool() && expires > 0.).then_some(expires as i64);
+                Some(Cookie { name, value, domain, path, secure: secure.as_bool(), http_only: http_only.as_bool(), expires })
+            })
+            .collect()
+    }
+}
+
 /// Titre du document affiché.
 fn document_title(core: &ICoreWebView2) -> String {
     let mut title = PWSTR::null();
@@ -1237,7 +1298,9 @@ fn favicon_png(bytes: &[u8]) -> Option<String> {
 
 /// Options de lancement de WebView2 : elles sont fixées à la création de
 /// l'environnement, donc au premier onglet.
-fn browser_args(gpu: &str, smooth_scrolling: bool, engine_flags: &str) -> String {
+/// `devtools_port` : serveur de débogage de Chromium sur ce PC, pour les
+/// outils qui s'y branchent (chrome-devtools-mcp, Playwright, chrome://inspect).
+fn browser_args(gpu: &str, smooth_scrolling: bool, engine_flags: &str, devtools_port: Option<u16>) -> String {
     // Options par défaut de wry (voir `with_additional_browser_args`).
     let flags: Vec<&str> = engine_flags.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
     // Touches multimédia du clavier et commandes de Windows (lecture, piste
@@ -1275,6 +1338,8 @@ fn browser_args(gpu: &str, smooth_scrolling: bool, engine_flags: &str) -> String
     if flags.contains(&"webrtc_block") {
         args.push("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
     }
+    let debugging = devtools_port.map(|port| format!("--remote-debugging-port={port}"));
+    args.extend(debugging.as_deref());
     args.join(" ")
 }
 
@@ -1339,6 +1404,10 @@ struct Tab {
     suspended: bool,
     /// « Jamais mis en veille » (menu de l'onglet) : jamais suspendu.
     keep_awake: bool,
+    /// Ce que le protocole DevTools y a demandé (pilotage par un assistant).
+    driven: Driven,
+    /// Dessiné hors de la fenêtre, voir `put_away`.
+    aside: bool,
 }
 
 struct SidePanelTab {
@@ -1467,6 +1536,8 @@ impl Engine {
             https_fallback_hosts: RefCell::default(),
             native_wanted: config.adblock_native && !(config.private && config.webview_folder.is_none()),
             native_fast: Cell::new(false),
+            page_dialogs: RefCell::default(),
+            shown_dialog: Cell::new(None),
         });
         shared.send(&EngineMsg::Ready { gpu: String::new(), engine: format!("WebView2 {version}"), native_ui: true });
         let native = NativeBlocker::new(&config);
@@ -1529,6 +1600,30 @@ impl Engine {
         self.active == Some(id) || self.beside.is_some_and(|beside| beside.id == id)
     }
 
+    /// Retire de l'écran un onglet qui n'est plus affiché. Piloté par un
+    /// assistant, il continue de se dessiner hors de la fenêtre : une page
+    /// masquée ne rend ni capture ni mise en page nouvelle.
+    fn put_away(&mut self, id: TabId) {
+        let rect = self.tab_rect(id);
+        let Some(tab) = self.tabs.get_mut(&id) else { return };
+        let aside = tab.driven.is_active();
+        if aside {
+            let (width, height) = (rect.width.max(1), rect.height.max(1));
+            Self::apply_controller_rect(&tab.webview, Rect { x: -(width as i32) - 200, y: 0, width, height });
+        }
+        if tab.aside != aside || !aside {
+            let _ = tab.webview.set_visible(aside);
+        }
+        tab.aside = aside;
+    }
+
+    /// Un onglet masqué que l'assistant se met à piloter.
+    fn draw_aside(&mut self, id: TabId) {
+        if !self.is_shown(id) && self.tabs.get(&id).is_some_and(|tab| !tab.aside) {
+            self.put_away(id);
+        }
+    }
+
     /// Place d'un onglet affiché dans la fenêtre des pages.
     fn tab_rect(&self, id: TabId) -> Rect {
         match self.beside {
@@ -1545,10 +1640,12 @@ impl Engine {
     }
 
     /// Place et montre les onglets affichés.
-    fn place_shown_tabs(&self) {
+    fn place_shown_tabs(&mut self) {
         for id in self.active.into_iter().chain(self.beside.map(|beside| beside.id)) {
-            if let Some(tab) = self.tabs.get(&id) {
-                Self::apply_controller_rect(&tab.webview, self.tab_rect(id));
+            let rect = self.tab_rect(id);
+            if let Some(tab) = self.tabs.get_mut(&id) {
+                tab.aside = false;
+                Self::apply_controller_rect(&tab.webview, rect);
                 let _ = tab.webview.set_visible(self.visible);
             }
         }
@@ -1568,9 +1665,7 @@ impl Engine {
         // en place, l'ancienne voisine ne doit pas disparaître un instant.
         let exchanging = next.is_some_and(|beside| self.active == Some(beside.id));
         if let Some(previous) = previous.filter(|previous| !exchanging && !self.is_shown(previous.id)) {
-            if let Some(tab) = self.tabs.get(&previous.id) {
-                let _ = tab.webview.set_visible(false);
-            }
+            self.put_away(previous.id);
             if self.shared.performance.borrow().suspend_background_tabs {
                 self.suspend_tab(previous.id);
             }
@@ -1602,7 +1697,7 @@ impl Engine {
     /// Taille de la zone des pages : seul l'onglet affiché la reçoit tout de
     /// suite (trois appels entre processus par onglet) ; les autres la
     /// prennent à leur activation (`activate`).
-    fn sync_all_bounds(&self) {
+    fn sync_all_bounds(&mut self) {
         self.place_shown_tabs();
     }
 
@@ -1654,7 +1749,7 @@ impl Engine {
         if self.tabs.contains_key(&id) {
             return Ok(());
         }
-        let args = browser_args(&self.config.gpu, self.smooth_scrolling, &self.config.engine_flags);
+        let args = browser_args(&self.config.gpu, self.smooth_scrolling, &self.config.engine_flags, self.config.devtools_port);
         self.ensure_context()?;
         let bounds = self.full_bounds();
         let (width, height) = self.shared.content_size.get().unwrap_or_else(|| {
@@ -1701,7 +1796,7 @@ impl Engine {
         self.apply_tracking_prevention(&core);
         self.apply_default_bg(&webview);
         self.apply_memory_target(&core);
-        self.apply_reduced_motion(&core);
+        self.apply_reduced_motion(&core, None);
         self.apply_user_agent(&core, false);
         let runtime_script_id = Rc::new(RefCell::new(None));
         Self::apply_controller_bounds(&webview, width, height);
@@ -1709,7 +1804,7 @@ impl Engine {
         // et WebView2 enregistre les scripts dans l'ordre.
         let addon_script_ids = Rc::default();
         self.install_addon_scripts(&core, &addon_script_ids);
-        self.tabs.insert(id, Tab { webview, core: core.clone(), runtime_script_id: runtime_script_id.clone(), addon_script_ids, suspended: false, keep_awake: false });
+        self.tabs.insert(id, Tab { webview, core: core.clone(), runtime_script_id: runtime_script_id.clone(), addon_script_ids, suspended: false, keep_awake: false, driven: Driven::default(), aside: false });
         if !background {
             self.activate(id);
         }
@@ -1801,13 +1896,10 @@ impl Engine {
     }
 
     /// Émule `prefers-reduced-motion` via CDP si demandé dans Performance.
-    fn apply_reduced_motion(&self, core: &ICoreWebView2) {
+    /// `emulated` : émulation demandée par un assistant pour cette page.
+    fn apply_reduced_motion(&self, core: &ICoreWebView2, emulated: Option<&serde_json::Value>) {
         let reduced = self.shared.performance.borrow().reduced_motion;
-        let params = if reduced {
-            r#"{"features":[{"name":"prefers-reduced-motion","value":"reduce"}]}"#
-        } else {
-            r#"{"features":[]}"#
-        };
+        let params = crate::devtools::media_params(emulated, reduced).to_string();
         // SAFETY: appel COM sur une WebView vivante.
         unsafe {
             let _ = core.CallDevToolsProtocolMethod(
@@ -1934,18 +2026,21 @@ impl Engine {
             scripts::build_live_update_script(&privacy, &perf, &dark)
         };
         let mut tracking_applied = false;
-        let tabs: Vec<(ICoreWebView2, Rc<RefCell<Option<String>>>)> =
-            self.tabs.values().map(|t| (t.core.clone(), t.runtime_script_id.clone())).collect();
+        let tabs: Vec<_> = self
+            .tabs
+            .values()
+            .map(|t| (t.core.clone(), t.runtime_script_id.clone(), t.driven.media.clone()))
+            .collect();
         for tab in self.tabs.values() {
             self.apply_default_bg(&tab.webview);
         }
-        for (core, slot) in tabs {
+        for (core, slot, media) in tabs {
             if !tracking_applied {
                 self.apply_tracking_prevention(&core);
                 tracking_applied = true;
             }
             self.apply_memory_target(&core);
-            self.apply_reduced_motion(&core);
+            self.apply_reduced_motion(&core, media.as_ref());
             self.install_runtime_script(&core, &slot);
             // SAFETY: appel COM sur une WebView vivante.
             let _ = unsafe {
@@ -1966,7 +2061,7 @@ impl Engine {
                 tracking_applied = true;
             }
             self.apply_memory_target(&core);
-            self.apply_reduced_motion(&core);
+            self.apply_reduced_motion(&core, None);
             self.install_runtime_script(&core, &slot);
             let _ = unsafe {
                 core.ExecuteScript(
@@ -1989,7 +2084,7 @@ impl Engine {
             return;
         }
         let Some(tab) = self.tabs.get_mut(&id) else { return };
-        if tab.suspended || tab.keep_awake {
+        if tab.suspended || tab.keep_awake || tab.driven.is_active() {
             return;
         }
         // Ne pas suspendre un onglet qui diffuse du son (musique, appel…).
@@ -2106,21 +2201,12 @@ impl Engine {
     /// « WebView2 » et certains refusent la connexion. `mobile` : panneau
     /// latéral en mode téléphone.
     fn apply_user_agent(&mut self, core: &ICoreWebView2, mobile: bool) {
-        use titanfox_pages::user_agent::{self, UaPlatform};
         // SAFETY: appels COM sur une WebView vivante.
         let Ok(settings) = (unsafe { core.Settings() }).and_then(|s| s.cast::<ICoreWebView2Settings2>()) else {
             return;
         };
-        let engine = self.engine_user_agent(&settings);
-        let platform = if mobile { UaPlatform::Android } else { UaPlatform::Windows };
-        let chosen = user_agent::compose(&self.user_agent, &engine, platform, user_agent::today());
-        let (string, params) = match chosen {
-            Some(ua) => (ua.string.clone(), ua.devtools_override()),
-            None if mobile => (MOBILE_USER_AGENT.to_owned(), serde_json::json!({ "userAgent": MOBILE_USER_AGENT })),
-            // Chaîne vide : plus de remplacement, celui du moteur revient.
-            None => (engine, serde_json::json!({ "userAgent": "" })),
-        };
-        // SAFETY: appels COM sur une WebView vivante.
+        let (string, params) = self.announced_user_agent(&settings, mobile);
+        // SAFETY: idem.
         unsafe {
             if !string.is_empty() {
                 let _ = settings.SetUserAgent(&HSTRING::from(string.as_str()));
@@ -2130,6 +2216,21 @@ impl Engine {
                 &HSTRING::from(params.to_string()),
                 &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(()))),
             );
+        }
+    }
+
+    /// Agent utilisateur à annoncer, et les paramètres de
+    /// `Emulation.setUserAgentOverride` qui l'accompagnent.
+    fn announced_user_agent(&mut self, settings: &ICoreWebView2Settings2, mobile: bool) -> (String, serde_json::Value) {
+        use titanfox_pages::user_agent::{self, UaPlatform};
+        let engine = self.engine_user_agent(settings);
+        let platform = if mobile { UaPlatform::Android } else { UaPlatform::Windows };
+        let chosen = user_agent::compose(&self.user_agent, &engine, platform, user_agent::today());
+        match chosen {
+            Some(ua) => (ua.string.clone(), ua.devtools_override()),
+            None if mobile => (MOBILE_USER_AGENT.to_owned(), serde_json::json!({ "userAgent": MOBILE_USER_AGENT })),
+            // Chaîne vide : plus de remplacement, celui du moteur revient.
+            None => (engine, serde_json::json!({ "userAgent": "" })),
         }
     }
 
@@ -2149,7 +2250,7 @@ impl Engine {
             }
             return Ok(());
         }
-        let args = browser_args(&self.config.gpu, self.smooth_scrolling, &self.config.engine_flags);
+        let args = browser_args(&self.config.gpu, self.smooth_scrolling, &self.config.engine_flags, self.config.devtools_port);
         self.ensure_context()?;
         let bounds = self.panel_bounds();
         let (width, height) = self.panel_size.unwrap_or_else(|| {
@@ -2262,7 +2363,7 @@ impl Engine {
         self.apply_tracking_prevention(&core);
         self.apply_default_bg(&webview);
         self.apply_memory_target(&core);
-        self.apply_reduced_motion(&core);
+        self.apply_reduced_motion(&core, None);
         let runtime_script_id = Rc::new(RefCell::new(None));
         self.install_runtime_script(&core, &runtime_script_id);
         Self::apply_controller_bounds(&webview, width, height);
@@ -2561,7 +2662,7 @@ impl Engine {
         if self.context.is_none() {
             self.context = Some(WebContext::new(Some(self.config.profile_dir.join(self.webview_folder()))));
         }
-        let args = browser_args(&self.config.gpu, self.smooth_scrolling, &self.config.engine_flags);
+        let args = browser_args(&self.config.gpu, self.smooth_scrolling, &self.config.engine_flags, self.config.devtools_port);
         let url = format!("chrome-extension://{}/{SETTINGS_PAGE}", job.runtime_id);
         let proxy = self.proxy.clone();
         let Some(context) = self.context.as_mut() else { return };
@@ -2657,7 +2758,7 @@ impl Engine {
     /// en haut à droite de la zone de page, sous son icône de barre d'outils.
     fn open_extension_popup(&mut self, url: &str, right_x: i32) {
         self.extension_popup = None;
-        let args = browser_args(&self.config.gpu, self.smooth_scrolling, &self.config.engine_flags);
+        let args = browser_args(&self.config.gpu, self.smooth_scrolling, &self.config.engine_flags, self.config.devtools_port);
         if self.context.is_none() {
             self.context = Some(WebContext::new(Some(self.config.profile_dir.join(self.webview_folder()))));
         }
@@ -2822,6 +2923,7 @@ impl Engine {
                     match kind {
                         COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => {
                             eprintln!("titanfox-webview : onglet {id} : processus de la page arrêté ({reason})");
+                            shared.close_page_dialog(id);
                             shared.send(&EngineMsg::Crashed { id, reason: format!("Le processus de la page s'est arrêté ({reason}).") });
                         },
                         COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => {
@@ -3341,12 +3443,12 @@ impl Engine {
         self.apply_tracking_prevention(&core);
         self.apply_default_bg(&webview);
         self.apply_memory_target(&core);
-        self.apply_reduced_motion(&core);
+        self.apply_reduced_motion(&core, None);
         let runtime_script_id = Rc::new(RefCell::new(None));
         self.install_runtime_script(&core, &runtime_script_id);
         let addon_script_ids = Rc::default();
         self.install_addon_scripts(&core, &addon_script_ids);
-        self.tabs.insert(id, Tab { webview, core, runtime_script_id, addon_script_ids, suspended: false, keep_awake: false });
+        self.tabs.insert(id, Tab { webview, core, runtime_script_id, addon_script_ids, suspended: false, keep_awake: false, driven: Driven::default(), aside: false });
         self.openers.insert(id, request.opener);
         let opener_page = self.shared.documents.borrow().get(&request.opener).cloned().unwrap_or_default();
         self.shared.fresh_windows.borrow_mut().insert(id, (request.opener, opener_page));
@@ -3473,13 +3575,12 @@ impl Engine {
         // d'instant où la zone de rendu est vide.
         self.place_shown_tabs();
         if let Some(previous) = previous.filter(|previous| !self.is_shown(*previous)) {
-            if let Some(tab) = self.tabs.get(&previous) {
-                let _ = tab.webview.set_visible(false);
-            }
+            self.put_away(previous);
             if suspend_bg {
                 self.suspend_tab(previous);
             }
         }
+        self.dialogs_follow_the_active_tab(id);
     }
 
     fn remove(&mut self, id: TabId) {
@@ -3493,6 +3594,7 @@ impl Engine {
         self.shared.documents.borrow_mut().remove(&id);
         self.shared.loads.borrow_mut().forget(Page::Tab(id));
         self.shared.https_upgraded.borrow_mut().remove(&id);
+        self.shared.close_page_dialog(id);
         if self.active == Some(id) {
             self.active = None;
         }
@@ -3629,6 +3731,10 @@ impl Engine {
             },
             // Pris en compte à la création de l'environnement (premier onglet).
             ShellMsg::SetSmoothScrolling { enabled } => self.smooth_scrolling = enabled,
+            ShellMsg::Cdp { id, request, session, method, params } => {
+                self.cdp(id, request, session.as_deref(), &method, params);
+            },
+            ShellMsg::CdpWatch { id, events } => self.cdp_watch(id, events),
             ShellMsg::SetNetworkCapture { id } => {
                 self.shared.network_capture.set(id);
                 self.native_capture_changed(id);
@@ -3706,6 +3812,19 @@ impl Engine {
                     self.shared.send(&EngineMsg::EvalResult { request, result });
                 },
             },
+            ShellMsg::ReadCookies { id, request, origin } => {
+                let started = match self.tabs.get(&id) {
+                    Some(tab) if titanfox_ipc::same_origin(&source(&tab.core), &origin) => {
+                        let shared = self.shared.clone();
+                        read_cookies(&tab.core, &origin, move |result| shared.send(&EngineMsg::Cookies { request, result }))
+                    },
+                    Some(_) => Err("la page a changé de site".to_owned()),
+                    None => Err(format!("onglet {id} absent du moteur")),
+                };
+                if let Err(error) = started {
+                    self.shared.send(&EngineMsg::Cookies { request, result: Err(error) });
+                }
+            },
             ShellMsg::Screenshot { id, request } => {
                 let result = match self.tabs.get(&id) {
                     Some(tab) => self.capture(&tab.core, request),
@@ -3760,12 +3879,13 @@ impl Engine {
                     tab.webview.open_devtools();
                 }
             },
-            // Le WebView affiche lui-même menus, listes et dialogues, et
-            // dessine les SVG correctement : rien à faire.
+            // Seulement les dialogues des pages pilotées (voir `cdp`).
+            ShellMsg::DialogResult { ok, value } => self.on_dialog_result(ok, value),
+            // Le WebView affiche lui-même menus et listes, et dessine les SVG
+            // correctement : rien à faire.
             ShellMsg::SetCompatFixes { .. }
             | ShellMsg::PageMenuResult { .. }
             | ShellMsg::SelectResult { .. }
-            | ShellMsg::DialogResult { .. }
             | ShellMsg::FilesResult { .. } => {},
             ShellMsg::OpenExtensionPopup { url, right_x } => self.open_extension_popup(&url, right_x),
             ShellMsg::CloseExtensionPopup => self.extension_popup = None,
@@ -3823,7 +3943,9 @@ impl Engine {
                 if self.user_agent != config {
                     self.user_agent = config;
                     // Pris en compte à la prochaine navigation de chaque page.
-                    let tabs: Vec<ICoreWebView2> = self.tabs.values().map(|tab| tab.core.clone()).collect();
+                    // Un assistant peut en avoir choisi un autre pour sa page.
+                    let tabs: Vec<ICoreWebView2> =
+                        self.tabs.values().filter(|tab| !tab.driven.user_agent).map(|tab| tab.core.clone()).collect();
                     for core in tabs {
                         self.apply_user_agent(&core, false);
                     }
@@ -3859,6 +3981,9 @@ impl Engine {
                 }
                 if keep_awake {
                     self.resume_tab(id);
+                } else if !self.is_shown(id) && self.tabs.get(&id).is_some_and(|tab| tab.aside) {
+                    // L'assistant a fini : l'onglet redevient masqué.
+                    self.put_away(id);
                 }
             },
             ShellMsg::CaptureTabPreview { id } => self.capture_tab_preview(id),
@@ -4029,6 +4154,7 @@ impl Engine {
             UserEvent::SettingsPoll => self.poll_settings(),
             UserEvent::SettingsResult(result) => self.on_settings_result(&result),
             UserEvent::Native(event) => self.on_native_event(event),
+            UserEvent::ShowPageDialog { id } => self.show_page_dialog(id),
             UserEvent::NewWindows | UserEvent::Shell(_) | UserEvent::ShellGone | UserEvent::BrowserProcessExited => {},
         }
     }
@@ -4086,14 +4212,15 @@ mod tests {
     #[test]
     fn options_and_data_folders_follow_the_gpu_and_scrolling() {
         assert_eq!(
-            browser_args("auto", true, ""),
+            browser_args("auto", true, "", None),
             "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --enable-features=HardwareMediaKeyHandling"
         );
-        assert!(browser_args("high_performance", true, "").ends_with("--force_high_performance_gpu"));
-        assert!(browser_args("power_saving", false, "").contains("--force_low_power_gpu --disable-smooth-scrolling"));
-        assert!(browser_args("auto", true, "gpu_raster,webrtc_block").contains("--enable-gpu-rasterization"));
-        assert!(browser_args("auto", true, "no_hw_accel").contains("--disable-gpu"));
-        assert!(browser_args("auto", true, "web_payments").contains("--enable-features=HardwareMediaKeyHandling,WebPayments"));
+        assert!(browser_args("high_performance", true, "", None).ends_with("--force_high_performance_gpu"));
+        assert!(browser_args("power_saving", false, "", None).contains("--force_low_power_gpu --disable-smooth-scrolling"));
+        assert!(browser_args("auto", true, "gpu_raster,webrtc_block", None).contains("--enable-gpu-rasterization"));
+        assert!(browser_args("auto", true, "no_hw_accel", None).contains("--disable-gpu"));
+        assert!(browser_args("auto", true, "web_payments", None).contains("--enable-features=HardwareMediaKeyHandling,WebPayments"));
+        assert!(browser_args("auto", true, "", Some(6080)).ends_with(" --remote-debugging-port=6080"));
         assert_eq!(titanfox_ipc::webview_folder("auto", true), "webview2");
         assert_eq!(titanfox_ipc::webview_folder("high_performance", false), "webview2-hp-noss");
     }

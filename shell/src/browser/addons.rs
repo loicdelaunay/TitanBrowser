@@ -69,6 +69,12 @@ pub(super) struct AddonsState {
     _poll: Option<gpui::Task<()>>,
 }
 
+impl AddonsState {
+    pub(super) fn registry(&self) -> Option<&Registry> {
+        self.registry.as_deref()
+    }
+}
+
 /// Version de TitanFox, pour les addons qui en demandent une.
 const TITANFOX: &str = env!("CARGO_PKG_VERSION");
 /// Dernière lecture du catalogue (base, table `kv`).
@@ -198,12 +204,12 @@ impl Browser {
                 self.notice = Some(text);
                 cx.notify();
             },
-            Action::Media { ask, reply } => self.on_addon_media(id, ask, reply, window, cx),
+            Action::Media { addon, ask, reply } => self.on_addon_media(id, addon, ask, reply, window, cx),
             Action::Ignore => {},
         }
     }
 
-    fn set_addon_setting(&mut self, addon: String, key: String, value: Value, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn set_addon_setting(&mut self, addon: String, key: String, value: Value, window: &mut Window, cx: &mut Context<Self>) {
         self.update_settings(cx, |s| {
             s.addons.entry(addon).or_default().settings.insert(key, value);
         });

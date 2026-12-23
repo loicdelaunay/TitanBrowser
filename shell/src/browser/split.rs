@@ -221,6 +221,7 @@ impl Browser {
             && self.install.is_none()
             && self.page_dialog.is_none()
             && self.rename_bookmark.is_none()
+            && !self.media_session.is_asking()
             && self.engine_ready();
         let shows = |index: usize| self.tabs.get(index).is_some_and(|tab| tab.is_web() && tab.crashed.is_none());
         let active = shows(self.active).then(|| self.tabs[self.active].id);

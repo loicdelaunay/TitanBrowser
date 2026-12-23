@@ -22,7 +22,7 @@ use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-pub use host::{Action, FetchRequest, MESSAGE_PREFIX, MediaAsk, Reply, Storage};
+pub use host::{Action, FetchRequest, MESSAGE_PREFIX, MediaAsk, Reply, SESSION_ALWAYS, Storage};
 pub use install::{install, pack_folder, remove};
 pub use manifest::{Manifest, Setting, SettingKind};
 
@@ -297,6 +297,25 @@ impl Registry {
     /// Script qui lance une commande dans la page affichée.
     pub fn command_script(&self, addon: &str, command: &str) -> Option<String> {
         self.find(addon).map(|active| call(&active.door, &json!({ "command": command })))
+    }
+
+    /// L'utilisateur a-t-il permis une fois pour toutes à cet addon de
+    /// télécharger au nom de son compte ([`SESSION_ALWAYS`]) ?
+    pub fn session_always(&self, addon: &str) -> bool {
+        self.find(addon).is_some_and(|active| {
+            active.addon.manifest.permissions.contains(&manifest::Permission::Media)
+                && active.values.get(SESSION_ALWAYS) == Some(&Value::Bool(true))
+        })
+    }
+
+    /// Cet addon propose-t-il de ne plus poser la question ?
+    pub fn offers_session_always(&self, addon: &str) -> bool {
+        self.find(addon).is_some_and(|active| active.values.contains_key(SESSION_ALWAYS))
+    }
+
+    /// Nom de l'addon actif `addon`.
+    pub fn name(&self, addon: &str) -> Option<&str> {
+        self.find(addon).map(|active| active.addon.manifest.name.as_str())
     }
 
     /// Règles de blocage des addons, au format des listes.

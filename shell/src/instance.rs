@@ -10,6 +10,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::thread;
 use std::time::Duration;
 
@@ -69,6 +70,14 @@ fn endpoint_file(data_dir: &Path) -> PathBuf {
     data_dir.join("instance.json")
 }
 
+/// Une instance répond-elle déjà pour ce profil ?
+pub fn is_running(data_dir: &Path) -> bool {
+    let endpoint = fs::read_to_string(endpoint_file(data_dir)).ok().and_then(|text| serde_json::from_str::<Endpoint>(&text).ok());
+    endpoint.is_some_and(|endpoint| {
+        TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], endpoint.port)), Duration::from_millis(400)).is_ok()
+    })
+}
+
 /// Transmet la demande à l'instance déjà lancée. `true` : elle l'a prise en
 /// charge, ce processus peut s'arrêter.
 pub fn forward(data_dir: &Path, request: &Request) -> bool {
@@ -97,6 +106,7 @@ pub fn listen(data_dir: &Path) -> std::io::Result<UnboundedReceiver<Request>> {
     let endpoint = Endpoint { port: listener.local_addr()?.port(), token: token.clone() };
     fs::create_dir_all(data_dir)?;
     fs::write(endpoint_file(data_dir), serde_json::to_string(&endpoint)?)?;
+    let _ = OWN.set(token.clone());
 
     let (sender, receiver) = unbounded();
     thread::Builder::new().name("titanfox-instance".into()).spawn(move || {
@@ -118,9 +128,18 @@ pub fn listen(data_dir: &Path) -> std::io::Result<UnboundedReceiver<Request>> {
     Ok(receiver)
 }
 
-/// À la fermeture : la prochaine instance ne doit pas chercher celle-ci.
+/// Jeton de l'instance de ce processus.
+static OWN: OnceLock<String> = OnceLock::new();
+
+/// À la fermeture : la prochaine instance ne doit pas chercher celle-ci. Le
+/// fichier d'une autre instance reste : sans lui, plus aucun lancement ne la
+/// trouverait et elle tournerait à côté des suivantes.
 pub fn release(data_dir: &Path) {
-    let _ = fs::remove_file(endpoint_file(data_dir));
+    let path = endpoint_file(data_dir);
+    let endpoint = fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str::<Endpoint>(&text).ok());
+    if endpoint.is_none_or(|endpoint| OWN.get().is_none_or(|own| *own == endpoint.token)) {
+        let _ = fs::remove_file(path);
+    }
 }
 
 #[cfg(test)]
@@ -167,6 +186,12 @@ mod tests {
         fs::write(endpoint_file(&dir), serde_json::to_string(&endpoint).unwrap()).unwrap();
         assert!(!forward(&dir, &request));
 
+        // Le fichier d'une autre instance n'est pas effacé, le sien si.
+        release(&dir);
+        assert!(endpoint_file(&dir).exists());
+        endpoint.token = OWN.get().unwrap().clone();
+        fs::write(endpoint_file(&dir), serde_json::to_string(&endpoint).unwrap()).unwrap();
+        assert!(is_running(&dir));
         release(&dir);
         assert!(!forward(&dir, &request));
         fs::remove_dir_all(dir).unwrap();

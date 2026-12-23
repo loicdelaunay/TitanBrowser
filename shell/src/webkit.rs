@@ -665,6 +665,13 @@ impl State {
                     self.emit(EngineMsg::EvalResult { request, result: Err(format!("onglet {id} absent du moteur")) });
                 }
             },
+            ShellMsg::ReadCookies { id, request, origin } => match self.pages.get(&id).map(|page| page.view.webview()) {
+                Some(webview) if titanfox_ipc::same_origin(&page_url(&webview), &origin) => {
+                    capture::read_cookies(&webview, &origin, request, self.shared.emit.clone());
+                },
+                Some(_) => self.emit(EngineMsg::Cookies { request, result: Err("la page a changé de site".into()) }),
+                None => self.emit(EngineMsg::Cookies { request, result: Err(format!("onglet {id} absent du moteur")) }),
+            },
             ShellMsg::Screenshot { id, request } => match self.pages.get(&id) {
                 Some(page) => capture::screenshot(&page.view.webview(), request, self.shared.emit.clone()),
                 None => {
@@ -676,6 +683,12 @@ impl State {
             // WebKit défile en douceur avec le système et dessine les SVG
             // correctement ; il ne signale pas ses requêtes à l'application.
             ShellMsg::SetPopupPolicy { .. } | ShellMsg::SetSmoothScrolling { .. } | ShellMsg::SetCompatFixes { .. } | ShellMsg::SetNetworkCapture { .. } => {},
+            // WebKit ne connaît pas le protocole DevTools de Chromium : le
+            // serveur MCP passe par du JavaScript.
+            ShellMsg::Cdp { request, .. } => {
+                self.emit(EngineMsg::CdpResult { request, result: Err("WebKit ne connaît pas le protocole DevTools".into()) });
+            },
+            ShellMsg::CdpWatch { .. } => {},
             ShellMsg::OpenDevTools { id } => {
                 if let Some(page) = self.pages.get(&id)
                     && !capture::open_inspector(&page.view.webview())

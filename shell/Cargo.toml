@@ -15,6 +15,7 @@ titanfox-pages = { path = "../shared/pages" }
 # Gestionnaire de téléchargements (HTTP segmenté, torrents).
 titanfox-downloads = { path = "../shared/downloads" }
 titanfox-core = { path = "../shared/core" }
+titanfox-mcp = { path = "../shared/mcp" }
 titanfox-translate = { path = "../shared/translate" }
 anyhow = "1"
 base64 = "0.23"

@@ -21,3 +21,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"
 [target.'cfg(not(target_os = "android"))'.dependencies]
 sha2 = "0.11"
 zip = { version = "9", default-features = false, features = ["deflate"] }
+# Session prêtée à yt-dlp : effacée de la mémoire après usage.
+zeroize = "1"
+
+# Fichier de session réservé à l'utilisateur dès sa création.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem"] }
