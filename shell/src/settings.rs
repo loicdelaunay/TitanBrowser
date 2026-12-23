@@ -456,6 +456,9 @@ pub struct Settings {
     pub user_agent: titanfox_ipc::UserAgentPreset,
     /// Agent utilisateur complet du préréglage « Personnalisé ».
     pub custom_user_agent: String,
+    /// Sur Mac, l'annonce « Chrome » d'avant la 0.5.22 a été remplacée une
+    /// fois par « Safari » ; un choix fait depuis est gardé.
+    pub user_agent_reviewed: bool,
     /// Paiements sur le Web (Payment Request) dans WebView2, expérimental.
     pub web_payments: bool,
     /// « Mes filtres » : règles du bloqueur de l'utilisateur (sites bloqués,
@@ -534,6 +537,22 @@ impl Default for TranslateSettings {
     }
 }
 
+/// Navigateur annoncé par défaut : celui dont TitanFox a le moteur. Sur Mac,
+/// Google Drive envoie à « Chrome » du code qui fige WebKit.
+const DEFAULT_USER_AGENT: titanfox_ipc::UserAgentPreset =
+    if cfg!(target_os = "macos") { titanfox_ipc::UserAgentPreset::Safari } else { titanfox_ipc::UserAgentPreset::Chrome };
+
+impl Settings {
+    /// Voir [`Settings::user_agent_reviewed`].
+    fn review_user_agent(&mut self, mac: bool) {
+        use titanfox_ipc::UserAgentPreset::{Chrome, Safari};
+        if mac && !self.user_agent_reviewed && self.user_agent == Chrome {
+            self.user_agent = Safari;
+        }
+        self.user_agent_reviewed = true;
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -587,8 +606,9 @@ impl Default for Settings {
             tab_hover_preview: true,
             tab_hover_resources: true,
             tab_close_on_hover: false,
-            user_agent: titanfox_ipc::UserAgentPreset::Chrome,
+            user_agent: DEFAULT_USER_AGENT,
             custom_user_agent: String::new(),
+            user_agent_reviewed: false,
             web_payments: false,
             user_filters: Vec::new(),
             addons: titanfox_addons::States::new(),
@@ -656,7 +676,7 @@ impl SettingsFile {
     /// réglages par défaut (le fichier illisible est conservé à côté).
     pub fn load(profile_dir: &Path) -> Self {
         let path = profile_dir.join("settings.json");
-        let settings = match fs::read_to_string(&path) {
+        let mut settings: Settings = match fs::read_to_string(&path) {
             // Un éditeur de texte peut ajouter une marque d'ordre des octets.
             Ok(text) => serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or_else(|error| {
                 log::warn!("settings.json illisible ({error}) : réglages par défaut");
@@ -665,6 +685,7 @@ impl SettingsFile {
             }),
             Err(_) => Settings::default(),
         };
+        settings.review_user_agent(cfg!(target_os = "macos"));
         Self { path, settings }
     }
 
@@ -689,6 +710,21 @@ impl SettingsFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_mac_announces_its_own_engine_unless_chosen_otherwise() {
+        use titanfox_ipc::UserAgentPreset::{Chrome, Firefox, Safari};
+        let reviewed = |user_agent, user_agent_reviewed, mac| {
+            let mut settings = Settings { user_agent, user_agent_reviewed, ..Settings::default() };
+            settings.review_user_agent(mac);
+            assert!(settings.user_agent_reviewed);
+            settings.user_agent
+        };
+        assert_eq!(reviewed(Chrome, false, true), Safari);
+        assert_eq!(reviewed(Chrome, true, true), Chrome, "choisi depuis, malgré l'avertissement");
+        assert_eq!(reviewed(Firefox, false, true), Firefox);
+        assert_eq!(reviewed(Chrome, false, false), Chrome, "Windows : le moteur est bien celui de Chrome");
+    }
 
     #[test]
     fn filter_catalog_defaults_and_custom_urls() {
@@ -725,7 +761,7 @@ mod tests {
     fn missing_file_gives_defaults() {
         let dir = temp_dir("settings-missing");
         let file = SettingsFile::load(&dir);
-        assert_eq!(file.settings, Settings::default());
+        assert_eq!(file.settings, Settings { user_agent_reviewed: true, ..Settings::default() });
         assert!(file.settings.adblock_enabled);
         fs::remove_dir_all(dir).unwrap();
     }
@@ -760,7 +796,7 @@ mod tests {
         let dir = temp_dir("settings-corrupt");
         fs::write(dir.join("settings.json"), "{ pas du json").unwrap();
         let file = SettingsFile::load(&dir);
-        assert_eq!(file.settings, Settings::default());
+        assert_eq!(file.settings, Settings { user_agent_reviewed: true, ..Settings::default() });
         assert!(dir.join("settings.json.invalide").exists());
         fs::remove_dir_all(dir).unwrap();
     }

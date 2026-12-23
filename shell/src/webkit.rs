@@ -27,6 +27,7 @@ mod extensions;
 mod popups;
 mod rules;
 mod translator;
+mod watchdog;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -387,6 +388,7 @@ struct State {
     pages: HashMap<TabId, Page>,
     /// Pages créées que le shell n'a pas encore confiées à GPUI.
     new_pages: Vec<TabId>,
+    watchdog: watchdog::Watchdog,
     /// Zone des pages (pixels physiques), pour leur taille à la création.
     bounds: Rect,
     next_id: TabId,
@@ -465,6 +467,7 @@ impl WebKitEngine {
             shared,
             pages: HashMap::new(),
             new_pages: Vec::new(),
+            watchdog: watchdog::Watchdog::default(),
             bounds: Rect { x: 0, y: 0, width: 0, height: 0 },
             next_id: ENGINE_TAB_ID_BASE,
             private,
@@ -473,7 +476,10 @@ impl WebKitEngine {
             performance: PerformanceConfig::default(),
             dark: DarkModeConfig::default(),
             dark_scheme: None,
-            user_agent: titanfox_ipc::UserAgentConfig::default(),
+            user_agent: titanfox_ipc::UserAgentConfig {
+                preset: titanfox_ipc::UserAgentPreset::Safari,
+                ..Default::default()
+            },
             rules: rules::Rules::default(),
             cpu_samples: HashMap::new(),
             extensions: false,
@@ -555,11 +561,13 @@ impl Drop for WebKitEngine {
 }
 
 /// Relève toutes les secondes quelles pages jouent du son (icône de
-/// l'onglet, et onglets à ne pas mettre en veille), tant que le moteur vit.
+/// l'onglet, et onglets à ne pas mettre en veille) et lesquelles ne répondent
+/// plus, tant que le moteur vit.
 fn poll_audio(key: u64) {
     after(Duration::from_secs(1), move || {
         run(key, |state| {
             state.poll_audio();
+            state.watch_pages();
             poll_audio(state.shared.key);
         })
     });
@@ -868,7 +876,16 @@ impl State {
             requests.iter().filter_map(|request| permissions.remove(request)).collect()
         };
         drop(dropped);
+        let frozen = self.watchdog.forget(id);
+        let pid = self.pages.get(&id).filter(|_| frozen).and_then(|page| capture::web_process(&page.view.webview()));
         self.pages.remove(&id);
+        if let Some(pid) = pid {
+            // Figée, la page n'entendra pas qu'on la ferme : son processus
+            // garderait un cœur occupé.
+            log::warn!("page figée (onglet {id}) : processus {pid} arrêté");
+            // SAFETY: signal à un processus de page de WebKit, lancé pour TitanFox.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
         self.new_pages.retain(|page| *page != id);
         self.shared.detach_rules(id);
         self.shared.blocked.borrow_mut().remove(&id);
@@ -949,6 +966,22 @@ impl State {
             // Le shell le place à côté de la page d'origine.
             self.emit(EngineMsg::TabOpened { id: child, opener, background });
             self.emit(EngineMsg::UrlChanged { id: child, url });
+        }
+    }
+
+    /// Signale les pages affichées qui ne répondent plus.
+    fn watch_pages(&mut self) {
+        let mut changes = Vec::new();
+        for (&id, page) in &self.pages {
+            let webview = page.view.webview();
+            let shown = webview.window().is_some_and(|window| window.isVisible()) && !webview.isHiddenOrHasHiddenAncestor();
+            let asking = self.shared.dialog.borrow().as_ref().is_some_and(|dialog| dialog.tab() == id);
+            if let Some(frozen) = self.watchdog.tick(id, &webview, shown && !asking) {
+                changes.push(EngineMsg::PageFrozen { id, frozen, pid: capture::web_process(&webview).map(|pid| pid as u32) });
+            }
+        }
+        for msg in changes {
+            self.emit(msg);
         }
     }
 

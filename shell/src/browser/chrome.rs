@@ -15,6 +15,7 @@ use titanfox_ipc::Rect;
 use super::groups::{GroupColor, GroupId};
 use super::overlay::OverlayKind;
 use super::{
+    Frozen,
     Browser, DragPayload, EngineState, Fullscreen, Mode, Tab, TabContent, TabDrop, TabSlotRect,
     UpdateStatus, is_web_url,
 };
@@ -93,7 +94,7 @@ use crate::assets::Icon;
 use crate::omnibox::InternalPage;
 use crate::settings::{SidePanelPlacement, SidePanelVisibility, TabLayout, TabsSide};
 use crate::theme::{Theme, Typography, ic, shape, sp};
-use crate::ui::{filled_button, icon, icon_button, icon_button_disabled};
+use crate::ui::{filled_button, icon, icon_button, icon_button_disabled, text_button};
 
 /// Peint une « oreille » concave (quart de cercle inversé, style Chrome / M3)
 /// reliant le bas de l'onglet actif à la barre d'outils.
@@ -1982,9 +1983,9 @@ impl Browser {
     /// laissée au moteur.
     pub(super) fn render_pane(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let theme = Theme::get(cx);
-        let (content, crashed) = {
+        let (content, crashed, frozen) = {
             let tab = &self.tabs[index];
-            (tab.content.clone(), tab.crashed.clone())
+            (tab.content.clone(), tab.crashed.clone(), tab.frozen == Frozen::Shown)
         };
         let panel = div().relative().size_full();
         match (&content, &self.engine_state.clone()) {
@@ -2016,6 +2017,31 @@ impl Browser {
                         }
                         this.reload(cx);
                     })),
+            )),
+            (TabContent::Web, _) if frozen => panel.child(Self::message_panel(
+                &theme,
+                Icon::Error,
+                "Cette page ne répond plus",
+                "Vous pouvez la relancer, ou lui laisser encore un peu de temps. Ce que vous y aviez saisi sera perdu si vous la relancez.".into(),
+                filled_button("reload-frozen", "Relancer la page", &theme).on_click(cx.listener(move |this, _, window, cx| {
+                    if index != this.active {
+                        this.activate(index, window, cx);
+                    }
+                    this.reload(cx);
+                })),
+            ).child(
+                div().absolute().bottom(sp(24.)).left_0().right_0().flex().justify_center().gap(sp(8.)).child(
+                    text_button("wait-frozen", "Attendre", theme.primary).on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(tab) = this.tabs.get_mut(index) {
+                            tab.frozen = Frozen::Waiting(std::time::Instant::now());
+                        }
+                        this.sync_content();
+                        cx.notify();
+                    })),
+                ).child(
+                    text_button("close-frozen", "Fermer l'onglet", theme.primary)
+                        .on_click(cx.listener(move |this, _, window, cx| this.close_tab(index, window, cx))),
+                ),
             )),
             (TabContent::Web, EngineState::Starting) => panel.flex().items_center().justify_center().child(
                 div().body_medium().text_color(theme.on_surface_variant).child("Démarrage du moteur…"),

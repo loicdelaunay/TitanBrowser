@@ -353,6 +353,31 @@ pub enum Mode {
     Viewer { print: bool },
 }
 
+/// Page qui ne répond plus : ce qu'en sait l'utilisateur.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Frozen {
+    #[default]
+    No,
+    /// TitanFox le dit à la place de la page.
+    Shown,
+    /// L'utilisateur a choisi d'attendre, depuis ce moment.
+    Waiting(Instant),
+}
+
+/// Après « Attendre », la question revient au bout de ce temps.
+const FROZEN_REMINDER: std::time::Duration = std::time::Duration::from_secs(30);
+
+impl Frozen {
+    /// Nouvelle du moteur : la page est-elle figée ?
+    fn update(self, frozen: bool) -> Self {
+        match self {
+            _ if !frozen => Self::No,
+            Self::Waiting(since) if since.elapsed() < FROZEN_REMINDER => self,
+            _ => Self::Shown,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum TabContent {
     /// Page dessinée par le shell.
@@ -381,6 +406,8 @@ struct Tab {
     /// Dernière fois que l'onglet était affiché.
     last_active: Instant,
     crashed: Option<String>,
+    /// La page ne répond plus.
+    frozen: Frozen,
     /// Icône du site.
     favicon: Option<Arc<Image>>,
     /// Domaines bloqués sur la page, avec leur nombre de requêtes.
@@ -421,6 +448,7 @@ impl Tab {
             hibernated: false,
             last_active: Instant::now(),
             crashed: None,
+            frozen: Frozen::No,
             favicon: None,
             blocked_hosts: Vec::new(),
             blocked_windows: Vec::new(),
@@ -1753,6 +1781,7 @@ impl Browser {
         tab.in_engine = true;
         tab.hibernated = false;
         tab.crashed = None;
+        tab.frozen = Frozen::No;
         tab.loading = true;
         tab.audible = false;
         let url = tab.url.clone();
@@ -1875,7 +1904,7 @@ impl Browser {
             && self.rename_bookmark.is_none()
             && !self.media_session.is_asking()
             && self.engine_ready()
-            && self.tabs.get(self.active).is_some_and(|tab| tab.is_web() && tab.crashed.is_none())
+            && self.tabs.get(self.active).is_some_and(|tab| tab.is_web() && tab.crashed.is_none() && tab.frozen != Frozen::Shown)
     }
 
     /// Crée tous les onglets web initiaux et les panneaux latéraux persistants
@@ -2222,6 +2251,16 @@ impl Browser {
                 if let Some(index) = self.index_of(id) {
                     self.tabs[index].crashed = Some(reason);
                     self.tabs[index].loading = false;
+                    self.sync_content();
+                }
+            },
+            EngineMsg::PageFrozen { id, frozen, pid } => {
+                if let Some(index) = self.index_of(id) {
+                    let before = self.tabs[index].frozen;
+                    self.tabs[index].frozen = before.update(frozen);
+                    if frozen && before == Frozen::No {
+                        self.record_frozen_page(index, pid);
+                    }
                     self.sync_content();
                 }
             },
@@ -3544,10 +3583,32 @@ impl Browser {
         self.tabs.get(self.active).filter(|tab| tab.is_web() && tab.in_engine)
     }
 
+    /// Garde de quoi comprendre une page figée. Sur Mac, `sample` note où son
+    /// processus est bloqué (`logs/page-figee.txt`, sans contenu de la page).
+    fn record_frozen_page(&self, index: usize, pid: Option<u32>) {
+        let host = host_of(&self.tabs[index].url).unwrap_or_default();
+        log::warn!("la page de {host} ne répond plus (processus {pid:?})");
+        #[cfg(target_os = "macos")]
+        if let Some(pid) = pid {
+            let file = self.profile.logs_dir().join("page-figee.txt");
+            let started = std::process::Command::new("/usr/bin/sample")
+                .args([&pid.to_string(), "2", "-mayDie", "-file"])
+                .arg(file)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+            match started {
+                // Attendu à part : sans cela, il resterait en processus « zombie ».
+                Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
+                Err(error) => log::warn!("relevé de la page figée : {error}"),
+            }
+        }
+    }
+
     fn reload(&mut self, cx: &mut Context<Self>) {
         let index = self.active;
-        if self.tabs[index].is_web() && self.tabs[index].crashed.is_some() {
-            // L'onglet a planté : on le recrée dans le moteur.
+        if self.tabs[index].is_web() && (self.tabs[index].crashed.is_some() || self.tabs[index].frozen != Frozen::No) {
+            // L'onglet a planté ou ne répond plus : on le recrée dans le moteur.
             let id = self.tabs[index].id;
             self.send(ShellMsg::CloseTab { id });
             self.tabs[index].in_engine = false;
@@ -3898,6 +3959,18 @@ impl Render for Browser {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_frozen_page_is_shown_then_waited_for() {
+        use super::{FROZEN_REMINDER, Frozen, Instant};
+        assert_eq!(Frozen::No.update(true), Frozen::Shown);
+        let waiting = Frozen::Waiting(Instant::now());
+        assert_eq!(waiting.update(true), waiting, "la question ne revient pas aussitôt");
+        if let Some(long_ago) = Instant::now().checked_sub(FROZEN_REMINDER) {
+            assert_eq!(Frozen::Waiting(long_ago).update(true), Frozen::Shown);
+        }
+        assert_eq!(Frozen::Shown.update(false), Frozen::No);
+    }
+
     use super::*;
 
     #[test]
