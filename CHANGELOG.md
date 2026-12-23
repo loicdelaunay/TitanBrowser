@@ -22,6 +22,7 @@ Pilotage par un assistant refait : il s'allume tout de suite, avec une clé par 
 - « Autoriser le contrôle par un assistant » restait sur « Sera actif au prochain démarrage » : le réglage n'était lu qu'à l'ouverture de la première fenêtre, et une erreur ne se voyait pas. Il agit maintenant tout de suite, et la raison s'affiche si le port est pris.
 - Synchronisation, sur ordinateur : un favori ajouté, rangé ou supprimé attendait le prochain changement d'onglet, ou jusqu'à cinq minutes. Il part maintenant tout de suite, et les autres fenêtres ouvertes suivent aussi.
 - Ordinateur, addon YouTube : chaque téléchargement interrogeait YouTube deux fois, ce qui rapprochait du refus « robot ». L'analyse faite pour choisir la qualité est maintenant reprise, et un refus n'est pas redemandé aussitôt.
+- Windows : les pages pouvaient rester figées quand TitanFox passait au premier plan (lien ouvert depuis une autre application, par exemple), jusqu'à ce qu'on appuie sur une touche.
 - Deux TitanFox pouvaient tourner côte à côte, l'un sans fenêtre, après un redémarrage ou une mise à jour.
 
 ## 0.5.20 — 2026-12-22
