@@ -2194,6 +2194,7 @@ impl Browser {
             },
             EngineMsg::TabPreview { id, jpeg } => self.on_tab_preview(id, &jpeg, cx),
             EngineMsg::TabStats { stats } => self.on_tab_stats(stats, cx),
+            EngineMsg::CdpResult { .. } | EngineMsg::CdpEvent { .. } => {},
             EngineMsg::ScreenshotResult { request, result } => {
                 self.on_engine_result(request, result, window, cx)
             },
