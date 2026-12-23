@@ -87,7 +87,7 @@ impl Server {
                     None | Some(Value::Null) => json!({}),
                     Some(args) => args.clone(),
                 };
-                let ctx = Ctx { backend: &*self.backend, sessions: &self.sessions, access };
+                let ctx = Ctx { backend: &self.backend, sessions: &self.sessions, access };
                 content(tools::run(&ctx, name, &args))
             },
             _ => return error(-32601, "méthode inconnue"),

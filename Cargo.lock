@@ -7805,6 +7805,7 @@ name = "titanfox-mcp"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "flate2",
  "getrandom 0.4.4",
  "log",
  "serde",

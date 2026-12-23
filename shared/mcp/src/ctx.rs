@@ -149,7 +149,8 @@ impl Sessions {
 
 /// Contexte d'un appel d'outil.
 pub struct Ctx<'a> {
-    pub backend: &'a dyn Backend,
+    /// Partagé : un outil qui dure (enregistrement vidéo) en garde un clone.
+    pub backend: &'a Arc<dyn Backend>,
     pub sessions: &'a Sessions,
     pub access: Access,
 }

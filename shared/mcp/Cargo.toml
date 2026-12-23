@@ -12,6 +12,7 @@ chromium = ["dep:tungstenite"]
 
 [dependencies]
 base64 = "0.23"
+flate2 = "1"
 getrandom = "0.4"
 log = "0.4"
 serde = { version = "1", features = ["derive"] }

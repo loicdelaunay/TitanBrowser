@@ -131,7 +131,7 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Result<Output, String> {
         if !tool.read_only && !ctx.access.control {
             return Err(READ_ONLY.into());
         }
-        if !available(tool, ctx.backend) {
+        if !available(tool, &**ctx.backend) {
             return Err(format!("« {name} » n'existe pas avec ce moteur : il faut WebView2 (Windows)"));
         }
         let page = ctx.page(args).ok();
