@@ -293,6 +293,29 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Par l'adresse du réseau local : seule une clé qui a ce droit passe.
+    /// Sans réseau privé (certaines machines d'essai), rien à vérifier.
+    #[test]
+    fn the_local_network_needs_a_key_with_that_right() {
+        let Some(ip) = lan_address() else { return };
+        let dir = std::env::temp_dir().join(format!("titanfox-mcp-lan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let keys = Arc::new(KeyStore::open(&dir).unwrap());
+        let server = Arc::new(Server { backend: Arc::new(Nothing), sessions: Arc::default() });
+        let status = |port: u16, key: &str| post(SocketAddr::from((ip, port)), key, PING, Duration::from_secs(5)).map(|(status, _)| status);
+        let (_, here) = keys.create("ce PC", Access::default()).unwrap();
+        let (_, away) = keys.create("ailleurs", Access { lan: true, ..Access::default() }).unwrap();
+
+        let closed = start(server.clone(), keys.clone(), 0, false).unwrap();
+        assert!(status(closed.address.port(), &away).is_err(), "réseau local fermé, mais joignable");
+        let open = start(server, keys.clone(), 0, true).unwrap();
+        let port = open.address.port();
+        assert_eq!(status(port, &away).unwrap(), 200);
+        assert_eq!(status(port, &here).unwrap(), 401);
+        assert_eq!(status(port, &keys.local()).unwrap(), 401);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn only_private_addresses_and_names_are_expected() {
         for ip in ["127.0.0.1", "192.168.1.4", "10.0.0.2", "172.20.1.1", "169.254.3.3", "100.100.1.2", "::1", "fd00::1", "fe80::1", "::ffff:192.168.1.4"] {

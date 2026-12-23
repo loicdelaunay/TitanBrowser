@@ -24,13 +24,13 @@ fn is_up(address: SocketAddr) -> bool {
 }
 
 /// Relaie `input` vers `output` jusqu'à la fin de l'entrée. `port` : port du
-/// serveur ; `launch` ouvre TitanFox s'il ne répond pas.
+/// serveur ; `launch` ouvre TitanFox s'il ne répond pas, et dit s'il l'a fait.
 pub fn run(
     dir: &Path,
     port: u16,
     input: impl BufRead,
     output: impl Write + Send,
-    launch: impl FnOnce() -> io::Result<()>,
+    launch: impl FnOnce() -> bool,
 ) -> io::Result<()> {
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let mut launch = Some(launch);
@@ -48,8 +48,8 @@ pub fn run(
             }
             if !is_up(address)
                 && let Some(launch) = launch.take()
+                && launch()
             {
-                launch()?;
                 let limit = Instant::now() + START_TIMEOUT;
                 while !is_up(address) && Instant::now() < limit {
                     thread::sleep(Duration::from_millis(250));
@@ -97,12 +97,11 @@ mod tests {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let input = Cursor::new("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n\n{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n");
         let mut output = Vec::new();
-        run(&std::env::temp_dir(), port, input, &mut output, || Err(io::Error::other("introuvable"))).unwrap_err();
-        assert!(output.is_empty());
-
-        let input = Cursor::new("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n");
-        fail(input.get_ref(), "éteint", &|text: &str| {
-            assert!(text.contains("éteint") && text.contains("\"id\":3"));
-        });
+        run(&std::env::temp_dir(), port, input, &mut output, || false).unwrap();
+        let output = String::from_utf8(output).unwrap();
+        assert_eq!(output.lines().count(), 1, "seule la demande reçoit une réponse : {output}");
+        let reply: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(reply["id"], 3);
+        assert!(reply["error"]["message"].as_str().unwrap().contains("Autoriser le contrôle"));
     }
 }

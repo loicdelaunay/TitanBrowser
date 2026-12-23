@@ -65,7 +65,8 @@ pub trait Backend: Send + Sync + 'static {
 
     /// Outils propres au navigateur, au format de `tools/list` ; ils sont
     /// exécutés par [`Backend::browser`]. `annotations.readOnlyHint` dit s'ils
-    /// sont permis à une clé en lecture seule.
+    /// sont permis à une clé en lecture seule ; `hidden` : accepté sans être
+    /// annoncé (ancien nom).
     fn own_tools(&self) -> Vec<Value> {
         Vec::new()
     }

@@ -72,6 +72,11 @@ fn main() {
         return;
     }
     let profile = Profile::detect();
+    // Lancé par un assistant : pont vers le serveur MCP, sans fenêtre.
+    if std::env::args().nth(1).as_deref() == Some("--mcp") {
+        mcp::run_stdio(&profile.data_dir);
+        return;
+    }
     let request = Request::from_args(std::env::args().skip(1));
 
     // TitanFox tourne déjà (peut-être en arrière-plan) : il prend la demande.
@@ -120,6 +125,7 @@ fn main() {
         configure_downloads(&settings::SettingsFile::load(&profile.data_dir).settings, cx);
         // Synchronisation : un seul service pour toutes les fenêtres.
         sync::hub::init(&profile, cx);
+        mcp::init(&profile.data_dir, cx);
         cx.set_global(AppProfile(profile));
         cx.bind_keys(text_input::key_bindings(cx));
         #[cfg(target_os = "macos")]
@@ -204,14 +210,16 @@ pub fn open_viewer_window(url: String, print: bool, cx: &mut gpui::App) {
 
 /// Ouvre une fenêtre de navigation privée (Ctrl+Maj+N).
 pub fn open_private_window(urls: Vec<String>, cx: &mut gpui::App) {
-    cx.defer(move |cx| {
-        let profile = cx.global::<AppProfile>().0.clone();
-        let options = window_options("Navigation privée — TitanFox", true, None, cx);
-        cx.open_window(options, move |window, cx| {
-            cx.new(|cx| Browser::new(Mode::Private, urls, true, profile, window, cx))
-        })
-        .detach_and_log_err(cx);
-    });
+    cx.defer(move |cx| open_private_window_task(urls, cx).detach_and_log_err(cx));
+}
+
+/// La même, pour qui attend la fenêtre (hors de la mise à jour d'une autre).
+pub fn open_private_window_task(urls: Vec<String>, cx: &mut App) -> gpui::Task<anyhow::Result<WindowHandle<Browser>>> {
+    let profile = cx.global::<AppProfile>().0.clone();
+    let options = window_options("Navigation privée — TitanFox", true, None, cx);
+    cx.open_window(options, move |window, cx| {
+        cx.new(|cx| Browser::new(Mode::Private, urls, true, profile, window, cx))
+    })
 }
 
 /// Ouvre une nouvelle fenêtre du navigateur avec un onglet détaché (glisser-déposer

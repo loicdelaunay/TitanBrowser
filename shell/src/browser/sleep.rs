@@ -164,6 +164,7 @@ impl Browser {
                     || tab.content != TabContent::Web
                     || !tab.in_engine
                     || tab.keep_awake
+                    || self.is_driven(tab.id)
                     || self.addon_keeps_awake(&tab.url)
                     || (tab.audible && !tab.muted)
                     || self.has_unsaved_input(tab.id),
@@ -174,6 +175,7 @@ impl Browser {
     /// Décharge les onglets inactifs selon les délais réglés (voir le haut
     /// de ce module). Renvoie `true` si un onglet a changé.
     pub(super) fn hibernate_idle_tabs(&mut self) -> bool {
+        self.release_driven_tabs();
         self.sweep_background_suspension();
         // Onglets fermés : leur état n'a plus lieu d'être.
         let open: std::collections::HashSet<TabId> = self.tabs.iter().map(|tab| tab.id).collect();
@@ -219,7 +221,7 @@ impl Browser {
     /// Prévient le moteur qu'un onglet est à garder éveillé (ou ne l'est plus).
     pub(super) fn send_keep_awake(&mut self, index: usize) {
         if let Some(tab) = self.tabs.get(index).filter(|tab| tab.in_engine) {
-            let (id, keep_awake) = (tab.id, tab.keep_awake || self.addon_keeps_awake(&tab.url));
+            let (id, keep_awake) = (tab.id, tab.keep_awake || self.addon_keeps_awake(&tab.url) || self.is_driven(tab.id));
             self.send(ShellMsg::SetKeepAwake { id, keep_awake });
         }
     }

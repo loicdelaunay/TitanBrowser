@@ -62,7 +62,14 @@ fn available(tool: &Tool, backend: &dyn Backend) -> bool {
 
 /// Réponse à `tools/list`, limitée à ce que la clé permet.
 pub fn list(backend: &dyn Backend, access: Access) -> Vec<Value> {
-    let own = backend.own_tools().into_iter().filter(|tool| access.control || is_read_only(tool));
+    let own = backend
+        .own_tools()
+        .into_iter()
+        .filter(|tool| tool["hidden"] != true && (access.control || is_read_only(tool)))
+        .map(|mut tool| {
+            tool.as_object_mut().map(|tool| tool.remove("hidden"));
+            tool
+        });
     all()
         .filter(|tool| available(tool, backend) && (access.control || tool.read_only))
         .map(Tool::to_json)
@@ -80,8 +87,18 @@ pub fn exists(backend: &dyn Backend, name: &str) -> bool {
 
 const READ_ONLY: &str = "cette clé est en lecture seule : elle ne peut pas utiliser cet outil";
 
+/// L'adresse demandée est-elle un fichier de l'ordinateur ?
+fn is_local_file(address: &str) -> bool {
+    let address = address.trim().trim_start_matches("view-source:").trim_start();
+    let drive = address.as_bytes().get(1) == Some(&b':') && address.as_bytes()[0].is_ascii_alphabetic();
+    drive || address.starts_with(['/', '\\', '~']) || address.get(..5).is_some_and(|start| start.eq_ignore_ascii_case("file:"))
+}
+
 /// Exécute un outil connu ([`exists`]).
 pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Result<Output, String> {
+    if !ctx.access.files && args.get("url").and_then(Value::as_str).is_some_and(is_local_file) {
+        return Err("cette clé n'a pas accès aux fichiers de l'ordinateur".into());
+    }
     if let Some(tool) = all().find(|tool| tool.name == name) {
         if !tool.read_only && !ctx.access.control {
             return Err(READ_ONLY.into());
@@ -103,4 +120,19 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Result<Output, String> {
         Some(png) => Output::image("image/png", png),
         None => Output::json(&value),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_files_are_recognised() {
+        for address in ["file:///C:/a.txt", " FILE://x", "C:\\Users\\a", "d:/x", "/etc/hosts", "\\\\nas\\partage", "~/a", "view-source:file:///x"] {
+            assert!(is_local_file(address), "{address}");
+        }
+        for address in ["https://exemple.test/file:", "titanfox://settings", "localhost:3000", "météo", ""] {
+            assert!(!is_local_file(address), "{address}");
+        }
+    }
 }

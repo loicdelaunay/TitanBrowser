@@ -7696,6 +7696,7 @@ dependencies = [
  "titanfox-core",
  "titanfox-downloads",
  "titanfox-ipc",
+ "titanfox-mcp",
  "titanfox-pages",
  "titanfox-translate",
  "unicode-segmentation",

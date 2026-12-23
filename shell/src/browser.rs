@@ -35,6 +35,7 @@ mod blocked_windows;
 mod web_apps;
 mod reader;
 mod translate;
+mod mcp_settings;
 mod passwords_page;
 mod passwords_ui;
 
@@ -42,7 +43,6 @@ pub(crate) use session::windows_to_restore;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::net::SocketAddr;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -574,6 +574,7 @@ pub struct Browser {
     addon_catalogue_input: Entity<TextInput>,
     /// Nouvelle règle de « Mes filtres ».
     user_filter_input: Entity<TextInput>,
+    mcp_settings: mcp_settings::McpSettings,
     page_data: PageData,
     confirm_clear_history: bool,
     settings_category: usize,
@@ -606,8 +607,11 @@ pub struct Browser {
     /// Requêtes envoyées au moteur dont on attend la réponse.
     pending: HashMap<u64, tools::Pending>,
     next_request: u64,
-    mcp_address: Option<SocketAddr>,
-    mcp_task: Option<Task<()>>,
+    /// Onglets pilotés par un assistant, et depuis quand.
+    mcp_driven: HashMap<TabId, Instant>,
+    /// Onglets recréés dans le moteur : ce que le serveur MCP savait de leur
+    /// page ne vaut plus rien.
+    mcp_renewed: HashSet<TabId>,
 
     update: UpdateStatus,
     update_task: Option<Task<()>>,
@@ -853,6 +857,8 @@ impl Browser {
             cx,
         );
 
+        let mcp_settings = mcp_settings::McpSettings::new(settings.settings.mcp_port, window, cx);
+
         let subscriptions = vec![
             cx.subscribe_in(&address, window, Self::on_address_event),
             cx.subscribe_in(&new_tab_search, window, Self::on_new_tab_search_event),
@@ -975,6 +981,7 @@ impl Browser {
             filter_list_input,
             addon_catalogue_input,
             user_filter_input,
+            mcp_settings,
             page_data: PageData::default(),
             confirm_clear_history: false,
             settings_category: 0,
@@ -992,8 +999,8 @@ impl Browser {
             _tick: None,
             pending: HashMap::new(),
             next_request: 1,
-            mcp_address: None,
-            mcp_task: None,
+            mcp_driven: HashMap::new(),
+            mcp_renewed: HashSet::new(),
             update: UpdateStatus::Idle,
             update_task: None,
             update_releases: Vec::new(),
@@ -1109,7 +1116,6 @@ impl Browser {
                 },
                 Mode::Main => {
                     this.open_initial_tabs(initial);
-                    this.start_mcp(window, cx);
                     this.show_whats_new();
                     this.start_update_checks(window, cx);
                 this.start_addon_checks(window, cx);
@@ -1310,6 +1316,11 @@ impl Browser {
         self.mode == Mode::Private
     }
 
+    /// Lecteur PDF ou fenêtre d'impression.
+    pub fn is_viewer(&self) -> bool {
+        matches!(self.mode, Mode::Viewer { .. })
+    }
+
     /// Fenêtre principale du navigateur (ni application, ni navigation privée).
     pub fn is_main(&self) -> bool {
         self.mode == Mode::Main
@@ -1339,6 +1350,7 @@ impl Browser {
         self.refresh_effective_settings();
         self.push_sync_settings(cx);
         self.share_settings(cx);
+        crate::mcp::apply(&self.settings.settings, cx);
         cx.notify();
     }
 
@@ -1449,7 +1461,7 @@ impl Browser {
             // Une autre fenêtre devient la fenêtre principale.
             let next = others[0];
             cx.defer(move |cx| {
-                let _ = next.update(cx, |browser, window, cx| browser.promote_to_main(window, cx));
+                let _ = next.update(cx, |browser, _, _| browser.promote_to_main());
             });
         }
         true
@@ -1726,6 +1738,7 @@ impl Browser {
         let tab = &mut self.tabs[index];
         tab.zoom = zoom;
         let (id, muted) = (tab.id, tab.muted);
+        self.mcp_renewed.insert(id);
         self.send(ShellMsg::CreateTab { id, url, background: !active });
         if (zoom - 1.0).abs() > 0.001 {
             self.send(ShellMsg::SetZoom { id, zoom });
@@ -1733,7 +1746,7 @@ impl Browser {
         if muted {
             self.send(ShellMsg::SetMuted { id, muted });
         }
-        if self.tabs[index].keep_awake || self.addon_keeps_awake(&self.tabs[index].url) {
+        if self.tabs[index].keep_awake || self.addon_keeps_awake(&self.tabs[index].url) || self.is_driven(id) {
             self.send_keep_awake(index);
         }
     }
@@ -2194,7 +2207,10 @@ impl Browser {
             },
             EngineMsg::TabPreview { id, jpeg } => self.on_tab_preview(id, &jpeg, cx),
             EngineMsg::TabStats { stats } => self.on_tab_stats(stats, cx),
-            EngineMsg::CdpResult { .. } | EngineMsg::CdpEvent { .. } => {},
+            EngineMsg::CdpResult { request, result } => self.on_engine_result(request, result, window, cx),
+            EngineMsg::CdpEvent { id, session, method, params } => {
+                crate::mcp::on_event(window.window_handle().window_id(), id, session.as_deref(), &method, &params, cx);
+            },
             EngineMsg::ScreenshotResult { request, result } => {
                 self.on_engine_result(request, result, window, cx)
             },
@@ -2992,12 +3008,9 @@ impl Browser {
 
     /// Promeut une fenêtre secondaire en fenêtre principale quand l'ancienne principale
     /// se ferme après transfert de son dernier onglet.
-    pub(super) fn promote_to_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn promote_to_main(&mut self) {
         if self.mode == Mode::Window {
             self.mode = Mode::Main;
-            if self.mcp_task.is_none() {
-                self.start_mcp(window, cx);
-            }
             self.save_session(true);
         }
     }
@@ -3053,7 +3066,7 @@ impl Browser {
                 let drop = Some(target.compute_external_drop(local_px, target_window.scale_factor()));
                 target.accept_transfer(transfer, drop, target_window, cx);
                 if emptying && was_main {
-                    target.promote_to_main(target_window, cx);
+                    target.promote_to_main();
                 }
             });
             if emptying {

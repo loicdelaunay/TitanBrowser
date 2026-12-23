@@ -1,231 +1,473 @@
-//! Serveur MCP (Model Context Protocol) pour piloter le navigateur depuis un
-//! assistant ou un script : transport HTTP, un message JSON-RPC par requête
-//! `POST /mcp`.
+//! Serveur MCP du navigateur : un seul pour toutes les fenêtres. Il s'allume,
+//! s'éteint et change de port dès que le réglage change, et son état est le
+//! même partout.
 //!
-//! Le serveur n'écoute que sur la boucle locale, est désactivé par défaut et
-//! exige un jeton (`Authorization: Bearer …`) : sans cela, n'importe quelle
-//! page web ou programme local pourrait conduire le navigateur.
+//! Le protocole, les clés d'accès et les outils sont dans `titanfox-mcp` ; ici,
+//! le lien avec l'interface : les demandes arrivent des threads de connexion,
+//! passent par le thread de l'interface et repartent par un canal.
 
-use std::fs;
-use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
-use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use futures::StreamExt;
+use futures::channel::mpsc::{UnboundedSender, unbounded};
+use gpui::{App, Global, WindowHandle, WindowId};
 use serde_json::{Value, json};
+use titanfox_ipc::TabId;
+use titanfox_mcp::http::{self, Running};
+use titanfox_mcp::protocol::Server;
+use titanfox_mcp::{Backend, KeyStore, PageId, Sessions, stdio};
 
-const MAX_BODY_BYTES: usize = 1024 * 1024;
-const CALL_TIMEOUT: Duration = Duration::from_secs(15);
-const SUPPORTED_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+use crate::browser::Browser;
+use crate::settings::{Settings, SettingsFile};
 
-/// Appel d'outil à exécuter sur le thread de l'interface.
-pub struct McpCall {
-    pub tool: String,
-    pub args: Value,
-    pub reply: Sender<Result<Value, String>>,
+pub type Reply = Sender<Result<Value, String>>;
+
+/// Demande à exécuter sur le thread de l'interface.
+pub enum Call {
+    Browser { command: String, args: Value, reply: Reply },
+    Cdp { page: PageId, session: Option<String>, method: String, params: Value, reply: Reply },
+    Watch { page: PageId, events: Vec<String>, reply: Reply },
 }
 
-/// Jeton d'accès, créé au premier usage et conservé dans le profil.
-pub fn load_or_create_token(profile_dir: &Path) -> io::Result<String> {
-    let path = profile_dir.join("mcp-token");
-    if let Ok(token) = fs::read_to_string(&path) {
-        let token = token.trim().to_owned();
-        if token.len() >= 32 {
-            return Ok(token);
+/// Les pages des fenêtres au-delà de la première sont numérotées à partir de
+/// `rang × WINDOW_STEP`, pour rester uniques.
+const WINDOW_STEP: u64 = 1_000_000;
+/// Au-delà de ce silence, un nouvel appel est annoncé à l'utilisateur.
+const QUIET: Duration = Duration::from_secs(600);
+
+struct ShellBackend {
+    calls: UnboundedSender<Call>,
+    has_cdp: Arc<AtomicBool>,
+}
+
+impl ShellBackend {
+    fn ask(&self, timeout: Duration, call: impl FnOnce(Reply) -> Call) -> Result<Value, String> {
+        let (reply, answer) = channel();
+        self.calls.unbounded_send(call(reply)).map_err(|_| "le navigateur se ferme".to_owned())?;
+        answer.recv_timeout(timeout).map_err(|_| "le navigateur n'a pas répondu à temps".to_owned())?
+    }
+}
+
+impl Backend for ShellBackend {
+    fn browser(&self, command: &str, args: Value, timeout: Duration) -> Result<Value, String> {
+        // Les processus de l'ordinateur ne concernent pas l'interface.
+        if command == "ffmpeg" {
+            return Ok(Value::Null);
+        }
+        self.ask(timeout, |reply| Call::Browser { command: command.to_owned(), args, reply })
+    }
+
+    fn cdp(&self, page: PageId, session: Option<&str>, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
+        let (session, method) = (session.map(str::to_owned), method.to_owned());
+        self.ask(timeout, |reply| Call::Cdp { page, session, method, params, reply })
+    }
+
+    fn watch(&self, page: PageId, events: &[&str]) -> Result<(), String> {
+        let events = events.iter().map(|event| (*event).to_owned()).collect();
+        self.ask(Duration::from_secs(5), |reply| Call::Watch { page, events, reply }).map(drop)
+    }
+
+    fn has_cdp(&self) -> bool {
+        self.has_cdp.load(Ordering::Relaxed)
+    }
+
+    fn own_tools(&self) -> Vec<Value> {
+        own_tools()
+    }
+}
+
+/// État du serveur, commun aux fenêtres.
+pub struct McpHub {
+    pub keys: Option<Arc<KeyStore>>,
+    sessions: Arc<Sessions>,
+    server: Option<Arc<Server>>,
+    has_cdp: Arc<AtomicBool>,
+    running: Option<Running>,
+    /// Pourquoi le serveur demandé ne tourne pas.
+    error: Option<String>,
+    /// Port et ouverture au réseau du dernier démarrage demandé.
+    wanted: Option<(u16, bool)>,
+    /// Rang des fenêtres, pour numéroter leurs pages.
+    ranks: HashMap<WindowId, u64>,
+    /// Fenêtres privées ouvertes par un assistant : les autres ne lui sont
+    /// pas montrées.
+    private: Vec<WindowId>,
+    /// Page choisie par `select_page`.
+    selected: Option<PageId>,
+    last_call: Option<Instant>,
+    /// Clé qui vient d'être créée : montrée une seule fois.
+    pub revealed: Option<(String, String)>,
+}
+
+impl Global for McpHub {}
+
+/// Port imposé au lancement (essais).
+fn forced_port() -> Option<u16> {
+    std::env::var("TITANFOX_MCP_PORT").ok()?.parse().ok()
+}
+
+/// Prépare le serveur et le démarre s'il est activé.
+pub fn init(data_dir: &Path, cx: &mut App) {
+    let keys = KeyStore::open(data_dir).map(Arc::new).inspect_err(|error| log::error!("clés du serveur MCP : {error}")).ok();
+    let (calls, mut receiver) = unbounded();
+    let (sessions, has_cdp) = (Arc::<Sessions>::default(), Arc::new(AtomicBool::new(false)));
+    let backend = Arc::new(ShellBackend { calls, has_cdp: has_cdp.clone() });
+    cx.set_global(McpHub {
+        keys,
+        server: Some(Arc::new(Server { backend, sessions: sessions.clone() })),
+        sessions,
+        has_cdp,
+        running: None,
+        error: None,
+        wanted: None,
+        ranks: HashMap::new(),
+        private: Vec::new(),
+        selected: None,
+        last_call: None,
+        revealed: None,
+    });
+    cx.spawn(async move |cx| {
+        while let Some(call) = receiver.next().await {
+            cx.update(|cx| handle(call, cx));
+        }
+    })
+    .detach();
+    apply(&SettingsFile::load(data_dir).settings, cx);
+}
+
+/// Met le serveur en accord avec les réglages.
+pub fn apply(settings: &Settings, cx: &mut App) {
+    if !cx.has_global::<McpHub>() {
+        return;
+    }
+    let hub = cx.global_mut::<McpHub>();
+    let wanted = match forced_port() {
+        Some(port) => Some((port, false)),
+        None => settings.mcp_enabled.then_some((settings.mcp_port, settings.mcp_lan)),
+    };
+    if wanted == hub.wanted && (hub.running.is_some() || wanted.is_none()) {
+        return;
+    }
+    // Le même port peut être repris avec une autre ouverture : l'ancien
+    // serveur le libère d'abord.
+    let stopped = hub.running.take().is_some();
+    (hub.wanted, hub.error) = (wanted, None);
+    let (Some((port, lan)), Some(server), Some(keys)) = (wanted, hub.server.clone(), hub.keys.clone()) else {
+        if wanted.is_some() {
+            hub.error = Some("les clés d'accès n'ont pas pu être lues".into());
+        }
+        return;
+    };
+    let mut started = http::start(server.clone(), keys.clone(), port, lan);
+    if stopped {
+        // Fermeture du port encore en cours.
+        for _ in 0..10 {
+            if started.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+            started = http::start(server.clone(), keys.clone(), port, lan);
         }
     }
-    let token = crate::engine::random_token();
-    fs::create_dir_all(profile_dir)?;
-    fs::write(&path, &token)?;
-    Ok(token)
-}
-
-/// Démarre le serveur sur `127.0.0.1:port` (0 : port libre quelconque).
-pub fn start(port: u16, token: String) -> io::Result<(SocketAddr, UnboundedReceiver<McpCall>)> {
-    let listener = TcpListener::bind(("127.0.0.1", port))?;
-    let address = listener.local_addr()?;
-    let (calls, receiver) = unbounded();
-    thread::Builder::new().name("titanfox-mcp".into()).spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let (token, calls) = (token.clone(), calls.clone());
-            let _ = thread::Builder::new().name("titanfox-mcp-conn".into()).spawn(move || {
-                if let Err(error) = serve_connection(stream, &token, &calls) {
-                    log::debug!("connexion MCP : {error}");
-                }
+    match started {
+        Ok(running) => {
+            log::info!("serveur MCP : http://{}/mcp", running.address);
+            hub.running = Some(running);
+        },
+        Err(error) => {
+            log::error!("serveur MCP non démarré sur le port {port} : {error}");
+            hub.error = Some(match error.kind() {
+                std::io::ErrorKind::AddrInUse => format!("le port {port} est déjà pris par un autre programme : choisissez-en un autre dans Avancé"),
+                std::io::ErrorKind::PermissionDenied => format!("Windows réserve le port {port} : choisissez-en un autre dans Avancé"),
+                _ => error.to_string(),
             });
-        }
-    })?;
-    Ok((address, receiver))
-}
-
-fn tools() -> Value {
-    let tab_id = json!({ "type": "integer", "description": "Identifiant de l'onglet (voir list_tabs)." });
-    let no_args = json!({ "type": "object", "properties": {} });
-    json!([
-        { "name": "get_state", "description": "État du navigateur : moteur, GPU, bloqueur, onglet actif.", "inputSchema": no_args },
-        { "name": "list_tabs", "description": "Liste les onglets ouverts.", "inputSchema": no_args },
-        { "name": "open_tab", "description": "Ouvre un onglet ; sans url, la page « Nouvel onglet ».",
-          "inputSchema": { "type": "object", "properties": { "url": { "type": "string", "description": "Adresse, page titanfox:// ou recherche." } } } },
-        { "name": "close_tab", "description": "Ferme un onglet.",
-          "inputSchema": { "type": "object", "properties": { "id": tab_id }, "required": ["id"] } },
-        { "name": "activate_tab", "description": "Affiche un onglet.",
-          "inputSchema": { "type": "object", "properties": { "id": tab_id }, "required": ["id"] } },
-        { "name": "navigate", "description": "Charge une adresse (ou lance une recherche) dans l'onglet actif, ou dans l'onglet id.",
-          "inputSchema": { "type": "object", "properties": { "url": { "type": "string" }, "id": tab_id }, "required": ["url"] } },
-        { "name": "reload", "description": "Recharge l'onglet actif.", "inputSchema": no_args },
-        { "name": "go_back", "description": "Page précédente de l'onglet actif.", "inputSchema": no_args },
-        { "name": "go_forward", "description": "Page suivante de l'onglet actif.", "inputSchema": no_args },
-        { "name": "open_private_window", "description": "Ouvre une fenêtre de navigation privée, éventuellement sur une adresse.",
-          "inputSchema": { "type": "object", "properties": { "url": { "type": "string" } } } },
-        { "name": "shortcut", "description": "Déclenche un raccourci du navigateur, comme au clavier : zoom_in, zoom_out, zoom_reset, find, find_next, find_previous, print, fullscreen, new_private_window, show_downloads, escape…",
-          "inputSchema": { "type": "object", "properties": { "name": { "type": "string" } }, "required": ["name"] } },
-        { "name": "move_tab", "description": "Déplace un onglet à une autre place (index à partir de 0).",
-          "inputSchema": { "type": "object", "properties": { "id": tab_id, "index": { "type": "integer" } }, "required": ["id", "index"] } },
-        { "name": "split_tab", "description": "Affiche l'onglet à droite de l'onglet actif, côte à côte (WebView du système) ; sans id, sépare les deux pages.",
-          "inputSchema": { "type": "object", "properties": { "id": tab_id } } },
-        { "name": "translate_page", "description": "Traduit la page de l'onglet sur l'ordinateur ; télécharge les modèles de Mozilla (environ 25 Mo par langue) s'ils manquent. original : revient au texte d'origine.",
-          "inputSchema": { "type": "object", "properties": { "id": tab_id, "original": { "type": "boolean" } } } },
-        { "name": "set_engine", "description": "Change le moteur de rendu : « servo » ou « system » (WebView du système). Les onglets se rechargent.",
-          "inputSchema": { "type": "object", "properties": { "engine": { "type": "string", "enum": ["servo", "system"] } }, "required": ["engine"] } },
-        { "name": "hibernate_tab", "description": "Met un onglet en veille (sa page est retirée du moteur).",
-          "inputSchema": { "type": "object", "properties": { "id": tab_id }, "required": ["id"] } },
-        { "name": "eval_js", "description": "Exécute du JavaScript dans la page (onglet actif ou id) et renvoie sa valeur en JSON.",
-          "inputSchema": { "type": "object", "properties": { "script": { "type": "string" }, "id": tab_id }, "required": ["script"] } },
-        { "name": "screenshot", "description": "Capture la page (onglet actif ou id) en PNG.",
-          "inputSchema": { "type": "object", "properties": { "id": tab_id } } },
-    ])
-}
-
-fn is_known_tool(name: &str) -> bool {
-    tools().as_array().is_some_and(|tools| tools.iter().any(|tool| tool["name"] == name))
-}
-
-/// Traite un message JSON-RPC. `None` : c'était une notification, sans réponse.
-fn handle_rpc(message: &Value, dispatch: &dyn Fn(&str, Value) -> Result<Value, String>) -> Option<Value> {
-    let id = message.get("id")?.clone();
-    let error = |code: i32, text: &str| {
-        Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": text } }))
-    };
-    let Some(method) = message.get("method").and_then(Value::as_str) else {
-        return error(-32600, "requête invalide");
-    };
-    let params = message.get("params").cloned().unwrap_or(Value::Null);
-    let result = match method {
-        "initialize" => {
-            let requested = params.get("protocolVersion").and_then(Value::as_str).unwrap_or_default();
-            let version =
-                if SUPPORTED_VERSIONS.contains(&requested) { requested } else { SUPPORTED_VERSIONS[0] };
-            json!({
-                "protocolVersion": version,
-                "capabilities": { "tools": {} },
-                "serverInfo": { "name": "titanfox", "version": env!("CARGO_PKG_VERSION") },
-            })
         },
-        "ping" => json!({}),
-        "tools/list" => json!({ "tools": tools() }),
-        "tools/call" => {
-            let Some(name) = params.get("name").and_then(Value::as_str) else {
-                return error(-32602, "paramètre « name » manquant");
-            };
-            if !is_known_tool(name) {
-                return error(-32602, &format!("outil inconnu : {name}"));
+    }
+}
+
+impl McpHub {
+    /// Adresse pour les programmes de cet ordinateur.
+    pub fn local_url(&self) -> Option<String> {
+        self.running.as_ref().map(|running| format!("http://127.0.0.1:{}/mcp", running.address.port()))
+    }
+
+    /// Adresse pour les autres appareils du réseau local.
+    pub fn lan_url(&self) -> Option<String> {
+        let running = self.running.as_ref().filter(|running| running.lan)?;
+        Some(format!("http://{}:{}/mcp", http::lan_address()?, running.address.port()))
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    fn page_id(&self, window: WindowId, tab: TabId) -> Option<PageId> {
+        self.ranks.get(&window).map(|rank| rank * WINDOW_STEP + tab)
+    }
+}
+
+/// Événement DevTools reçu du moteur d'une fenêtre.
+pub fn on_event(window: WindowId, tab: TabId, session: Option<&str>, method: &str, params: &str, cx: &App) {
+    let hub = cx.global::<McpHub>();
+    let Some(page) = hub.page_id(window, tab) else { return };
+    if let Ok(params) = serde_json::from_str(params) {
+        hub.sessions.on_event(page, session, method, &params);
+    }
+}
+
+/// La page a été recréée dans le moteur : son suivi repart de zéro.
+pub fn forget(window: WindowId, tab: TabId, cx: &App) {
+    if cx.has_global::<McpHub>()
+        && let Some(page) = cx.global::<McpHub>().page_id(window, tab)
+    {
+        cx.global::<McpHub>().sessions.forget(page);
+    }
+}
+
+/// Fenêtres montrées aux assistants, dans l'ordre d'ouverture, la principale
+/// d'abord. Leur donne un rang au passage.
+fn windows(cx: &mut App) -> Vec<(u64, WindowHandle<Browser>)> {
+    let private = cx.global::<McpHub>().private.clone();
+    let open: Vec<_> = cx
+        .windows()
+        .into_iter()
+        .filter_map(|window| window.downcast::<Browser>())
+        .filter_map(|window| {
+            let browser = window.read(cx).ok()?;
+            let shown = !browser.is_viewer() && (!browser.is_private() || private.contains(&window.window_id()));
+            shown.then_some((window, browser.is_main()))
+        })
+        .collect();
+    let hub = cx.global_mut::<McpHub>();
+    hub.ranks.retain(|id, _| open.iter().any(|(window, _)| window.window_id() == *id));
+    // Le rang 0 va à la fenêtre principale : ses pages gardent leur numéro.
+    for main_first in [true, false] {
+        for (window, main) in open.iter().filter(|(_, main)| *main == main_first) {
+            if !hub.ranks.contains_key(&window.window_id()) {
+                let free = (u64::from(!*main)..).find(|rank| !hub.ranks.values().any(|used| used == rank)).unwrap_or(0);
+                hub.ranks.insert(window.window_id(), free);
             }
-            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            // Une erreur d'outil est un résultat (isError), pas une erreur de protocole.
-            match dispatch(name, args) {
-                // Une image est renvoyée comme contenu image, pas comme texte.
-                Ok(Value::Object(map)) if map.contains_key("image_png") => json!({
-                    "content": [{ "type": "image", "data": map["image_png"], "mimeType": "image/png" }],
-                    "isError": false,
-                }),
-                Ok(value) => {
-                    let text = serde_json::to_string_pretty(&value).unwrap_or_default();
-                    json!({ "content": [{ "type": "text", "text": text }], "isError": false })
-                },
-                Err(text) => json!({ "content": [{ "type": "text", "text": text }], "isError": true }),
-            }
+        }
+    }
+    let mut windows: Vec<_> = open.into_iter().map(|(window, _)| (hub.ranks[&window.window_id()], window)).collect();
+    windows.sort_by_key(|(rank, _)| *rank);
+    windows
+}
+
+/// Fenêtre et onglet d'une page.
+fn find(page: PageId, cx: &mut App) -> Result<(WindowHandle<Browser>, TabId), String> {
+    let tab = page % WINDOW_STEP;
+    windows(cx)
+        .into_iter()
+        .find(|(rank, window)| *rank == page / WINDOW_STEP && window.read(cx).is_ok_and(|browser| browser.has_tab(tab)))
+        .map(|(_, window)| (window, tab))
+        .ok_or_else(|| format!("page {page} introuvable : voir list_pages"))
+}
+
+/// Toutes les pages. `selected` : celle de `select_page`, sinon l'onglet
+/// affiché de la fenêtre active.
+fn pages(cx: &mut App) -> Vec<Value> {
+    let active = cx.active_window().map(|window| window.window_id());
+    let windows = windows(cx);
+    let front = windows.iter().find(|(_, window)| Some(window.window_id()) == active).or(windows.first()).map(|(rank, _)| *rank);
+    let mut pages: Vec<Value> = Vec::new();
+    for (rank, window) in windows {
+        if let Ok(browser) = window.read(cx) {
+            pages.extend(browser.mcp_pages().into_iter().map(|mut page| {
+                page["id"] = json!(rank * WINDOW_STEP + page["id"].as_u64().unwrap_or_default());
+                page["selected"] = json!(page["selected"] == true && Some(rank) == front);
+                page
+            }));
+        }
+    }
+    let chosen = cx.global::<McpHub>().selected.filter(|chosen| pages.iter().any(|page| page["id"] == *chosen));
+    if let Some(chosen) = chosen {
+        pages.iter_mut().for_each(|page| page["selected"] = json!(page["id"] == chosen));
+    }
+    pages
+}
+
+fn handle(call: Call, cx: &mut App) {
+    announce(cx);
+    match call {
+        Call::Browser { command, args, reply } => browser_call(&command, args, reply, cx),
+        Call::Cdp { page, session, method, params, reply } => on_page(page, reply, cx, move |browser, tab, reply| {
+            browser.mcp_cdp(tab, session, method, &params, reply);
+        }),
+        Call::Watch { page, events, reply } => on_page(page, reply, cx, move |browser, tab, reply| {
+            browser.mcp_watch(tab, events);
+            let _ = reply.send(Ok(Value::Null));
+        }),
+    }
+}
+
+fn on_page(page: PageId, reply: Reply, cx: &mut App, run: impl FnOnce(&mut Browser, TabId, Reply)) {
+    match find(page, cx) {
+        Ok((window, tab)) => {
+            let _ = window.update(cx, |browser, window, cx| {
+                if browser.take_renewed(tab) {
+                    forget(window.window_handle().window_id(), tab, cx);
+                }
+                run(browser, tab, reply);
+            });
         },
-        _ => return error(-32601, "méthode inconnue"),
+        Err(error) => drop(reply.send(Err(error))),
+    }
+}
+
+/// Prévient l'utilisateur quand un assistant se met à piloter TitanFox.
+fn announce(cx: &mut App) {
+    let hub = cx.global_mut::<McpHub>();
+    let quiet = hub.last_call.is_none_or(|last| last.elapsed() > QUIET);
+    hub.last_call = Some(Instant::now());
+    if quiet && let Some((_, window)) = windows(cx).into_iter().next() {
+        let _ = window.update(cx, |browser, _, cx| browser.announce_assistant(cx));
+    }
+}
+
+fn browser_call(command: &str, args: Value, reply: Reply, cx: &mut App) {
+    let engine = windows(cx).first().and_then(|(_, window)| window.read(cx).ok().map(Browser::has_devtools_protocol));
+    cx.global::<McpHub>().has_cdp.store(engine.unwrap_or(cfg!(windows)), Ordering::Relaxed);
+    if command == "pages" {
+        let _ = reply.send(Ok(Value::Array(pages(cx))));
+        return;
+    }
+    if (command == "new_page" && args["private"] == true) || command == "open_private_window" {
+        return open_private(args, reply, cx);
+    }
+    // Page désignée, sinon la page sélectionnée ; un onglet neuf s'ouvre dans
+    // la même fenêtre.
+    let page = match args.get("id").and_then(titanfox_mcp::ctx::number) {
+        Some(page) => Some(page),
+        None => pages(cx).iter().find(|page| page["selected"] == true).and_then(|page| page["id"].as_u64()),
     };
-    Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+    let found = page.ok_or_else(|| "aucune fenêtre ouverte".to_owned()).and_then(|page| find(page, cx));
+    let (window, tab) = match found {
+        Ok(found) => found,
+        Err(error) => return drop(reply.send(Err(error))),
+    };
+    if matches!(command, "select_page" | "activate_tab") || (command == "new_page" && args["background"] != true) {
+        cx.global_mut::<McpHub>().selected = (command == "select_page").then_some(page).flatten();
+    }
+    let rank = cx.global::<McpHub>().ranks.get(&window.window_id()).copied().unwrap_or_default();
+    let command = command.to_owned();
+    let failed = reply.clone();
+    let done = window.update(cx, |browser, window, cx| browser.mcp_browser(&command, tab, args, rank * WINDOW_STEP, reply, window, cx));
+    if done.is_err() {
+        let _ = failed.send(Err("la fenêtre se ferme".into()));
+    }
 }
 
-fn respond(stream: &mut TcpStream, status: &str, body: &str) -> io::Result<()> {
-    write!(
-        stream,
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    )?;
-    stream.flush()
+/// Fenêtre privée demandée par un assistant : elle seule lui est montrée.
+fn open_private(args: Value, reply: Reply, cx: &mut App) {
+    let urls = args.get("url").and_then(Value::as_str).map(|url| vec![url.to_owned()]).unwrap_or_default();
+    let opened = crate::open_private_window_task(urls, cx);
+    cx.spawn(async move |cx| {
+        let result = match opened.await {
+            Ok(window) => cx.update(|cx| {
+                cx.global_mut::<McpHub>().private.push(window.window_id());
+                windows(cx);
+                let rank = cx.global::<McpHub>().ranks.get(&window.window_id()).copied().unwrap_or_default();
+                let page = window.read(cx).ok().and_then(|browser| browser.mcp_pages().into_iter().next());
+                page.map(|mut page| {
+                    let id = rank * WINDOW_STEP + page["id"].as_u64().unwrap_or_default();
+                    page["id"] = json!(id);
+                    cx.global_mut::<McpHub>().selected = Some(id);
+                    page
+                })
+                .ok_or_else(|| "fenêtre privée sans onglet".to_owned())
+            }),
+            Err(error) => Err(format!("fenêtre privée non ouverte : {error:#}")),
+        };
+        let _ = reply.send(result);
+    })
+    .detach();
 }
 
-/// Une page web malveillante peut viser un port local : on refuse toute
-/// requête qui annonce une origine autre que la machine elle-même.
-fn origin_is_local(origin: &str) -> bool {
-    let host = origin.split("://").nth(1).unwrap_or_default();
-    let host = host.split(['/', ':']).next().unwrap_or_default();
-    matches!(host, "localhost" | "127.0.0.1")
+/// Outils propres à TitanFox. Les anciens noms de ceux que Chrome a aussi
+/// restent acceptés, sans être annoncés (`hidden`).
+fn own_tools() -> Vec<Value> {
+    let id = json!({ "type": "integer", "description": "Identifiant de l'onglet (voir list_pages) ; sans lui, l'onglet sélectionné." });
+    let tool = |name: &str, description: &str, properties: Value, required: &[&str], read_only: bool, hidden: bool| {
+        json!({
+            "name": name,
+            "description": description,
+            "inputSchema": { "type": "object", "properties": properties, "required": required },
+            "annotations": { "readOnlyHint": read_only },
+            "hidden": hidden,
+        })
+    };
+    let url = json!({ "type": "string", "description": "Adresse, page titanfox:// ou recherche." });
+    vec![
+        tool("get_state", "État de TitanFox : version, moteur, bloqueur, onglet actif.", json!({}), &[], true, false),
+        tool("shortcut", "Déclenche un raccourci du navigateur, comme au clavier : zoom_in, zoom_out, zoom_reset, find, find_next, find_previous, print, fullscreen, new_tab, close_tab, reopen_tab, reader_mode…", json!({ "name": { "type": "string" } }), &["name"], false, false),
+        tool("move_tab", "Déplace un onglet à une autre place (index à partir de 0).", json!({ "id": id, "index": { "type": "integer" } }), &["id", "index"], false, false),
+        tool("split_tab", "Affiche l'onglet à droite de l'onglet actif, côte à côte ; sans id, sépare les deux pages.", json!({ "id": id }), &[], false, false),
+        tool("translate_page", "Traduit la page sur l'ordinateur ; télécharge les modèles de Mozilla (environ 25 Mo par langue) s'ils manquent. original : revient au texte d'origine.", json!({ "id": id, "original": { "type": "boolean" } }), &[], false, false),
+        tool("hibernate_tab", "Met un onglet en veille (sa page est retirée du moteur).", json!({ "id": id }), &["id"], false, false),
+        tool("set_engine", "Change le moteur de rendu : « servo » ou « system » (WebView du système). Les onglets se rechargent.", json!({ "engine": { "type": "string", "enum": ["servo", "system"] } }), &["engine"], false, false),
+        tool("open_private_window", "Ouvre une fenêtre de navigation privée, éventuellement sur une adresse.", json!({ "url": url }), &[], false, false),
+        tool("list_tabs", "", json!({}), &[], true, true),
+        tool("open_tab", "", json!({ "url": url }), &[], false, true),
+        tool("close_tab", "", json!({ "id": id }), &["id"], false, true),
+        tool("activate_tab", "", json!({ "id": id }), &["id"], false, true),
+        tool("navigate", "", json!({ "url": url, "id": id }), &["url"], false, true),
+        tool("reload", "", json!({}), &[], false, true),
+        tool("go_back", "", json!({}), &[], false, true),
+        tool("go_forward", "", json!({}), &[], false, true),
+        tool("eval_js", "", json!({ "script": { "type": "string" }, "id": id }), &["script"], false, true),
+        tool("screenshot", "", json!({ "id": id }), &[], true, true),
+    ]
 }
 
-fn serve_connection(mut stream: TcpStream, token: &str, calls: &UnboundedSender<McpCall>) -> io::Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
-    let mut reader = BufReader::new(stream.try_clone()?);
-
-    let mut request_line = String::new();
-    reader.read_line(&mut request_line)?;
-    let mut parts = request_line.split_whitespace();
-    let (method, path) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
-
-    let (mut authorized, mut origin_ok, mut length) = (false, true, 0usize);
-    loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line)? == 0 || line.trim().is_empty() {
-            break;
+/// `titanfox --mcp` : pont stdio, pour les assistants qui lancent une commande.
+pub fn run_stdio(data_dir: &Path) {
+    let settings = SettingsFile::load(data_dir).settings;
+    let port = forced_port().unwrap_or(settings.mcp_port);
+    let launch = || {
+        // Activé et fermé : TitanFox s'ouvre. S'il tourne déjà, le relancer
+        // ne ferait qu'ouvrir une fenêtre de plus.
+        if !settings.mcp_enabled || crate::instance::is_running(data_dir) {
+            return false;
         }
-        let Some((name, value)) = line.split_once(':') else { continue };
-        let value = value.trim();
-        match name.trim().to_ascii_lowercase().as_str() {
-            "authorization" => authorized = value.strip_prefix("Bearer ") == Some(token),
-            "origin" => origin_ok = origin_is_local(value),
-            "content-length" => length = value.parse().unwrap_or(usize::MAX),
-            _ => {},
-        }
+        let quiet = std::process::Stdio::null;
+        std::env::current_exe()
+            .and_then(|exe| std::process::Command::new(exe).stdin(quiet()).stdout(quiet()).stderr(quiet()).spawn())
+            .is_ok()
+    };
+    if let Err(error) = stdio::run(data_dir, port, std::io::stdin().lock(), std::io::stdout(), launch) {
+        eprintln!("titanfox --mcp : {error}");
+    }
+}
+
+/// Configurations prêtes à coller dans un assistant.
+pub mod setup {
+    use serde_json::json;
+
+    /// Commande pour Claude Code.
+    pub fn claude_code(url: &str, key: &str) -> String {
+        format!("claude mcp add --transport http titanfox {url} --header \"Authorization: Bearer {key}\"")
     }
 
-    if length > MAX_BODY_BYTES {
-        return respond(&mut stream, "413 Payload Too Large", r#"{"error":"requête trop grande"}"#);
+    /// Bloc `mcpServers` d'un client qui parle HTTP.
+    pub fn http_json(url: &str, key: &str) -> String {
+        let headers = json!({ "Authorization": format!("Bearer {key}") });
+        pretty(json!({ "mcpServers": { "titanfox": { "type": "http", "url": url, "headers": headers } } }))
     }
-    // Le corps est lu avant toute réponse : fermer la connexion avec des
-    // données non lues ferait perdre la réponse au client (RST sous Windows).
-    let mut body = vec![0; length];
-    reader.read_exact(&mut body)?;
-    if !origin_ok {
-        return respond(&mut stream, "403 Forbidden", r#"{"error":"origine refusée"}"#);
-    }
-    if !authorized {
-        return respond(&mut stream, "401 Unauthorized", r#"{"error":"jeton absent ou incorrect"}"#);
-    }
-    if method != "POST" || path != "/mcp" {
-        return respond(&mut stream, "405 Method Not Allowed", r#"{"error":"POST /mcp attendu"}"#);
-    }
-    let Ok(message) = serde_json::from_slice::<Value>(&body) else {
-        let error = json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": "JSON invalide" } });
-        return respond(&mut stream, "400 Bad Request", &error.to_string());
-    };
 
-    let dispatch = |tool: &str, args: Value| -> Result<Value, String> {
-        let (reply, result) = channel();
-        calls
-            .unbounded_send(McpCall { tool: tool.to_owned(), args, reply })
-            .map_err(|_| "le navigateur se ferme".to_owned())?;
-        result.recv_timeout(CALL_TIMEOUT).map_err(|_| "le navigateur n'a pas répondu".to_owned())?
-    };
-    match handle_rpc(&message, &dispatch) {
-        Some(response) => respond(&mut stream, "200 OK", &response.to_string()),
-        None => respond(&mut stream, "202 Accepted", ""),
+    /// Bloc `mcpServers` d'un client qui lance une commande sur ce PC : sans clé.
+    pub fn stdio_json() -> String {
+        let exe = std::env::current_exe().map(|exe| exe.display().to_string()).unwrap_or_else(|_| "titanfox".into());
+        pretty(json!({ "mcpServers": { "titanfox": { "command": exe, "args": ["--mcp"] } } }))
+    }
+
+    fn pretty(value: serde_json::Value) -> String {
+        serde_json::to_string_pretty(&value).unwrap_or_default()
     }
 }
 
@@ -233,118 +475,20 @@ fn serve_connection(mut stream: TcpStream, token: &str, calls: &UnboundedSender<
 mod tests {
     use super::*;
 
-    fn rpc(message: Value) -> Option<Value> {
-        handle_rpc(&message, &|tool, args| match tool {
-            "list_tabs" => Ok(json!([{ "id": 1 }])),
-            "screenshot" => Ok(json!({ "image_png": "iVBOR" })),
-            "close_tab" => Err(format!("onglet {} introuvable", args["id"])),
-            _ => Ok(Value::Null),
-        })
+    #[test]
+    fn own_tools_are_described_unless_hidden() {
+        for tool in own_tools() {
+            assert_eq!(tool["inputSchema"]["type"], "object");
+            assert_eq!(tool["description"] == "", tool["hidden"] == true, "{}", tool["name"]);
+        }
     }
 
     #[test]
-    fn initialize_negotiates_the_version() {
-        let reply = rpc(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-03-26" } })).unwrap();
-        assert_eq!(reply["result"]["protocolVersion"], "2025-03-26");
-        assert_eq!(reply["result"]["serverInfo"]["name"], "titanfox");
-        let reply = rpc(json!({ "jsonrpc": "2.0", "id": 2, "method": "initialize", "params": { "protocolVersion": "1999-01-01" } })).unwrap();
-        assert_eq!(reply["result"]["protocolVersion"], SUPPORTED_VERSIONS[0]);
-    }
-
-    #[test]
-    fn notifications_get_no_reply() {
-        assert!(rpc(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).is_none());
-    }
-
-    #[test]
-    fn tools_are_listed_with_schemas() {
-        let reply = rpc(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).unwrap();
-        let tools = reply["result"]["tools"].as_array().unwrap();
-        assert!(tools.iter().any(|tool| tool["name"] == "navigate"));
-        assert!(tools.iter().all(|tool| tool["inputSchema"]["type"] == "object"));
-    }
-
-    #[test]
-    fn tool_calls_return_results_and_tool_errors() {
-        let ok = rpc(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "list_tabs" } })).unwrap();
-        assert_eq!(ok["result"]["isError"], false);
-        assert!(ok["result"]["content"][0]["text"].as_str().unwrap().contains("\"id\": 1"));
-
-        let failed = rpc(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "close_tab", "arguments": { "id": 9 } } })).unwrap();
-        assert_eq!(failed["result"]["isError"], true);
-        assert_eq!(failed["result"]["content"][0]["text"], "onglet 9 introuvable");
-    }
-
-    #[test]
-    fn screenshots_are_image_content() {
-        let reply = rpc(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "screenshot" } })).unwrap();
-        let content = &reply["result"]["content"][0];
-        assert_eq!(content["type"], "image");
-        assert_eq!(content["mimeType"], "image/png");
-        assert_eq!(content["data"], "iVBOR");
-    }
-
-    #[test]
-    fn unknown_tools_and_methods_are_protocol_errors() {
-        let reply = rpc(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "format_disk" } })).unwrap();
-        assert_eq!(reply["error"]["code"], -32602);
-        let reply = rpc(json!({ "jsonrpc": "2.0", "id": 1, "method": "resources/list" })).unwrap();
-        assert_eq!(reply["error"]["code"], -32601);
-    }
-
-    #[test]
-    fn only_local_origins_are_accepted() {
-        assert!(origin_is_local("http://localhost:3000"));
-        assert!(origin_is_local("http://127.0.0.1"));
-        assert!(!origin_is_local("https://evil.example"));
-        assert!(!origin_is_local("http://localhost.evil.example"));
-        assert!(!origin_is_local("null"));
-    }
-
-    fn http(address: SocketAddr, request: &str) -> String {
-        let mut stream = TcpStream::connect(address).unwrap();
-        stream.write_all(request.as_bytes()).unwrap();
-        let mut response = String::new();
-        stream.read_to_string(&mut response).unwrap();
-        response
-    }
-
-    #[test]
-    fn http_requires_the_token_and_serves_calls() {
-        let (address, mut calls) = start(0, "secret-token".into()).unwrap();
-        // Tient lieu d'interface : répond aux appels d'outils.
-        thread::spawn(move || {
-            while let Some(call) = futures::executor::block_on(futures::StreamExt::next(&mut calls)) {
-                let _ = call.reply.send(Ok(json!({ "tool": call.tool })));
-            }
-        });
-        let body = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"reload"}}"#;
-        let post = |extra: &str| {
-            format!("POST /mcp HTTP/1.1\r\nHost: x\r\n{extra}Content-Length: {}\r\n\r\n{body}", body.len())
-        };
-
-        assert!(http(address, &post("")).starts_with("HTTP/1.1 401"));
-        assert!(http(address, &post("Authorization: Bearer faux\r\n")).starts_with("HTTP/1.1 401"));
-        let evil = post("Authorization: Bearer secret-token\r\nOrigin: https://evil.example\r\n");
-        assert!(http(address, &evil).starts_with("HTTP/1.1 403"));
-
-        let response = http(address, &post("Authorization: Bearer secret-token\r\n"));
-        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-        let json: Value = serde_json::from_str(response.split("\r\n\r\n").nth(1).unwrap()).unwrap();
-        assert_eq!(json["id"], 7);
-        assert!(json["result"]["content"][0]["text"].as_str().unwrap().contains("reload"));
-
-        let get = "GET /mcp HTTP/1.1\r\nAuthorization: Bearer secret-token\r\n\r\n";
-        assert!(http(address, get).starts_with("HTTP/1.1 405"));
-    }
-
-    #[test]
-    fn token_is_created_once_and_reused() {
-        let dir = std::env::temp_dir().join(format!("titanfox-test-mcp-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let first = load_or_create_token(&dir).unwrap();
-        assert_eq!(first.len(), 32);
-        assert_eq!(load_or_create_token(&dir).unwrap(), first);
-        fs::remove_dir_all(dir).unwrap();
+    fn ready_made_settings_are_valid() {
+        let http: Value = serde_json::from_str(&setup::http_json("http://127.0.0.1:47800/mcp", "tfx_a")).unwrap();
+        assert_eq!(http["mcpServers"]["titanfox"]["headers"]["Authorization"], "Bearer tfx_a");
+        let stdio: Value = serde_json::from_str(&setup::stdio_json()).unwrap();
+        assert_eq!(stdio["mcpServers"]["titanfox"]["args"], json!(["--mcp"]));
+        assert!(setup::claude_code("http://x/mcp", "tfx_a").contains("--header \"Authorization: Bearer tfx_a\""));
     }
 }
