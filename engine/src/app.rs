@@ -565,6 +565,12 @@ impl Engine {
             },
             ShellMsg::SetCompatFixes { svg_colors } => self.set_svg_fix(svg_colors),
             ShellMsg::SetNetworkCapture { id } => self.options.borrow_mut().network_capture = id,
+            // Servo ne connaît pas le protocole DevTools de Chromium : le
+            // serveur MCP passe par du JavaScript.
+            ShellMsg::Cdp { request, .. } => {
+                self.outbox.send(&EngineMsg::CdpResult { request, result: Err("Servo ne connaît pas le protocole DevTools".into()) });
+            },
+            ShellMsg::CdpWatch { .. } => {},
             // Pas d'outils de développement, d'impression ni d'extensions intégrés : le
             // shell a son inspecteur et imprime avec le WebView du système.
             ShellMsg::OpenDevTools { .. }

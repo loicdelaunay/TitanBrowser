@@ -676,6 +676,12 @@ impl State {
             // WebKit défile en douceur avec le système et dessine les SVG
             // correctement ; il ne signale pas ses requêtes à l'application.
             ShellMsg::SetPopupPolicy { .. } | ShellMsg::SetSmoothScrolling { .. } | ShellMsg::SetCompatFixes { .. } | ShellMsg::SetNetworkCapture { .. } => {},
+            // WebKit ne connaît pas le protocole DevTools de Chromium : le
+            // serveur MCP passe par du JavaScript.
+            ShellMsg::Cdp { request, .. } => {
+                self.emit(EngineMsg::CdpResult { request, result: Err("WebKit ne connaît pas le protocole DevTools".into()) });
+            },
+            ShellMsg::CdpWatch { .. } => {},
             ShellMsg::OpenDevTools { id } => {
                 if let Some(page) = self.pages.get(&id)
                     && !capture::open_inspector(&page.view.webview())
