@@ -5,10 +5,13 @@ page des mises à jour, suivi du détail par sections.
 
 ## 0.5.22 — 2026-12-23
 
-Une page figée ne bloque plus son onglet : TitanFox le dit et propose de la relancer.
+Sur Mac, Google Drive ne se fige plus. Et une page figée ne bloque plus son onglet : TitanFox le dit et propose de la relancer.
 
 ### Nouveautés
 - Mac et Windows : **pages qui ne répondent plus**. Au bout d'une dizaine de secondes, TitanFox propose de relancer la page, d'attendre ou de fermer l'onglet. Sur Mac, il note où la page est bloquée (`logs/page-figee.txt`, sans son contenu), pour en trouver la cause.
+
+### Corrections
+- Mac : **Google Drive se figeait**, sans issue. TitanFox s'annonçait comme Chrome, alors qu'il a le moteur de Safari : Google lui envoyait des pages prévues pour Chrome. Il s'annonce maintenant comme Safari. Le réglage « Navigateur annoncé aux sites » permet toujours d'en changer.
 
 ## 0.5.21 — 2026-12-23
 

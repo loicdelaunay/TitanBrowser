@@ -476,7 +476,10 @@ impl WebKitEngine {
             performance: PerformanceConfig::default(),
             dark: DarkModeConfig::default(),
             dark_scheme: None,
-            user_agent: titanfox_ipc::UserAgentConfig::default(),
+            user_agent: titanfox_ipc::UserAgentConfig {
+                preset: titanfox_ipc::UserAgentPreset::Safari,
+                ..Default::default()
+            },
             rules: rules::Rules::default(),
             cpu_samples: HashMap::new(),
             extensions: false,

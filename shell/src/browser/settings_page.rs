@@ -621,6 +621,14 @@ impl Browser {
             );
         }
         let description = match settings.user_agent {
+            UserAgentPreset::Chrome | UserAgentPreset::Edge if cfg!(target_os = "macos") => {
+                "Déconseillé sur Mac : TitanFox y a le moteur de Safari, et des sites comme Google Drive se figent \
+                 quand ils croient parler à Chrome. Pris en compte au prochain chargement des pages."
+            },
+            UserAgentPreset::Safari if cfg!(target_os = "macos") => {
+                "Recommandé sur Mac : c'est le moteur de TitanFox, les sites envoient donc des pages prévues pour lui. \
+                 Pris en compte au prochain chargement des pages."
+            },
             UserAgentPreset::Chrome => {
                 "Les sites voient Google Chrome, le navigateur le plus répandu : le mieux accepté \
                  (connexions, sites « réservés à Chrome »). Pris en compte au prochain chargement des pages."
