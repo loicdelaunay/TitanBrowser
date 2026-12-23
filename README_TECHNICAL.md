@@ -178,7 +178,8 @@ TitanFox/
 └── data/
     ├── settings.json       # Préférences (thème, confidentialité, dark mode, panneau latéral, Bento Flow)
     ├── instance.json       # Port TCP + jeton de l'instance unique
-    ├── mcp-token           # Jeton d'authentification du serveur MCP
+    ├── mcp-token           # Clé de ce PC pour le serveur MCP
+    ├── mcp-keys.json       # Clés d'accès des assistants (empreintes seulement)
     ├── downloads/          # État persistant des téléchargements et reprises
     ├── extensions/         # Extensions Chrome décompressées
     ├── webview/            # Données utilisateur WebView2 (cookies, IndexedDB, cache)
@@ -206,14 +207,26 @@ Chaque dossier de données maintient un écouteur TCP local enregistré dans `da
 
 ---
 
-## 6. Serveur MCP local (`shell/src/mcp.rs`)
+## 6. Serveur MCP (`shared/mcp`, `shell/src/mcp.rs`)
 
-Désactivé par défaut. S'active via **Réglages › Développeurs** ou à la volée avec `TITANFOX_MCP_PORT=<port>`.
+Un assistant (Claude, ou tout client MCP) pilote TitanFox avec les outils et les paramètres de [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp), plus quelques outils propres au navigateur. Désactivé par défaut ; **Réglages › Développeurs** l'allume et l'éteint tout de suite, `TITANFOX_MCP_PORT=<port>` l'impose au lancement.
 
-- **Transport** : HTTP JSON-RPC (`POST http://127.0.0.1:47800/mcp`), versions de protocole `2025-06-18`, `2025-03-26`, `2024-11-05`.
-- **Sécurité** : écoute exclusivement sur `127.0.0.1`, rejette les en-têtes `Origin` provenant de sites web et exige `Authorization: Bearer <jeton>` (jeton généré dans `data/mcp-token`).
-- **Outils exposés (16)** :
-  `get_state`, `list_tabs`, `open_tab`, `close_tab`, `activate_tab`, `navigate`, `reload`, `go_back`, `go_forward`, `open_private_window`, `shortcut`, `move_tab`, `set_engine`, `hibernate_tab`, `eval_js`, `screenshot`.
+**Se brancher**
+- *Assistant sur ce PC* : il lance `titanfox --mcp`, un pont stdio qui ouvre TitanFox au besoin et emploie la clé de ce PC.
+- *HTTP* : `POST http://127.0.0.1:47800/mcp`, en-tête `Authorization: Bearer <clé>`. Par exemple `claude mcp add --transport http titanfox http://127.0.0.1:47800/mcp --header "Authorization: Bearer tfx_…"`.
+- *Autre appareil du réseau local* : « Ouvrir au réseau local », avec une clé qui a ce droit.
+
+**Clés et sécurité**
+- Une clé par assistant, montrée une seule fois : `data/mcp-keys.json` ne garde que son empreinte SHA-256. Droits : *Agir* (sinon lecture seule), *Fichiers du PC* (envois, captures, traces, adresses `file://`), *Réseau local*. Révocable à tout moment.
+- `data/mcp-token` est la clé de ce PC : tous les droits, refusée depuis le réseau.
+- Écoute sur `127.0.0.1`, ou sur toutes les interfaces si le réseau local est ouvert ; seules les adresses privées sont alors acceptées. Les échanges ne sont pas chiffrés : à réserver à un réseau de confiance. Les en-têtes `Origin` et `Host` d'un site web sont refusés.
+- Les fenêtres privées de l'utilisateur ne sont pas montrées (seulement celles que l'assistant ouvre), ni les pages internes ni les mots de passe. Un message prévient quand un assistant arrive.
+
+**Fonctionnement**
+- `shared/mcp` ne connaît pas l'interface : un `Backend` lui donne les pages et le protocole DevTools. `shell/src/mcp.rs` le réalise pour toutes les fenêtres ; `src/chromium.rs` le réalise pour un Chromium sans fenêtre, où tous les outils sont essayés (`cargo test -p titanfox-mcp --features chromium`).
+- Sous Windows, les outils passent par le protocole DevTools de WebView2 (`ShellMsg::Cdp`). WebKit et Servo ne le connaissent pas : un jeu d'outils réduit passe par du JavaScript (`src/tools/lite`).
+- Les pages de la première fenêtre gardent leur numéro d'onglet ; celles des autres commencent à 1 000 000 × rang.
+- *Débogage distant* ouvre le port DevTools de WebView2, pour Playwright ou le vrai `chrome-devtools-mcp --browserUrl http://127.0.0.1:<port>`. Ce port n'a pas de clé.
 
 ---
 

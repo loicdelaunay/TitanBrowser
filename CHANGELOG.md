@@ -3,6 +3,25 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.21 — 2026-12-23
+
+Pilotage par un assistant refait : il s'allume tout de suite, avec une clé par assistant, et offre les outils du serveur MCP de Chrome.
+
+### Nouveautés
+- Ordinateur : **clés d'accès pour les assistants** (Réglages › Développeurs). Une clé par assistant, avec ses droits (agir ou seulement lire, fichiers du PC, réseau local), la date de son dernier usage et un bouton pour la révoquer.
+- Ordinateur : **pilotage depuis le réseau local**, coupé par défaut et réservé aux clés qui en ont le droit.
+- Ordinateur : **configurations prêtes à coller** pour Claude Code, Claude Desktop, Cursor… Sur ce PC, l'assistant peut lancer TitanFox lui-même, sans clé à copier.
+- Windows : **les outils du serveur MCP de Chrome** (Chrome DevTools MCP) : voir et cliquer, remplir des formulaires, naviguer, captures, émulation, console, réseau, styles, performance, audits, mémoire, vidéo. Sur Mac et avec Servo, un jeu réduit.
+- Ordinateur : **favoris à réorganiser par glisser-déposer dans les dossiers** aussi, plus seulement dans la barre. Les dossiers entiers se déplacent ; en rester au-dessus d'un les ouvre, pour y déposer à la bonne place.
+- Ordinateur : **choix du dossier en ajoutant un favori**. L'étoile (Ctrl+D) ouvre un panneau : nom, dossier, nouveau dossier. Un second clic modifie ou retire le favori. Le dernier dossier choisi est repris pour le suivant.
+- La **version du serveur de synchronisation** s'affiche dans les réglages de la synchronisation, sur ordinateur et Android.
+- Ordinateur : dans un dossier de favoris, la ligne de retour au dossier précédent est tout en bas.
+
+### Corrections
+- « Autoriser le contrôle par un assistant » restait sur « Sera actif au prochain démarrage » : le réglage n'était lu qu'à l'ouverture de la première fenêtre, et une erreur ne se voyait pas. Il agit maintenant tout de suite, et la raison s'affiche si le port est pris.
+- Synchronisation, sur ordinateur : un favori ajouté, rangé ou supprimé attendait le prochain changement d'onglet, ou jusqu'à cinq minutes. Il part maintenant tout de suite, et les autres fenêtres ouvertes suivent aussi.
+- Deux TitanFox pouvaient tourner côte à côte, l'un sans fenêtre, après un redémarrage ou une mise à jour.
+
 ## 0.5.20 — 2026-12-22
 
 Sur ordinateur : deux pages côte à côte, un mode lecture, la traduction des pages et un gestionnaire de mots de passe.

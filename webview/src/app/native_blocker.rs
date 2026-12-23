@@ -600,7 +600,7 @@ impl Engine {
         }
         self.native.serial += 1;
         let serial = self.native.serial;
-        let args = browser_args(&self.config.gpu, self.smooth_scrolling, &self.config.engine_flags);
+        let args = browser_args(&self.config.gpu, self.smooth_scrolling, &self.config.engine_flags, self.config.devtools_port);
         let proxy = self.proxy.clone();
         let title_proxy = self.proxy.clone();
         let Some(context) = self.context.as_mut() else { return self.native_fail("contexte WebView2 absent") };

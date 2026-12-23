@@ -1,9 +1,10 @@
 //! Contenu des menus : bouton Réglages, onglets, barre de favoris, menu
 //! contextuel des pages, listes `<select>` et panneau du bloqueur.
 
-use gpui::{AnyElement, ClipboardItem, Context, Div, Pixels, Point, Window, div, prelude::*, px};
+use gpui::{Anchor, AnyElement, ClipboardItem, Context, Div, Pixels, Point, Window, div, prelude::*, px};
 use titanfox_ipc::{PageAction, PageMenuEntry, ShellMsg, TabId};
 
+use super::bookmarks_bar::{BarItem, Slot};
 use super::overlay::{MenuEntry, MenuItem, OverlayKind};
 use super::{Browser, Mode, TabContent, UpdateStatus, host_of, is_web_url};
 use crate::assets::Icon;
@@ -499,11 +500,9 @@ impl Browser {
         if web && !multi {
             let (bookmark_url, copy_url) = (url.clone(), url.clone());
             entries.push(
-                MenuItem::new("Ajouter aux favoris", move |this, _, cx| {
+                MenuItem::new("Ajouter aux favoris…", move |this, window, cx| {
                     let title = this.index_of(id).map(|i| this.tabs[i].display_title()).unwrap_or_default();
-                    let folder = this.bar_folder();
-                    this.with_store(|store| store.add_bookmark(&bookmark_url, &title, &folder, super::now()));
-                    this.refresh_bar(cx);
+                    this.bookmark_page(&bookmark_url, &title, Some(window.mouse_position()), window, cx);
                 })
                 .icon(Icon::BookmarkAdd)
                 .into(),
@@ -563,7 +562,10 @@ impl Browser {
                 .into(),
             MenuItem::new("Copier l'adresse", move |this, _, cx| this.copy_text(copy.clone(), cx)).icon(Icon::Link).into(),
             MenuEntry::Separator,
-            MenuItem::new("Renommer…", move |this, window, cx| this.start_rename_bookmark(id, window, cx))
+            MenuItem::new("Modifier…", move |this, window, cx| {
+                let position = window.mouse_position();
+                this.edit_bookmark(id, false, Some(position), window, cx);
+            })
                 .icon(Icon::Edit)
                 .into(),
             MenuItem::new("Supprimer", move |this, _, cx| {
@@ -610,14 +612,19 @@ impl Browser {
     }
 
     /// Contenu d'un dossier : sous-dossiers (on y entre sans fermer le menu)
-    /// puis favoris.
+    /// et favoris, puis, tout en bas, le retour au dossier précédent.
     pub(super) fn folder_menu(&mut self, path: &str, root: &str) -> Vec<MenuEntry> {
-        let items = super::bookmarks_bar::folder_items(&self.bar.bookmarks, path);
         let mut entries: Vec<MenuEntry> = Vec::new();
+        self.push_bar_items(&mut entries, path, 0, root);
+        if entries.is_empty() {
+            entries.push(MenuItem::new("(Dossier vide)", |_, _, _| {}).enabled(false).into());
+        }
         if path != root {
             let parent = path.rsplit_once('/').map_or(root, |(parent, _)| parent).to_owned();
             let root_owned = root.to_owned();
             let name = path.rsplit('/').next().unwrap_or(path).to_owned();
+            let slot = Slot { folder: parent.clone(), index: None, is_folder: true, dragged: None, vertical: true };
+            entries.push(MenuEntry::Separator);
             entries.push(
                 MenuItem::new(name, move |this, _, cx| {
                     if let Some(overlay) = this.overlay.as_mut() {
@@ -626,30 +633,33 @@ impl Browser {
                     cx.notify();
                 })
                 .icon(Icon::ArrowBack)
-                .submenu()
+                .back()
+                .slot(slot)
                 .into(),
             );
-            entries.push(MenuEntry::Separator);
-        }
-        self.push_bar_items(&mut entries, items, root);
-        if entries.is_empty() {
-            entries.push(MenuItem::new("(Dossier vide)", |_, _, _| {}).enabled(false).into());
         }
         entries
     }
 
     pub(super) fn overflow_menu(&mut self, from: usize) -> Vec<MenuEntry> {
         let folder = self.bar_folder();
-        let items: Vec<_> = super::bookmarks_bar::folder_items(&self.bar.bookmarks, &folder).into_iter().skip(from).collect();
         let mut entries = Vec::new();
-        self.push_bar_items(&mut entries, items, &folder);
+        self.push_bar_items(&mut entries, &folder, from, &folder);
         entries
     }
 
-    fn push_bar_items(&mut self, entries: &mut Vec<MenuEntry>, items: Vec<super::bookmarks_bar::BarItem>, root: &str) {
-        use super::bookmarks_bar::BarItem;
+    /// Ajoute les éléments du dossier `folder`, à partir du rang `from`.
+    fn push_bar_items(&mut self, entries: &mut Vec<MenuEntry>, folder: &str, from: usize, root: &str) {
         let mut links = Vec::new();
-        for item in items {
+        let items = super::bookmarks_bar::folder_items(&self.bar.bookmarks, folder);
+        for (index, item) in items.into_iter().enumerate().skip(from) {
+            let slot = Slot {
+                folder: folder.to_owned(),
+                index: Some(index),
+                is_folder: matches!(item, BarItem::Folder { .. }),
+                dragged: Some(self.dragged(&item)),
+                vertical: true,
+            };
             match item {
                 BarItem::Folder { name, path } => {
                     let root = root.to_owned();
@@ -662,19 +672,24 @@ impl Browser {
                         })
                         .icon(Icon::Folder)
                         .submenu()
+                        .slot(slot)
                         .into(),
                     );
                 },
                 BarItem::Bookmark(bookmark) => {
                     let image = self.favicon_for(&bookmark.url);
-                    let (url, bg_url) = (bookmark.url.clone(), bookmark.url.clone());
+                    let (id, url, bg_url) = (bookmark.id, bookmark.url.clone(), bookmark.url.clone());
                     links.push(url.clone());
                     let title = if bookmark.title.trim().is_empty() { bookmark.url.clone() } else { bookmark.title.clone() };
                     entries.push(
                         MenuItem::new(title, move |this, window, cx| this.navigate_input(&url, window, cx))
                             .background(move |this, _, cx| this.open_url_in_background_tab(bg_url.clone(), cx))
+                            .context(move |this, window, cx| {
+                                this.open_overlay(OverlayKind::Bookmark(id), window.mouse_position(), Anchor::TopLeft, cx);
+                            })
                             .icon(Icon::Public)
                             .image(image)
+                            .slot(slot)
                             .into(),
                     );
                 },
@@ -739,12 +754,10 @@ impl Browser {
                         && let Some(link) = link_url.clone()
                     {
                         entries.push(
-                            MenuItem::new("Ajouter le lien aux favoris", move |this, _, cx| {
+                            MenuItem::new("Ajouter le lien aux favoris…", move |this, window, cx| {
                                 this.send(ShellMsg::PageMenuResult { action: None });
                                 let title = host_of(&link).unwrap_or_else(|| link.clone());
-                                let folder = this.bar_folder();
-                                this.with_store(|store| store.add_bookmark(&link, &title, &folder, super::now()));
-                                this.refresh_bar(cx);
+                                this.bookmark_page(&link, &title, Some(window.mouse_position()), window, cx);
                             })
                             .icon(Icon::BookmarkAdd)
                             .into(),

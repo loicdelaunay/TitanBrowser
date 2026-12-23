@@ -22,7 +22,7 @@ impl Engine {
             self.context = Some(WebContext::new(Some(self.config.profile_dir.join(self.webview_folder()))));
         }
         // Mêmes options que les pages : WebView2 en refuse d'autres sur le même dossier.
-        let args = browser_args(&self.config.gpu, self.smooth_scrolling, &self.config.engine_flags);
+        let args = browser_args(&self.config.gpu, self.smooth_scrolling, &self.config.engine_flags, self.config.devtools_port);
         let incognito = self.shared.incognito;
         let shared = self.shared.clone();
         let Some(context) = self.context.as_mut() else { return };

@@ -252,7 +252,7 @@ impl Browser {
             },
             Category { title: "Synchronisation", icon: Icon::Cloud, blocks: self.sync_blocks(&theme, window, cx) },
             Category { title: "Mises à jour", icon: Icon::Update, blocks: vec![self.updates_block(&theme, window, cx)] },
-            Category { title: "Développeurs", icon: Icon::Code, blocks: vec![self.developer_block(&theme, cx)] },
+            Category { title: "Développeurs", icon: Icon::Code, blocks: self.developer_blocks(&theme, cx) },
             Category { title: "À propos", icon: Icon::Info, blocks: vec![self.about_block(&theme, cx)] },
         ]
     }
@@ -2306,48 +2306,6 @@ impl Browser {
                     this.update_settings(cx, |s| s.include_prereleases = !s.include_prereleases)
                 })),
             )],
-        }
-    }
-
-    fn developer_block(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Block {
-        let settings = self.settings().clone();
-        let status = match self.mcp_address {
-            Some(address) => format!("Actif : http://{address}/mcp"),
-            None if settings.mcp_enabled => "Sera actif au prochain démarrage de TitanFox.".to_owned(),
-            None => "Serveur local protégé par jeton ; désactivé par défaut.".to_owned(),
-        };
-        Block {
-            id: "developer",
-            title: "Pilotage par MCP",
-            rows: vec![Row::new("Autoriser le contrôle par un assistant", status).keywords("mcp debug api automatisation").control(
-                switch("mcp-switch", settings.mcp_enabled, theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.update_settings(cx, |s| s.mcp_enabled = !s.mcp_enabled)
-                })),
-            )],
-            advanced: vec![
-                Row::new(
-                    "Connexion",
-                    format!(
-                        "Port {} · en-tête Authorization: Bearer <jeton>, jeton dans {}",
-                        settings.mcp_port,
-                        self.profile.data_dir.join("mcp-token").display()
-                    ),
-                )
-                .keywords("port jeton token"),
-                Row::new(
-                    "Débogage distant (outils de Firefox)",
-                    format!(
-                        "Ouvre le serveur de débogage de Servo sur 127.0.0.1:{} : dans Firefox, about:debugging › Configurer, \
-                         ajoutez cette adresse pour profiter de tous les outils de développement (débogueur, profilage…). \
-                         Pris en compte au prochain démarrage du moteur.",
-                        settings.remote_devtools_port
-                    ),
-                )
-                .keywords("devtools firefox remote debugging inspecteur debogueur")
-                .control(switch("remote-devtools", settings.remote_devtools, theme).on_click(cx.listener(
-                    |this, _: &ClickEvent, _, cx| this.update_settings(cx, |s| s.remote_devtools = !s.remote_devtools),
-                ))),
-            ],
         }
     }
 

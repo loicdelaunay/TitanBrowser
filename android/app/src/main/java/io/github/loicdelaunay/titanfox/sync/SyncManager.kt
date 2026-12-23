@@ -96,6 +96,8 @@ class SyncManager(
         val status: Status = Status.Off,
         val devices: List<Device> = emptyList(),
         val usage: AccountUsage? = null,
+        /** Nom et version du serveur. */
+        val info: ServerInfo? = null,
         val remote: RemoteView = RemoteView(),
         /** Message à afficher (erreur ou confirmation) ; `first` : erreur. */
         val message: Pair<Boolean, String>? = null,
@@ -477,7 +479,8 @@ class SyncManager(
         scope.launch {
             val devices = withContext(Dispatchers.IO) { runCatching { accountDevices(creds) }.getOrNull() }
             val usage = withContext(Dispatchers.IO) { runCatching { accountUsage(creds) }.getOrNull() }
-            stateFlow.update { it.copy(devices = devices ?: it.devices, usage = usage ?: it.usage) }
+            val info = serverInfo(state.value.server).getOrNull()
+            stateFlow.update { it.copy(devices = devices ?: it.devices, usage = usage ?: it.usage, info = info ?: it.info) }
         }
     }
 

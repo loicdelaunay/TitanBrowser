@@ -65,7 +65,8 @@ pub trait Backend: Send + Sync + 'static {
 
     /// Outils propres au navigateur, au format de `tools/list` ; ils sont
     /// exécutés par [`Backend::browser`]. `annotations.readOnlyHint` dit s'ils
-    /// sont permis à une clé en lecture seule.
+    /// sont permis à une clé en lecture seule ; `hidden` : accepté sans être
+    /// annoncé (ancien nom).
     fn own_tools(&self) -> Vec<Value> {
         Vec::new()
     }
@@ -148,7 +149,9 @@ impl Sessions {
 
 /// Contexte d'un appel d'outil.
 pub struct Ctx<'a> {
-    pub backend: &'a dyn Backend,
+    /// Partagé : un outil qui dure (enregistrement vidéo), ou une commande qu'un
+    /// dialogue bloque, en garde un clone dans son propre thread.
+    pub backend: &'a Arc<dyn Backend>,
     pub sessions: &'a Sessions,
     pub access: Access,
 }

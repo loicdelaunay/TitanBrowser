@@ -1,6 +1,7 @@
 //! Une fenêtre de TitanFox : le navigateur, ou une application web
 //! installée. Onglets, navigation, liaison avec le moteur.
 
+mod bookmark_editor;
 mod bookmarks_bar;
 pub(crate) mod chrome;
 mod dark_mode;
@@ -36,6 +37,7 @@ mod blocked_windows;
 mod web_apps;
 mod reader;
 mod translate;
+mod mcp_settings;
 mod passwords_page;
 mod passwords_ui;
 
@@ -43,7 +45,6 @@ pub(crate) use session::windows_to_restore;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::net::SocketAddr;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -575,6 +576,7 @@ pub struct Browser {
     addon_catalogue_input: Entity<TextInput>,
     /// Nouvelle règle de « Mes filtres ».
     user_filter_input: Entity<TextInput>,
+    mcp_settings: mcp_settings::McpSettings,
     page_data: PageData,
     confirm_clear_history: bool,
     settings_category: usize,
@@ -607,8 +609,11 @@ pub struct Browser {
     /// Requêtes envoyées au moteur dont on attend la réponse.
     pending: HashMap<u64, tools::Pending>,
     next_request: u64,
-    mcp_address: Option<SocketAddr>,
-    mcp_task: Option<Task<()>>,
+    /// Onglets pilotés par un assistant, et depuis quand.
+    mcp_driven: HashMap<TabId, Instant>,
+    /// Onglets recréés dans le moteur : ce que le serveur MCP savait de leur
+    /// page ne vaut plus rien.
+    mcp_renewed: HashSet<TabId>,
 
     update: UpdateStatus,
     update_task: Option<Task<()>>,
@@ -707,7 +712,12 @@ pub struct Browser {
     saved_geometry: Option<crate::store::WindowGeometry>,
     _bounds_observer: Option<gpui::Subscription>,
     /// Glisser-déposer d'un favori dans la barre.
-    bar_drop: Option<bookmarks_bar::BarDrop>,
+    bar_drop: Option<(String, bookmarks_bar::BarDrop)>,
+    /// Ouverture prochaine du dossier survolé pendant un glisser-déposer.
+    drag_open: Option<Task<()>>,
+    /// Panneau du favori (nom, dossier), et coin de l'étoile sous lequel il s'ouvre.
+    bookmark_editor: Option<bookmark_editor::BookmarkEditor>,
+    star_corner: Rc<Cell<Option<gpui::Point<Pixels>>>>,
     /// Navigation privée : autorisations accordées « toujours », le temps de la fenêtre.
     private_permissions: HashMap<(String, String), bool>,
     /// Un téléchargement a été lancé : le bouton reste dans la barre d'outils.
@@ -856,6 +866,8 @@ impl Browser {
             cx,
         );
 
+        let mcp_settings = mcp_settings::McpSettings::new(settings.settings.mcp_port, window, cx);
+
         let subscriptions = vec![
             cx.subscribe_in(&address, window, Self::on_address_event),
             cx.subscribe_in(&new_tab_search, window, Self::on_new_tab_search_event),
@@ -978,6 +990,7 @@ impl Browser {
             filter_list_input,
             addon_catalogue_input,
             user_filter_input,
+            mcp_settings,
             page_data: PageData::default(),
             confirm_clear_history: false,
             settings_category: 0,
@@ -995,8 +1008,8 @@ impl Browser {
             _tick: None,
             pending: HashMap::new(),
             next_request: 1,
-            mcp_address: None,
-            mcp_task: None,
+            mcp_driven: HashMap::new(),
+            mcp_renewed: HashSet::new(),
             update: UpdateStatus::Idle,
             update_task: None,
             update_releases: Vec::new(),
@@ -1057,6 +1070,9 @@ impl Browser {
             saved_geometry: None,
             _bounds_observer: None,
             bar_drop: None,
+            drag_open: None,
+            bookmark_editor: None,
+            star_corner: Rc::default(),
             private_permissions: HashMap::new(),
             downloads_seen: false,
             downloads_active_before: false,
@@ -1088,7 +1104,7 @@ impl Browser {
             this.page_data.apps = apps;
         }
         this.load_addons();
-        this.refresh_bar(cx);
+        this.reload_bar(cx);
         this.apply_theme(window, cx);
         // Chaque fenêtre du navigateur a sa session (comme Firefox) : celle
         // qu'on rouvre, ou au lancement celles de la dernière fois.
@@ -1113,7 +1129,6 @@ impl Browser {
                 },
                 Mode::Main => {
                     this.open_initial_tabs(initial);
-                    this.start_mcp(window, cx);
                     this.show_whats_new();
                     this.start_update_checks(window, cx);
                 this.start_addon_checks(window, cx);
@@ -1314,6 +1329,11 @@ impl Browser {
         self.mode == Mode::Private
     }
 
+    /// Lecteur PDF ou fenêtre d'impression.
+    pub fn is_viewer(&self) -> bool {
+        matches!(self.mode, Mode::Viewer { .. })
+    }
+
     /// Fenêtre principale du navigateur (ni application, ni navigation privée).
     pub fn is_main(&self) -> bool {
         self.mode == Mode::Main
@@ -1343,6 +1363,7 @@ impl Browser {
         self.refresh_effective_settings();
         self.push_sync_settings(cx);
         self.share_settings(cx);
+        crate::mcp::apply(&self.settings.settings, cx);
         cx.notify();
     }
 
@@ -1382,7 +1403,9 @@ impl Browser {
             || old.smooth_scrolling != new.smooth_scrolling
             || old.engine_flags_env() != new.engine_flags_env()
             || old.webview_extensions != new.webview_extensions
-            || old.adblock_engine != new.adblock_engine;
+            || old.adblock_engine != new.adblock_engine
+            || old.remote_devtools != new.remote_devtools
+            || old.remote_devtools_port != new.remote_devtools_port;
         let restart = old.engine != new.engine
             || (options_changed && new.engine == EngineKind::System && self.shares_main_webview_folder());
         let adblock_changed = old.adblock_enabled != new.adblock_enabled
@@ -1453,7 +1476,7 @@ impl Browser {
             // Une autre fenêtre devient la fenêtre principale.
             let next = others[0];
             cx.defer(move |cx| {
-                let _ = next.update(cx, |browser, window, cx| browser.promote_to_main(window, cx));
+                let _ = next.update(cx, |browser, _, _| browser.promote_to_main());
             });
         }
         true
@@ -1632,9 +1655,15 @@ impl Browser {
                 if !flags.is_empty() {
                     env.push((titanfox_ipc::ENV_ENGINE_FLAGS, flags));
                 }
-                env.push((titanfox_ipc::ENV_WEBVIEW_FOLDER, self.webview_folder(window_id)));
+                let folder = self.webview_folder(window_id);
+                // Débogage distant : la même option pour toutes les fenêtres du
+                // dossier commun (WebView2 en refuse d'autres), qui partagent
+                // un seul processus Chromium et donc un seul port.
+                let devtools = (folder == titanfox_ipc::WEBVIEW_FOLDER && self.settings().remote_devtools)
+                    .then_some(self.settings().remote_devtools_port);
+                env.push((titanfox_ipc::ENV_WEBVIEW_FOLDER, folder));
                 let log_name = format!("webview{suffix}.log");
-                Engine::spawn(window_id, &executable, &self.profile, cache_size, &log_name, None, env)
+                Engine::spawn(window_id, &executable, &self.profile, cache_size, &log_name, devtools, env)
             }),
         };
         match spawned {
@@ -1731,6 +1760,7 @@ impl Browser {
         let tab = &mut self.tabs[index];
         tab.zoom = zoom;
         let (id, muted) = (tab.id, tab.muted);
+        self.mcp_renewed.insert(id);
         self.send(ShellMsg::CreateTab { id, url, background: !active });
         if (zoom - 1.0).abs() > 0.001 {
             self.send(ShellMsg::SetZoom { id, zoom });
@@ -1738,7 +1768,7 @@ impl Browser {
         if muted {
             self.send(ShellMsg::SetMuted { id, muted });
         }
-        if self.tabs[index].keep_awake || self.addon_keeps_awake(&self.tabs[index].url) {
+        if self.tabs[index].keep_awake || self.addon_keeps_awake(&self.tabs[index].url) || self.is_driven(id) {
             self.send_keep_awake(index);
         }
     }
@@ -2200,7 +2230,10 @@ impl Browser {
             },
             EngineMsg::TabPreview { id, jpeg } => self.on_tab_preview(id, &jpeg, cx),
             EngineMsg::TabStats { stats } => self.on_tab_stats(stats, cx),
-            EngineMsg::CdpResult { .. } | EngineMsg::CdpEvent { .. } => {},
+            EngineMsg::CdpResult { request, result } => self.on_engine_result(request, result, window, cx),
+            EngineMsg::CdpEvent { id, session, method, params } => {
+                crate::mcp::on_event(window.window_handle().window_id(), id, session.as_deref(), &method, &params, cx);
+            },
             EngineMsg::ScreenshotResult { request, result } => {
                 self.on_engine_result(request, result, window, cx)
             },
@@ -2290,7 +2323,7 @@ impl Browser {
             Shortcut::NextTab => self.cycle_tab(true, window, cx),
             Shortcut::PreviousTab => self.cycle_tab(false, window, cx),
             Shortcut::FocusAddressBar => self.focus_address_bar(window, cx),
-            Shortcut::ToggleBookmark => self.toggle_bookmark(cx),
+            Shortcut::ToggleBookmark => self.toggle_bookmark(window, cx),
             Shortcut::ShowHistory => self.show_page(InternalPage::History, window, cx),
             Shortcut::ShowBookmarks => self.show_page(InternalPage::Bookmarks, window, cx),
             Shortcut::ShowSettings => self.show_page(InternalPage::Settings, window, cx),
@@ -2460,22 +2493,6 @@ impl Browser {
 
     fn is_bookmarked(&self, url: &str) -> bool {
         self.store.as_ref().is_some_and(|store| store.is_bookmarked(url).unwrap_or(false))
-    }
-
-    fn toggle_bookmark(&mut self, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.get(self.active).filter(|tab| tab.is_web()) else { return };
-        if !is_web_url(&tab.url) {
-            return;
-        }
-        let (url, title) = (tab.url.clone(), tab.display_title());
-        if self.is_bookmarked(&url) {
-            self.with_store(|store| store.remove_bookmark(&url));
-        } else {
-            // Rangé dans le dossier de la barre : il y apparaît aussitôt.
-            let folder = self.bar_folder();
-            self.with_store(|store| store.add_bookmark(&url, &title, &folder, now()));
-        }
-        self.refresh_bar(cx);
     }
 
     // --- Icônes des sites --------------------------------------------------
@@ -2999,12 +3016,9 @@ impl Browser {
 
     /// Promeut une fenêtre secondaire en fenêtre principale quand l'ancienne principale
     /// se ferme après transfert de son dernier onglet.
-    pub(super) fn promote_to_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn promote_to_main(&mut self) {
         if self.mode == Mode::Window {
             self.mode = Mode::Main;
-            if self.mcp_task.is_none() {
-                self.start_mcp(window, cx);
-            }
             self.save_session(true);
         }
     }
@@ -3060,7 +3074,7 @@ impl Browser {
                 let drop = Some(target.compute_external_drop(local_px, target_window.scale_factor()));
                 target.accept_transfer(transfer, drop, target_window, cx);
                 if emptying && was_main {
-                    target.promote_to_main(target_window, cx);
+                    target.promote_to_main();
                 }
             });
             if emptying {
@@ -3806,7 +3820,7 @@ impl Render for Browser {
             .on_action(cx.listener(|this, _: &Reload, _, cx| this.reload(cx)))
             .on_action(cx.listener(|this, _: &GoBack, _, cx| this.go_back(cx)))
             .on_action(cx.listener(|this, _: &GoForward, _, cx| this.go_forward(cx)))
-            .on_action(cx.listener(|this, _: &ToggleBookmark, _, cx| this.toggle_bookmark(cx)))
+            .on_action(cx.listener(|this, _: &ToggleBookmark, window, cx| this.toggle_bookmark(window, cx)))
             .on_action(cx.listener(|this, _: &ShowHistory, window, cx| {
                 this.show_page(InternalPage::History, window, cx)
             }))

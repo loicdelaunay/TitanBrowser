@@ -133,6 +133,10 @@ impl Chromium {
         let attached = self.send(None, "Target.attachToTarget", json!({ "targetId": target, "flatten": true }), CDP_TIMEOUT)?;
         let session = attached["sessionId"].as_str().ok_or("session absente")?.to_owned();
         let mut pages = lock(&self.shared.pages);
+        // Déjà suivie : un autre appel l'a vue s'ouvrir en même temps.
+        if let Some(page) = pages.iter().find(|page| page.target == target) {
+            return Ok(page.id);
+        }
         let id = pages.iter().map(|page| page.id).max().unwrap_or(0) + 1;
         lock(&self.shared.sessions).insert(session.clone(), id);
         pages.push(Page { id, target, session });
@@ -153,6 +157,13 @@ impl Chromium {
     fn infos(&self) -> Result<Vec<PageInfo>, String> {
         let targets = self.send(None, "Target.getTargets", json!({}), CDP_TIMEOUT)?;
         let targets = targets["targetInfos"].as_array().cloned().unwrap_or_default();
+        // Pages ouvertes par les pages elles-mêmes.
+        for target in targets.iter().filter(|target| target["type"] == "page") {
+            let target = target["targetId"].as_str().unwrap_or_default();
+            if !lock(&self.shared.pages).iter().any(|page| page.target == target) {
+                self.attach(target.to_owned())?;
+            }
+        }
         let selected = *lock(&self.selected);
         let find = |page: &Page| targets.iter().find(|target| target["targetId"] == page.target.as_str()).cloned();
         let mut pages = lock(&self.shared.pages);
@@ -211,13 +222,20 @@ impl Backend for Chromium {
                     *lock(&self.selected) = page;
                 }
                 let session = self.session(page)?.session;
-                self.send(Some(&session), "Page.navigate", json!({ "url": args["url"] }), timeout)?;
+                if args["url"] != "about:blank" {
+                    self.send(Some(&session), "Page.navigate", json!({ "url": args["url"] }), timeout)?;
+                }
                 let page = self.infos()?.into_iter().find(|info| info.id == page).ok_or("page non créée")?;
                 serde_json::to_value(page).map_err(|error| error.to_string())
             },
             "close_page" => {
                 let page = self.session(id()?)?;
                 self.send(None, "Target.closeTarget", json!({ "targetId": page.target }), timeout)?;
+                // La réponse précède la fermeture : la page serait encore listée.
+                let limit = Instant::now() + timeout;
+                while Instant::now() < limit && self.infos()?.iter().any(|other| other.id == page.id) {
+                    thread::sleep(Duration::from_millis(20));
+                }
                 lock(&self.shared.pages).retain(|other| other.id != page.id);
                 if let Some(first) = lock(&self.shared.pages).first() {
                     *lock(&self.selected) = first.id;
@@ -290,6 +308,8 @@ pub struct Bench {
 
 impl Bench {
     /// `routes` : chemin → type MIME et corps. Un chemin inconnu donne 404.
+    /// D'autres en-têtes peuvent suivre le type, un par ligne ; `Location`
+    /// fait une redirection.
     pub fn new(devtools: bool, routes: &'static [(&'static str, &'static str, &'static str)]) -> Self {
         let sessions = Arc::<Sessions>::default();
         let backend = Chromium::launch(sessions.clone(), devtools).expect("Chromium");
@@ -345,9 +365,12 @@ fn serve(routes: &'static [(&'static str, &'static str, &'static str)]) -> std::
                     Some((_, mime, body)) => ("200 OK", *mime, *body),
                     None => ("404 Not Found", "text/plain", "introuvable"),
                 };
+                let (mime, more) = mime.split_once('\n').unwrap_or((mime, ""));
+                let status = if more.contains("Location:") { "302 Found" } else { status };
+                let more: String = more.lines().map(|line| format!("{line}\r\n")).collect();
                 let _ = write!(
                     stream,
-                    "HTTP/1.1 {status}\r\nContent-Type: {mime}; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status}\r\nContent-Type: {mime}; charset=utf-8\r\n{more}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
             });
