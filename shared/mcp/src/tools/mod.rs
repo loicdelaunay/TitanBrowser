@@ -1,0 +1,106 @@
+//! Les outils, par famille. Noms, paramètres et réponses suivent ceux de
+//! Chrome DevTools MCP, pour que les assistants s'y retrouvent.
+
+pub mod collect;
+pub mod interact;
+pub mod lite;
+pub mod measure;
+
+use serde_json::{Map, Value, json};
+
+use crate::ctx::{Backend, CDP_TIMEOUT, Ctx, Output, lock};
+use crate::keys::Access;
+
+pub struct Tool {
+    pub name: &'static str,
+    pub description: &'static str,
+    /// Lit sans rien changer : permis à une clé en lecture seule.
+    pub read_only: bool,
+    /// Peut passer pendant qu'un autre outil occupe la page (dialogues).
+    pub concurrent: bool,
+    /// Propriétés du schéma ; un nom suivi de « * » est obligatoire.
+    pub params: fn() -> Vec<(&'static str, Value)>,
+    pub run: fn(&Ctx, &Value) -> Result<Output, String>,
+}
+
+impl Tool {
+    fn to_json(&self) -> Value {
+        let mut properties = Map::new();
+        let mut required = Vec::new();
+        for (name, schema) in (self.params)() {
+            let name = match name.strip_suffix('*') {
+                Some(name) => {
+                    required.push(name);
+                    name
+                },
+                None => name,
+            };
+            properties.insert(name.to_owned(), schema);
+        }
+        json!({
+            "name": self.name,
+            "description": self.description,
+            "inputSchema": { "type": "object", "properties": properties, "required": required },
+            "annotations": { "readOnlyHint": self.read_only },
+        })
+    }
+}
+
+/// Paramètre `pageId`, commun à presque tous les outils.
+pub fn page_id() -> (&'static str, Value) {
+    ("pageId", json!({ "type": "number", "description": "Page visée (voir list_pages) ; sans lui, la page sélectionnée." }))
+}
+
+fn all() -> impl Iterator<Item = &'static Tool> {
+    interact::TOOLS.iter().chain(collect::TOOLS).chain(measure::TOOLS)
+}
+
+/// L'outil marche-t-il avec le moteur en service ?
+fn available(tool: &Tool, backend: &dyn Backend) -> bool {
+    backend.has_cdp() || lite::supports(tool.name)
+}
+
+/// Réponse à `tools/list`, limitée à ce que la clé permet.
+pub fn list(backend: &dyn Backend, access: Access) -> Vec<Value> {
+    let own = backend.own_tools().into_iter().filter(|tool| access.control || is_read_only(tool));
+    all()
+        .filter(|tool| available(tool, backend) && (access.control || tool.read_only))
+        .map(Tool::to_json)
+        .chain(own)
+        .collect()
+}
+
+fn is_read_only(tool: &Value) -> bool {
+    tool["annotations"]["readOnlyHint"] == true
+}
+
+pub fn exists(backend: &dyn Backend, name: &str) -> bool {
+    all().any(|tool| tool.name == name) || backend.own_tools().iter().any(|tool| tool["name"] == name)
+}
+
+const READ_ONLY: &str = "cette clé est en lecture seule : elle ne peut pas utiliser cet outil";
+
+/// Exécute un outil connu ([`exists`]).
+pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Result<Output, String> {
+    if let Some(tool) = all().find(|tool| tool.name == name) {
+        if !tool.read_only && !ctx.access.control {
+            return Err(READ_ONLY.into());
+        }
+        if !available(tool, ctx.backend) {
+            return Err(format!("« {name} » n'existe pas avec ce moteur : il faut WebView2 (Windows)"));
+        }
+        let state = ctx.page(args).ok().map(|page| ctx.sessions.page(page.id));
+        let _busy = state.as_ref().filter(|_| !tool.concurrent).map(|state| lock(&state.busy));
+        return if ctx.backend.has_cdp() { (tool.run)(ctx, args) } else { lite::run(ctx, name, args) };
+    }
+    let own = ctx.backend.own_tools();
+    let tool = own.iter().find(|tool| tool["name"] == name).ok_or_else(|| format!("outil inconnu : {name}"))?;
+    if !is_read_only(tool) && !ctx.access.control {
+        return Err(READ_ONLY.into());
+    }
+    let value = ctx.backend.browser(name, args.clone(), CDP_TIMEOUT)?;
+    Ok(match value.get("image_png").and_then(Value::as_str) {
+        Some(png) => Output::image("image/png", png),
+        None => Output::json(&value),
+    })
+}

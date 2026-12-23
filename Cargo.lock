@@ -7800,6 +7800,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "titanfox-mcp"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "getrandom 0.4.4",
+ "log",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tungstenite",
+]
+
+[[package]]
 name = "titanfox-pages"
 version = "0.4.0"
 dependencies = [
