@@ -1390,7 +1390,9 @@ impl Browser {
             || old.smooth_scrolling != new.smooth_scrolling
             || old.engine_flags_env() != new.engine_flags_env()
             || old.webview_extensions != new.webview_extensions
-            || old.adblock_engine != new.adblock_engine;
+            || old.adblock_engine != new.adblock_engine
+            || old.remote_devtools != new.remote_devtools
+            || old.remote_devtools_port != new.remote_devtools_port;
         let restart = old.engine != new.engine
             || (options_changed && new.engine == EngineKind::System && self.shares_main_webview_folder());
         let adblock_changed = old.adblock_enabled != new.adblock_enabled
@@ -1639,9 +1641,15 @@ impl Browser {
                 if !flags.is_empty() {
                     env.push((titanfox_ipc::ENV_ENGINE_FLAGS, flags));
                 }
-                env.push((titanfox_ipc::ENV_WEBVIEW_FOLDER, self.webview_folder(window_id)));
+                let folder = self.webview_folder(window_id);
+                // Débogage distant : la même option pour toutes les fenêtres du
+                // dossier commun (WebView2 en refuse d'autres), qui partagent
+                // un seul processus Chromium et donc un seul port.
+                let devtools = (folder == titanfox_ipc::WEBVIEW_FOLDER && self.settings().remote_devtools)
+                    .then_some(self.settings().remote_devtools_port);
+                env.push((titanfox_ipc::ENV_WEBVIEW_FOLDER, folder));
                 let log_name = format!("webview{suffix}.log");
-                Engine::spawn(window_id, &executable, &self.profile, cache_size, &log_name, None, env)
+                Engine::spawn(window_id, &executable, &self.profile, cache_size, &log_name, devtools, env)
             }),
         };
         match spawned {
