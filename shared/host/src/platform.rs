@@ -67,7 +67,7 @@ mod imp {
         EVENT_OBJECT_LOCATIONCHANGE, GetWindowThreadProcessId, HWND_TOP, OBJID_WINDOW, SW_HIDE,
         SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
         GWL_STYLE, GetClientRect, GetWindowLongPtrW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-        ShowWindow, WINEVENT_OUTOFCONTEXT, WM_ERASEBKGND, WM_NCACTIVATE, WM_NCDESTROY, WM_NCPAINT, WM_SETICON,
+        SC_KEYMENU, ShowWindow, WINEVENT_OUTOFCONTEXT, WM_ERASEBKGND, WM_NCACTIVATE, WM_NCDESTROY, WM_NCPAINT, WM_SETICON, WM_SYSCOMMAND,
         WM_SETTEXT, WS_VISIBLE,
     };
     use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
@@ -219,6 +219,11 @@ mod imp {
                 // -1 : change l'état actif sans repeindre le cadre.
                 WM_NCACTIVATE => DefSubclassProc(hwnd, msg, wparam, -1),
                 WM_NCPAINT | WM_NCUAHDRAWCAPTION | WM_NCUAHDRAWFRAME => 0,
+                // Alt appuyé puis relâché, page au clavier : Windows ouvrirait
+                // le menu de la fenêtre, qui n'en a pas, dans une boucle dont
+                // seule une autre touche sort. Tout le moteur y resterait figé.
+                // GPUI simule justement cette touche pour passer au premier plan.
+                WM_SYSCOMMAND if (wparam & 0xFFF0) as u32 == SC_KEYMENU => 0,
                 WM_ERASEBKGND => {
                     let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
                     GetClientRect(hwnd, &mut rect);

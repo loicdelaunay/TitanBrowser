@@ -310,7 +310,9 @@ impl Browser {
                         self.reveal(Vec::new(), window, cx);
                     }
                     self.activate(index, window, cx);
-                    window.activate_window();
+                    if !window.is_window_active() {
+                        window.activate_window();
+                    }
                 }
             },
             // Ces commandes de l'interface visent l'onglet affiché : dans un

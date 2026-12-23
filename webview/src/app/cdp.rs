@@ -192,6 +192,7 @@ impl Engine {
         };
         tab.driven.last = Some(Instant::now());
         let core = tab.core.clone();
+        self.draw_aside(id);
 
         if method == "Page.handleJavaScriptDialog" {
             let asked: Value = serde_json::from_str(&params).unwrap_or_default();

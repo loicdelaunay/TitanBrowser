@@ -1406,6 +1406,8 @@ struct Tab {
     keep_awake: bool,
     /// Ce que le protocole DevTools y a demandé (pilotage par un assistant).
     driven: Driven,
+    /// Dessiné hors de la fenêtre, voir `put_away`.
+    aside: bool,
 }
 
 struct SidePanelTab {
@@ -1598,6 +1600,30 @@ impl Engine {
         self.active == Some(id) || self.beside.is_some_and(|beside| beside.id == id)
     }
 
+    /// Retire de l'écran un onglet qui n'est plus affiché. Piloté par un
+    /// assistant, il continue de se dessiner hors de la fenêtre : une page
+    /// masquée ne rend ni capture ni mise en page nouvelle.
+    fn put_away(&mut self, id: TabId) {
+        let rect = self.tab_rect(id);
+        let Some(tab) = self.tabs.get_mut(&id) else { return };
+        let aside = tab.driven.is_active();
+        if aside {
+            let (width, height) = (rect.width.max(1), rect.height.max(1));
+            Self::apply_controller_rect(&tab.webview, Rect { x: -(width as i32) - 200, y: 0, width, height });
+        }
+        if tab.aside != aside || !aside {
+            let _ = tab.webview.set_visible(aside);
+        }
+        tab.aside = aside;
+    }
+
+    /// Un onglet masqué que l'assistant se met à piloter.
+    fn draw_aside(&mut self, id: TabId) {
+        if !self.is_shown(id) && self.tabs.get(&id).is_some_and(|tab| !tab.aside) {
+            self.put_away(id);
+        }
+    }
+
     /// Place d'un onglet affiché dans la fenêtre des pages.
     fn tab_rect(&self, id: TabId) -> Rect {
         match self.beside {
@@ -1614,10 +1640,12 @@ impl Engine {
     }
 
     /// Place et montre les onglets affichés.
-    fn place_shown_tabs(&self) {
+    fn place_shown_tabs(&mut self) {
         for id in self.active.into_iter().chain(self.beside.map(|beside| beside.id)) {
-            if let Some(tab) = self.tabs.get(&id) {
-                Self::apply_controller_rect(&tab.webview, self.tab_rect(id));
+            let rect = self.tab_rect(id);
+            if let Some(tab) = self.tabs.get_mut(&id) {
+                tab.aside = false;
+                Self::apply_controller_rect(&tab.webview, rect);
                 let _ = tab.webview.set_visible(self.visible);
             }
         }
@@ -1637,9 +1665,7 @@ impl Engine {
         // en place, l'ancienne voisine ne doit pas disparaître un instant.
         let exchanging = next.is_some_and(|beside| self.active == Some(beside.id));
         if let Some(previous) = previous.filter(|previous| !exchanging && !self.is_shown(previous.id)) {
-            if let Some(tab) = self.tabs.get(&previous.id) {
-                let _ = tab.webview.set_visible(false);
-            }
+            self.put_away(previous.id);
             if self.shared.performance.borrow().suspend_background_tabs {
                 self.suspend_tab(previous.id);
             }
@@ -1671,7 +1697,7 @@ impl Engine {
     /// Taille de la zone des pages : seul l'onglet affiché la reçoit tout de
     /// suite (trois appels entre processus par onglet) ; les autres la
     /// prennent à leur activation (`activate`).
-    fn sync_all_bounds(&self) {
+    fn sync_all_bounds(&mut self) {
         self.place_shown_tabs();
     }
 
@@ -1778,7 +1804,7 @@ impl Engine {
         // et WebView2 enregistre les scripts dans l'ordre.
         let addon_script_ids = Rc::default();
         self.install_addon_scripts(&core, &addon_script_ids);
-        self.tabs.insert(id, Tab { webview, core: core.clone(), runtime_script_id: runtime_script_id.clone(), addon_script_ids, suspended: false, keep_awake: false, driven: Driven::default() });
+        self.tabs.insert(id, Tab { webview, core: core.clone(), runtime_script_id: runtime_script_id.clone(), addon_script_ids, suspended: false, keep_awake: false, driven: Driven::default(), aside: false });
         if !background {
             self.activate(id);
         }
@@ -3422,7 +3448,7 @@ impl Engine {
         self.install_runtime_script(&core, &runtime_script_id);
         let addon_script_ids = Rc::default();
         self.install_addon_scripts(&core, &addon_script_ids);
-        self.tabs.insert(id, Tab { webview, core, runtime_script_id, addon_script_ids, suspended: false, keep_awake: false, driven: Driven::default() });
+        self.tabs.insert(id, Tab { webview, core, runtime_script_id, addon_script_ids, suspended: false, keep_awake: false, driven: Driven::default(), aside: false });
         self.openers.insert(id, request.opener);
         let opener_page = self.shared.documents.borrow().get(&request.opener).cloned().unwrap_or_default();
         self.shared.fresh_windows.borrow_mut().insert(id, (request.opener, opener_page));
@@ -3549,9 +3575,7 @@ impl Engine {
         // d'instant où la zone de rendu est vide.
         self.place_shown_tabs();
         if let Some(previous) = previous.filter(|previous| !self.is_shown(*previous)) {
-            if let Some(tab) = self.tabs.get(&previous) {
-                let _ = tab.webview.set_visible(false);
-            }
+            self.put_away(previous);
             if suspend_bg {
                 self.suspend_tab(previous);
             }
@@ -3957,6 +3981,9 @@ impl Engine {
                 }
                 if keep_awake {
                     self.resume_tab(id);
+                } else if !self.is_shown(id) && self.tabs.get(&id).is_some_and(|tab| tab.aside) {
+                    // L'assistant a fini : l'onglet redevient masqué.
+                    self.put_away(id);
                 }
             },
             ShellMsg::CaptureTabPreview { id } => self.capture_tab_preview(id),
