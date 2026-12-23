@@ -210,7 +210,7 @@ pub(super) fn clear_cache(webviews: &[Retained<WryWebView>]) {
 
 /// Processus de la page (WebKit les fait tourner à part) ; `None` si WebKit
 /// ne le dit pas ou s'il n'est pas encore lancé.
-fn web_process(webview: &WKWebView) -> Option<i32> {
+pub(super) fn web_process(webview: &WKWebView) -> Option<i32> {
     if !webview.respondsToSelector(sel!(_webProcessIdentifier)) {
         return None;
     }

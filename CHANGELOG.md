@@ -3,6 +3,13 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.22 — 2026-12-23
+
+Une page figée ne bloque plus son onglet : TitanFox le dit et propose de la relancer.
+
+### Nouveautés
+- Mac et Windows : **pages qui ne répondent plus**. Au bout d'une dizaine de secondes, TitanFox propose de relancer la page, d'attendre ou de fermer l'onglet. Sur Mac, il note où la page est bloquée (`logs/page-figee.txt`, sans son contenu), pour en trouver la cause.
+
 ## 0.5.21 — 2026-12-23
 
 Pilotage par un assistant refait : il s'allume tout de suite, avec une clé par assistant, et offre les outils du serveur MCP de Chrome. Les favoris se rangent par glisser-déposer jusque dans les dossiers, et YouTube se télécharge avec votre session quand il l'exige.

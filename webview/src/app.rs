@@ -307,6 +307,8 @@ struct Shared {
     native_fast: Cell<bool>,
     /// Dialogue JavaScript ouvert dans chaque page pilotée (voir `cdp`).
     page_dialogs: RefCell<HashMap<TabId, PageDialog>>,
+    /// Pages qui ne répondent plus.
+    frozen: RefCell<HashSet<TabId>>,
     /// Page dont le shell affiche le dialogue.
     shown_dialog: Cell<Option<TabId>>,
 }
@@ -1537,6 +1539,7 @@ impl Engine {
             native_wanted: config.adblock_native && !(config.private && config.webview_folder.is_none()),
             native_fast: Cell::new(false),
             page_dialogs: RefCell::default(),
+            frozen: RefCell::default(),
             shown_dialog: Cell::new(None),
         });
         shared.send(&EngineMsg::Ready { gpu: String::new(), engine: format!("WebView2 {version}"), native_ui: true });
@@ -2915,7 +2918,7 @@ impl Engine {
             // et son bouton ; processus principal : tout le moteur est mort.
             let shared = shared_ref.clone();
             core.add_ProcessFailed(
-                &ProcessFailedEventHandler::create(Box::new(move |_, args| {
+                &ProcessFailedEventHandler::create(Box::new(move |sender, args| {
                     let Some(args) = args else { return Ok(()) };
                     let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
                     args.ProcessFailedKind(&mut kind)?;
@@ -2930,7 +2933,23 @@ impl Engine {
                             let _ = shared.proxy.send_event(UserEvent::BrowserProcessExited);
                         },
                         COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE => {
+                            // Répété par WebView2 tant que cela dure. La
+                            // question sans effet n'aura sa réponse que si la
+                            // page se remet à vivre.
                             eprintln!("titanfox-webview : onglet {id} : la page ne répond plus");
+                            shared.send(&EngineMsg::PageFrozen { id, frozen: true, pid: None });
+                            if shared.frozen.borrow_mut().insert(id)
+                                && let Some(core) = &sender
+                            {
+                                let shared = shared.clone();
+                                let answered = ExecuteScriptCompletedHandler::create(Box::new(move |_, _| {
+                                    if shared.frozen.borrow_mut().remove(&id) {
+                                        shared.send(&EngineMsg::PageFrozen { id, frozen: false, pid: None });
+                                    }
+                                    Ok(())
+                                }));
+                                let _ = core.ExecuteScript(&HSTRING::from("0"), &answered);
+                            }
                         },
                         // Cadre, GPU, utilitaire… : WebView2 les relance seul.
                         other => eprintln!("titanfox-webview : onglet {id} : processus de WebView2 arrêté (type {}, {reason})", other.0),
@@ -3595,6 +3614,7 @@ impl Engine {
         self.shared.loads.borrow_mut().forget(Page::Tab(id));
         self.shared.https_upgraded.borrow_mut().remove(&id);
         self.shared.close_page_dialog(id);
+        self.shared.frozen.borrow_mut().remove(&id);
         if self.active == Some(id) {
             self.active = None;
         }

@@ -769,6 +769,9 @@ pub enum EngineMsg {
     /// (Alt+F4).
     CloseRequested,
     Crashed { id: TabId, reason: String },
+    /// La page ne répond plus (répété tant que cela dure), ou répond de
+    /// nouveau (`frozen` faux). `pid` : processus de la page, s'il est connu.
+    PageFrozen { id: TabId, frozen: bool, pid: Option<u32> },
     /// Résultat de [`ShellMsg::EvalJs`] : la valeur renvoyée par le script, en JSON.
     EvalResult { request: u64, result: Result<String, String> },
     /// Résultat de [`ShellMsg::Screenshot`] : l'image PNG encodée en base64.
