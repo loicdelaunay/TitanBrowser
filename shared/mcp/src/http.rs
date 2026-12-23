@@ -264,7 +264,9 @@ mod tests {
         let address = running.address;
         let wait = Duration::from_secs(5);
 
-        assert_eq!(post(address, &keys.local(), PING, wait).unwrap(), (200, r#"{"id":1,"jsonrpc":"2.0","result":{}}"#.into()));
+        let (status, body) = post(address, &keys.local(), PING, wait).unwrap();
+        // L'ordre des champs dépend des options de serde_json dans le projet.
+        assert_eq!((status, serde_json::from_str::<Value>(&body).unwrap()), (200, json!({ "jsonrpc": "2.0", "id": 1, "result": {} })));
         assert_eq!(post(address, "faux", PING, wait).unwrap().0, 401);
         let (key, secret) = keys.create("essai", Access::default()).unwrap();
         assert_eq!(post(address, &secret, PING, wait).unwrap().0, 200);
