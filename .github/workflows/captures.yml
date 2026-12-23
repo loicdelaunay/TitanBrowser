@@ -23,7 +23,7 @@ jobs:
   captures:
     name: Windows
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 20
     defaults:
       run:
         shell: bash
@@ -38,16 +38,10 @@ jobs:
           run=$(tr -d '[:space:]' < tools/captures/version.txt)
           if [ -n "$run" ]; then
             gh run download "$run" -n TitanFox-windows-x64 -D version/TitanFox
-            gh run download "$run" -n symboles-windows -D version/pdb
           else
             gh release download -p TitanFox-windows-x64.zip
             7z x TitanFox-windows-x64.zip -oversion > /dev/null
           fi
-      - uses: Swatinem/rust-cache@v2
-      - name: Moteur corrigé
-        run: |
-          cargo build --release -p titanfox-webview --config profile.release.lto=false
-          cp target/release/titanfox-webview.exe "$(find version -name titanfox-webview.exe | head -1)"
       - name: Captures
         run: node tools/captures/captures.mjs "$(find version -name titanfox.exe | head -1)" captures "$(tr -d '[:space:]' < tools/captures/scenes.txt)"
       - uses: actions/upload-artifact@v4
