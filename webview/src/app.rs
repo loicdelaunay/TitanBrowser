@@ -3629,6 +3629,10 @@ impl Engine {
             },
             // Pris en compte à la création de l'environnement (premier onglet).
             ShellMsg::SetSmoothScrolling { enabled } => self.smooth_scrolling = enabled,
+            ShellMsg::Cdp { request, .. } => {
+                self.shared.send(&EngineMsg::CdpResult { request, result: Err("à venir".into()) });
+            },
+            ShellMsg::CdpWatch { .. } => {},
             ShellMsg::SetNetworkCapture { id } => {
                 self.shared.network_capture.set(id);
                 self.native_capture_changed(id);

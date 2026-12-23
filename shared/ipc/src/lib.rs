@@ -457,6 +457,12 @@ pub enum ShellMsg {
     EvalJs { id: TabId, request: u64, script: String },
     /// Capture la page en PNG ; réponse : [`EngineMsg::ScreenshotResult`].
     Screenshot { id: TabId, request: u64 },
+    /// Commande du protocole DevTools (WebView2) ; `params` : objet JSON,
+    /// `session` : cadre d'un autre site. Réponse : [`EngineMsg::CdpResult`].
+    Cdp { id: TabId, request: u64, session: Option<String>, method: String, params: String },
+    /// Événements DevTools à remettre pour cet onglet ([`EngineMsg::CdpEvent`]) ;
+    /// ils s'ajoutent à ceux déjà demandés.
+    CdpWatch { id: TabId, events: Vec<String> },
     /// Zones de la fenêtre du shell (menus, listes déroulantes) qui recouvrent
     /// la page : la zone de rendu y est découpée pour les laisser voir.
     SetOcclusion { rects: Vec<Rect> },
@@ -737,6 +743,10 @@ pub enum EngineMsg {
     EvalResult { request: u64, result: Result<String, String> },
     /// Résultat de [`ShellMsg::Screenshot`] : l'image PNG encodée en base64.
     ScreenshotResult { request: u64, result: Result<String, String> },
+    /// Résultat de [`ShellMsg::Cdp`] : la réponse, en JSON.
+    CdpResult { request: u64, result: Result<String, String> },
+    /// Événement DevTools suivi ([`ShellMsg::CdpWatch`]) ; `params` en JSON.
+    CdpEvent { id: TabId, session: Option<String>, method: String, params: String },
     /// Aperçu réduit de la page d'un onglet (JPEG en base64), pour la carte au survol.
     TabPreview { id: TabId, jpeg: String },
     /// Ressources des onglets (réponse à [`ShellMsg::RequestTabStats`]).

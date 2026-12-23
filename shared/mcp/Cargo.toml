@@ -1,0 +1,40 @@
+[package]
+name = "titanfox-mcp"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+description = "Serveur MCP de TitanFox : clés d'accès, transport HTTP et stdio, outils de pilotage des pages (protocole DevTools)."
+
+[features]
+# Navigateur d'essai : un Chromium piloté par son protocole DevTools, à la
+# place de TitanFox (tests d'intégration et exemple `serveur_chromium`).
+chromium = ["dep:tungstenite"]
+
+[dependencies]
+base64 = "0.23"
+getrandom = "0.4"
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"], optional = true }
+
+[[example]]
+name = "serveur_chromium"
+required-features = ["chromium"]
+
+[[test]]
+name = "interaction"
+required-features = ["chromium"]
+
+[[test]]
+name = "collecte"
+required-features = ["chromium"]
+
+[[test]]
+name = "mesure"
+required-features = ["chromium"]
+
+[[test]]
+name = "repli"
+required-features = ["chromium"]
