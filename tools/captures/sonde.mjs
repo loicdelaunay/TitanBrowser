@@ -26,19 +26,13 @@ export async function sonde(exe, out, which) {
     return { close: () => ws.close(), cmd: (method, params = {}, ms = 4000) => { const id = ++k; ws.send(JSON.stringify({ id, method, params })); return Promise.race([new Promise((r) => wait.set(id, (d) => r(d.result ?? d.error))), sleep(ms).then(() => 'SANS RÉPONSE')]).then((r) => { log(`   brut ${method} →`, JSON.stringify(r).slice(0, 160)); return r; }); } };
   };
   const a = num(await tool('new_page', { url: `${base}/A` })); const c = num(await tool('new_page', { url: `${base}/C` }));
-  log(`=== scénario ${which}`);
-  if (which === 'devant') await tool('select_page', { pageId: a, bringToFront: true });
-  if (which === 'activer') await tool('activate_tab', { id: a });
-  if (which === 'fermer') await tool('close_page', { pageId: c });
-  if (which === 'libre') { await tool('open_tab', { url: `${base}/L` }); await sleep(1500); await tool('list_tabs'); await tool('activate_tab', { id: c }); }
-  await sleep(700); const t = Date.now(); await tool('list_pages'); await etat(which === 'libre' ? c : a);
-  if (Date.now() - t > 8000) {
-    const cdb = 'C:/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe'; log('figé ; cdb présent :', fs.existsSync(cdb));
-    for (const name of ['titanfox-webview.exe', 'titanfox.exe']) {
-      const pids = execFileSync('tasklist', ['/FI', `IMAGENAME eq ${name}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8' }).split('\n').map((l) => l.split('","')[1]).filter(Boolean);
-      for (const pid of pids) { try { console.log(`--- piles ${name} ${pid}\n` + execFileSync(cdb, ['-pv', '-p', pid, '-y', `${process.cwd()}\\version\\pdb;srv*https://msdl.microsoft.com/download/symbols`, '-c', '~0k 45;~*k 6;qd'], { encoding: 'utf8', timeout: 90000 }).slice(-9000)); } catch (e) { console.log('cdb', String(e).slice(0, 400), String(e.stdout ?? '').slice(-6000)); } }
-    }
-  }
+  const shot = async (p, name) => tool('take_screenshot', { pageId: p, filePath: path.join(path.resolve(out), name) });
+  log('=== caché : capture'); await shot(a, 'cachee1.png');
+  log('=== caché : navigation puis clic et dialogue'); await tool('navigate_page', { pageId: a, url: `${base}/A2` }); let s = await tool('take_snapshot', { pageId: a });
+  await tool('click', { pageId: a, uid: uid(s, 'Simple') }); await etat(a); await tool('click', { pageId: a, uid: uid(s, 'Confirmer') }); await sleep(900); await tool('handle_dialog', { pageId: a, action: 'accept' }); await etat(a); await shot(a, 'cachee2.png');
+  log('=== premier plan'); await tool('select_page', { pageId: a, bringToFront: true }); await etat(a); await tool('evaluate_script', { pageId: a, function: '() => confirm("Encore ?")' }); await etat(a); await shot(a, 'devant.png');
+  log('=== l’autre, masqué par le précédent'); await shot(c, 'cachee3.png'); await etat(c);
+  log('=== page interne devant'); await tool('open_tab', { url: 'titanfox://settings' }); await sleep(800); await shot(a, 'sous-reglages.png'); s = await tool('take_snapshot', { pageId: a }); await tool('click', { pageId: a, uid: uid(s, 'Simple') }); await etat(a); await tool('select_page', { pageId: a, bringToFront: true }); await etat(a);
   for (const f of ['shell.log', 'webview.log']) { try { console.log(`--- ${f}\n` + fs.readFileSync(path.join(dir, 'logs', f), 'utf8').slice(-3500)); } catch (e) { console.log(String(e)); } }
   child.kill(); try { execFileSync('taskkill', ['/F', '/IM', 'titanfox-webview.exe']); } catch {} await sleep(1500);
 }

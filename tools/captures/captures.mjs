@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const [exe, out = 'captures', only = ''] = process.argv.slice(2);
-if (process.argv[4] === 'sonde') { fs.mkdirSync(process.argv[3], { recursive: true }); for (const w of ['devant', 'activer', 'fermer', 'libre']) await (await import('./sonde.mjs')).sonde(process.argv[2], process.argv[3], w); process.exit(0); }
+if (process.argv[4] === 'sonde') { fs.mkdirSync(process.argv[3], { recursive: true }); for (const w of ['suite']) await (await import('./sonde.mjs')).sonde(process.argv[2], process.argv[3], w); process.exit(0); }
 const PORT = 47812;
 const [WIDTH, HEIGHT] = [1440, 900];
 const ORANGE = { seed: 0xff7a1a };
