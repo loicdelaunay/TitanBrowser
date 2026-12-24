@@ -64,6 +64,7 @@ use crate::{popup, scripts};
 
 mod cdp;
 mod native_blocker;
+mod optimize;
 use cdp::{Driven, PageDialog};
 use native_blocker::{NativeBlocker, NativeEvent};
 mod translator;
@@ -110,6 +111,9 @@ pub enum UserEvent {
     SettingsResult(String),
     /// Bloqueur intégré au moteur (extension `declarativeNetRequest`).
     Native(NativeEvent),
+    /// Réponse du serveur d'optimisation à une requête en attente (`None` :
+    /// charger en direct).
+    Optimized { ticket: u64, reply: Option<titanfox_optimize::Reply> },
     /// Dialogue d'une page pilotée, resté sans réponse de l'assistant : à
     /// montrer à l'utilisateur.
     ShowPageDialog { id: TabId },
@@ -305,6 +309,8 @@ struct Shared {
     /// les WebView ne soumettent plus à `on_request` que leurs pages.
     native_wanted: bool,
     native_fast: Cell<bool>,
+    /// Optimisation réseau (voir `optimize`).
+    optimizing: optimize::Optimizing,
     /// Dialogue JavaScript ouvert dans chaque page pilotée (voir `cdp`).
     page_dialogs: RefCell<HashMap<TabId, PageDialog>>,
     /// Pages qui ne répondent plus.
@@ -338,6 +344,12 @@ impl Shared {
         let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_owned));
         self.send(&EngineMsg::BlockedCount { id: opener, count, host: Some(host.unwrap_or_else(|| "page vide".to_owned())) });
         self.send(&EngineMsg::WindowBlocked { id: opener, url: url.to_owned(), known });
+    }
+
+    /// Le bloqueur refuse-t-il cette ressource ?
+    fn blocks(&self, url: &str, page: &str, kind: &str, method: &str) -> bool {
+        let blocker = self.blocker.borrow();
+        blocker.enabled() && !blocker.is_excepted(page) && blocker.should_block(url, page, kind, method)
     }
 
     /// Requête d'une page : bloquée si le bloqueur le demande.
@@ -377,7 +389,15 @@ impl Shared {
         // Bloqueur intégré au moteur : Chromium juge lui-même les ressources et
         // les cadres ; restent ici les pages (sites bloqués) et l'onglet inspecté.
         let native = self.native_fast.get();
+        let optimized = self.optimizes(&url, &method, context, main_frame);
         if native && !main_frame && self.network_capture.get() != Some(id) {
+            // Image à réduire : le bloqueur intégré ne verrait plus une
+            // requête servie d'ici. S'il doit la bloquer, elle lui est laissée.
+            if let Some(kind) = optimized
+                && !self.blocks(&url, &page, request_type(context), &method)
+            {
+                self.optimize(kind, &url, core, args);
+            }
             return;
         }
         // Site bloqué en entier (« Bloquer ce site », listes de sites
@@ -421,7 +441,7 @@ impl Shared {
         let blocked = !main_frame && {
             let blocker = self.blocker.borrow();
             let excepted = blocker.is_excepted(&page);
-            let adblock_hit = blocker.enabled() && !excepted && blocker.should_block(&url, &page, kind, &method);
+            let adblock_hit = !excepted && self.blocks(&url, &page, kind, &method);
             let beacon_hit = privacy.block_beacons
                 && matches!(
                     context,
@@ -472,6 +492,9 @@ impl Shared {
             });
         }
         if !blocked {
+            if let Some(kind) = optimized {
+                self.optimize(kind, &url, core, args);
+            }
             return;
         }
         if let Some(environment) = self.environment.borrow().as_ref() {
@@ -1538,6 +1561,7 @@ impl Engine {
             https_fallback_hosts: RefCell::default(),
             native_wanted: config.adblock_native && !(config.private && config.webview_folder.is_none()),
             native_fast: Cell::new(false),
+            optimizing: optimize::Optimizing::new(&config.profile_dir),
             page_dialogs: RefCell::default(),
             frozen: RefCell::default(),
             shown_dialog: Cell::new(None),
@@ -3312,6 +3336,9 @@ impl Engine {
             // TitanFox (sauf l'onglet inspecté) : voir `native_blocker`.
             let fast = shared_ref.native_fast.get() && shared_ref.network_capture.get() != Some(id);
             native_blocker::add_request_filter(core, native_blocker::filter_context(fast))?;
+            if shared_ref.optimizing.enabled() {
+                optimize::watch_images(core, true);
+            }
             let shared = shared_ref.clone();
             core.add_WebResourceRequested(
                 &WebResourceRequestedEventHandler::create(Box::new(move |sender, args| {
@@ -3770,6 +3797,7 @@ impl Engine {
                 }
             },
             ShellMsg::ClearCache => {
+                self.shared.optimizing.clear_cache();
                 if let Some(tab) = self.tabs.values().next() {
                     // SAFETY: appels COM sur une WebView vivante.
                     let result = unsafe {
@@ -3988,6 +4016,7 @@ impl Engine {
                     }
                 }
             },
+            ShellMsg::SetOptimize { config } => self.set_optimize(config),
             ShellMsg::SetDarkMode(dark) => {
                 if *self.shared.dark_mode.borrow() != dark {
                     *self.shared.dark_mode.borrow_mut() = dark;
@@ -4174,6 +4203,7 @@ impl Engine {
             UserEvent::SettingsPoll => self.poll_settings(),
             UserEvent::SettingsResult(result) => self.on_settings_result(&result),
             UserEvent::Native(event) => self.on_native_event(event),
+            UserEvent::Optimized { ticket, reply } => self.shared.on_optimized(ticket, reply),
             UserEvent::ShowPageDialog { id } => self.show_page_dialog(id),
             UserEvent::NewWindows | UserEvent::Shell(_) | UserEvent::ShellGone | UserEvent::BrowserProcessExited => {},
         }

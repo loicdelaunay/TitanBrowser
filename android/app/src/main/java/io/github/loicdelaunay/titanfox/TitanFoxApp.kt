@@ -6,6 +6,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import io.github.loicdelaunay.titanfox.browser.Browser
+import io.github.loicdelaunay.titanfox.browser.NetworkOptimizer
 import io.github.loicdelaunay.titanfox.browser.PageContent
 import io.github.loicdelaunay.titanfox.sync.SyncManager
 import io.github.loicdelaunay.titanfox.update.Updater
@@ -15,11 +16,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.titanfox_core_ffi.Core
+import uniffi.titanfox_core_ffi.ImageOptimizer
 
 /** Ce que l'interface utilise : réglages, onglets, bibliothèque, synchronisation, mises à jour. */
 class AppModel(
@@ -32,6 +36,8 @@ class AppModel(
     val content: PageContent? = null,
     /** Téléchargements multi-segments et torrents (absent dans les tests d'interface). */
     val downloads: io.github.loicdelaunay.titanfox.download.DownloadCenter? = null,
+    /** Optimisation réseau (absente dans les tests d'interface). */
+    val optimizer: NetworkOptimizer? = null,
 )
 
 class TitanFoxApp : Application() {
@@ -70,7 +76,18 @@ class TitanFoxApp : Application() {
         scope.launch { settings.settings.drop(1).collect { browser.applyReaderStyle() } }
         // Lecture automatique et cookies tiers (classiques ou privés) : les pages ouvertes suivent.
         scope.launch { settings.settings.drop(1).collect { browser.applyTabSettings() } }
-        model = AppModel(settings, browser, library, sync, updater, content, downloads)
+        // Optimisation réseau : suit le réglage et le compte de synchronisation.
+        val optimizer = NetworkOptimizer(
+            runCatching { ImageOptimizer(File(cacheDir, "images").path) }.getOrNull(),
+            getSharedPreferences("optimisation", MODE_PRIVATE),
+        )
+        browser.optimizer = optimizer
+        scope.launch {
+            combine(settings.settings, sync.accountCredentials) { s, account -> account.takeIf { s.optimize } to s.optimizeLevel }
+                .distinctUntilChanged()
+                .collect { (account, level) -> withContext(Dispatchers.Default) { optimizer.configure(account, level) } }
+        }
+        model = AppModel(settings, browser, library, sync, updater, content, downloads, optimizer)
 
         scope.launch {
             settings.settings.drop(1).collect { s ->
@@ -138,7 +155,10 @@ class TitanFoxApp : Application() {
 
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) = sync.onForeground()
-            override fun onStop(owner: LifecycleOwner) = sync.onBackground()
+            override fun onStop(owner: LifecycleOwner) {
+                sync.onBackground()
+                optimizer.refresh(save = true)
+            }
         })
     }
 

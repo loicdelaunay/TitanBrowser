@@ -107,6 +107,31 @@ fun BrowserMenu(model: AppModel, ui: UiState, tab: Tab?, wide: Boolean) {
             }
             HorizontalDivider()
         }
+        // Les onglets privés ne passent jamais par le serveur.
+        if (tab?.incognito != true) {
+            val settings by model.settings.settings.collectAsState()
+            DropdownMenuItem(
+                text = { Text("Activer l'optimisation réseau") },
+                leadingIcon = { TfIcon(R.drawable.ic_rocket_launch, null) },
+                trailingIcon = { Checkbox(checked = settings.optimize, onCheckedChange = null) },
+                onClick = {
+                    val activate = !settings.optimize
+                    model.settings.update { it.copy(optimize = activate) }
+                    when {
+                        !activate -> close()
+                        sync.signedIn -> {
+                            browser.messages.tryEmit("Les prochaines images seront réduites par votre serveur.")
+                            close()
+                        }
+                        // Sans compte, rien à réduire : la page qui permet de se connecter.
+                        else -> {
+                            browser.messages.tryEmit("Connectez-vous à votre serveur : c'est lui qui réduit les images.")
+                            ui.open(Screen.SETTINGS, "sync")
+                        }
+                    }
+                },
+            )
+        }
         Item(R.drawable.ic_settings, "Réglages") { ui.open(Screen.SETTINGS) }
     }
 }

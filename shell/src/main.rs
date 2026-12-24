@@ -117,7 +117,14 @@ fn main() {
         .inspect_err(|error| log::warn!("instance unique indisponible : {error}"))
         .ok();
 
-    application().with_assets(assets::Assets).run(move |cx: &mut App| {
+    let app = application().with_assets(assets::Assets);
+    // macOS remet ainsi les liens des autres applications et les fichiers
+    // déposés sur l'icône, que TitanFox tourne déjà ou vienne d'être lancé
+    // pour eux (ils arrivent alors juste avant le démarrage de l'interface).
+    let (opened, mut system_urls) = futures::channel::mpsc::unbounded::<Vec<String>>();
+    app.on_open_urls(move |urls| drop(opened.unbounded_send(urls)));
+    let mut request = request;
+    app.run(move |cx: &mut App| {
         logging::chrono("interface prête");
         // Téléchargements : l'état est dans le profil, ceux qui tournaient reprennent.
         let downloads = titanfox_downloads::Manager::new(profile.data_dir.join("downloads"), platform::downloads_dir());
@@ -152,7 +159,24 @@ fn main() {
         })
         .detach();
 
+        while let Ok(urls) = system_urls.try_recv() {
+            request.urls.extend(urls);
+        }
         handle_request(request, cx);
+        cx.spawn(async move |cx| {
+            while let Some(urls) = system_urls.next().await {
+                // Fenêtre principale encore en train de s'ouvrir : une seconde
+                // s'ouvrirait à côté.
+                for _ in 0..50 {
+                    if cx.update(|cx| main_window(cx).is_some()) {
+                        break;
+                    }
+                    cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+                }
+                cx.update(|cx| handle_request(Request { urls, ..Request::default() }, cx));
+            }
+        })
+        .detach();
         if let Some(mut requests) = requests {
             cx.spawn(async move |cx| {
                 while let Some(request) = requests.next().await {

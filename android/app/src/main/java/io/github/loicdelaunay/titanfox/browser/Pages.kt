@@ -384,7 +384,7 @@ private class PageView(context: Context, private val incognito: Boolean, private
     }
 }
 
-private class PageClient(private val tab: Tab, private val browser: Browser) : WebViewClient() {
+internal class PageClient(private val tab: Tab, private val browser: Browser) : WebViewClient() {
     /** Page qui émet les requêtes (exceptions du bloqueur, requêtes tierces). */
     @Volatile private var page: String = tab.url
 
@@ -393,6 +393,7 @@ private class PageClient(private val tab: Tab, private val browser: Browser) : W
         val url = request.url.toString()
         if (request.isForMainFrame) {
             page = url
+            tab.images.nextPage()
             if (!url.startsWith("http")) return null
             // Fenêtre demandée par une page : refusée avant d'apparaître si elle est publicitaire.
             if (tab.windowOpener != null && browser.checkWindow(tab, url)) {
@@ -410,14 +411,23 @@ private class PageClient(private val tab: Tab, private val browser: Browser) : W
             return WebResourceResponse("text/html", "utf-8", ByteArrayInputStream("<!doctype html><title></title>".toByteArray()))
         }
         if (!url.startsWith("http")) return null
-        val content = browser.content ?: return null
         val headers = request.requestHeaders
         val accept = headers["Accept"] ?: headers["accept"].orEmpty()
         val dest = headers["Sec-Fetch-Dest"] ?: headers["sec-fetch-dest"].orEmpty()
-        if (!content.shouldBlock(url, page, accept, dest, tab.incognito)) return null
+        if (browser.content?.shouldBlock(url, page, accept, dest, tab.incognito) != true) return optimizedImage(url, request)
         val media = dest == "image" || dest == "iframe" || accept.startsWith("image/") || accept.startsWith("text/html")
         browser.onBlocked(tab, url, media)
         return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+    }
+
+    /** Optimisation réseau : image réduite par le serveur (jamais pour un onglet privé). */
+    private fun optimizedImage(url: String, request: WebResourceRequest): WebResourceResponse? {
+        val optimizer = browser.optimizer?.takeIf { !tab.incognito && browser.optimizes } ?: return null
+        val image = ImageRequest(url, request.requestHeaders, page, browser.thirdPartyCookies)
+        if (!image.isPlainImage(request.method)) return null
+        val stream = optimizer.open(image, tab.images) { browser.retryImage(tab, url) } ?: return null
+        // Le type n'est qu'indicatif : Blink reconnaît une image matricielle à son contenu.
+        return WebResourceResponse("image/webp", null, stream)
     }
 
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -474,6 +484,7 @@ private class PageClient(private val tab: Tab, private val browser: Browser) : W
 
     override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
         page = url
+        tab.images.leave()
         tab.blocked = 0
         tab.readerable = false
         tab.readerMode = false
@@ -545,8 +556,13 @@ private class PageClient(private val tab: Tab, private val browser: Browser) : W
 
     override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
         val description = error.description?.toString().orEmpty()
-        if (!request.isForMainFrame || description == "net::ERR_ABORTED") return
+        if (description == "net::ERR_ABORTED") return
         val url = request.url.toString()
+        if (!request.isForMainFrame) {
+            // Image optimisée que la page a refusée : redemandée une fois, en direct.
+            if (browser.optimizer?.failed(url) == true) browser.retryImage(tab, url)
+            return
+        }
         // Déjà expliqué (certificat refusé, site en http).
         if (tab.pendingProblem?.url == url && tab.pendingProblem?.exception != null) return
         val problem = PageProblem.network(url, description)

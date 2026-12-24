@@ -151,7 +151,7 @@ impl Browser {
     /// Abonnements au service : affichage à jour et effets reçus.
     pub(super) fn sync_subscriptions(window: &mut Window, cx: &mut Context<Self>) -> Vec<Subscription> {
         let Some(hub) = Self::sync_hub(cx) else { return Vec::new() };
-        vec![cx.observe(&hub, |_, _, cx| cx.notify()), cx.subscribe_in(&hub, window, Self::on_sync_effect)]
+        vec![cx.observe(&hub, |this, _, cx| this.on_hub_changed(cx)), cx.subscribe_in(&hub, window, Self::on_sync_effect)]
     }
 
     fn on_sync_effect(&mut self, hub: &Entity<SyncHub>, effect: &SyncEffect, window: &mut Window, cx: &mut Context<Self>) {
@@ -189,6 +189,7 @@ impl Browser {
                 self.apply_addons(window, cx);
                 self.send_privacy_settings();
                 self.send_performance_settings();
+                self.send_optimize_settings();
                 self.send_dark_mode_settings();
                 self.refresh_readers();
             },
@@ -1051,7 +1052,7 @@ mod tests {
 
     #[test]
     fn the_server_version_is_compared_to_ours() {
-        let info = |version: &str| crate::sync::api::Info { name: "Maison".into(), version: version.into(), protocol: 1, registration: "open".into() };
+        let info = |version: &str| crate::sync::api::Info { name: "Maison".into(), version: version.into(), protocol: 1, registration: "open".into(), optimize: false };
         assert!(server_version(&info(env!("CARGO_PKG_VERSION"))).contains("la même que TitanFox"));
         assert!(server_version(&info("0.0.1")).starts_with("Maison · version 0.0.1. La "));
         assert_eq!(server_version(&info("999.0.0")), "Maison · version 999.0.0.");

@@ -131,11 +131,11 @@ jobs:
   # chargement, et ceux des publicités ne s'ouvrent pas.
   onglets:
     name: Onglets (${{ matrix.partie }})
-    needs: windows
+    needs: [windows, server]
     strategy:
       fail-fast: false
       matrix:
-        partie: [chargement, publicites, survol, cote-a-cote, lecture, traduction, mots-de-passe, assistant]
+        partie: [chargement, publicites, survol, cote-a-cote, lecture, traduction, mots-de-passe, assistant, optimisation]
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -144,8 +144,15 @@ jobs:
         with:
           name: TitanFox-windows-x64
           path: titanfox
+      - uses: actions/download-artifact@v4
+        if: matrix.partie == 'optimisation'
+        with:
+          name: titanfox-sync
+          path: serveur
       - name: Essai des onglets
         timeout-minutes: 12
+        env:
+          TITANFOX_SYNC_EXE: serveur/win-x64/titanfox-sync.exe
         run: node tools/bench/onglets.mjs titanfox/titanfox.exe ${{ matrix.partie }} essai-onglets
       - uses: actions/upload-artifact@v4
         if: always()
@@ -223,6 +230,7 @@ jobs:
   # table et livre).
   android:
     name: Android
+    needs: server
     if: contains(github.event.head_commit.message, '[android]') || inputs.android
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -268,6 +276,11 @@ jobs:
             android/app/src/test/snapshots/*.png
           if-no-files-found: error
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: titanfox-sync
+          path: serveur
+
       # Les tests ne font pas tourner la vraie WebView : l'application est
       # installée sur un téléphone émulé et ouvre de vraies pages.
       - name: Accélération de l'émulateur
@@ -283,7 +296,7 @@ jobs:
           arch: x86_64
           profile: pixel_7
           disable-animations: true
-          script: python3 android/essai/essai.py "$(ls android/app/build/outputs/apk/debug/*.apk | head -1)" essai-android
+          script: python3 android/essai/essai.py "$(ls android/app/build/outputs/apk/debug/*.apk | head -1)" essai-android serveur/linux-x64/titanfox-sync
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -327,6 +340,16 @@ jobs:
           [ -n "$version" ] || version=$(grep -m1 '^version' shell/Cargo.toml | cut -d'"' -f2)
           bash .github/scripts/macos_app.sh "$version-test" dist target/release/titanfox
           (cd dist && ditto -c -k --keepParent TitanFox.app ../TitanFox-macos-test.zip)
+
+      # Une autre application ouvre un lien : TitanFox fermé, puis ouvert.
+      - name: Liens reçus du système
+        run: bash tools/bench/mac-liens.sh dist/TitanFox.app essai-mac
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: essai-mac
+          path: essai-mac
+          if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v4
         with:

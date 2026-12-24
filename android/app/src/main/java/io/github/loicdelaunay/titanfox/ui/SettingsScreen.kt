@@ -31,13 +31,19 @@ import io.github.loicdelaunay.titanfox.BarPosition
 import io.github.loicdelaunay.titanfox.BookStyle
 import io.github.loicdelaunay.titanfox.BookTrigger
 import io.github.loicdelaunay.titanfox.LayoutPrefs
+import io.github.loicdelaunay.titanfox.OptimizeLevel
 import io.github.loicdelaunay.titanfox.PrivatePrefs
 import io.github.loicdelaunay.titanfox.R
 import io.github.loicdelaunay.titanfox.SEARCH_ENGINES
 import io.github.loicdelaunay.titanfox.SEED_PRESETS
 import io.github.loicdelaunay.titanfox.Side
 import io.github.loicdelaunay.titanfox.TabletopStyle
+import io.github.loicdelaunay.titanfox.browser.NetworkOptimizer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import uniffi.titanfox_core_ffi.OptimizeTrouble
 import io.github.loicdelaunay.titanfox.TabsLayout
 import io.github.loicdelaunay.titanfox.update.Updater
 
@@ -56,7 +62,7 @@ private val SECTIONS = listOf(
     Section("permissions", R.drawable.ic_shield_lock, "Autorisations des sites", "Caméra, micro, position, par site"),
     Section("downloads", R.drawable.ic_download, "Téléchargements", "Segments, téléchargements simultanés, dossier"),
     Section("reader", R.drawable.ic_description, "Mode lecture", "Thème, taille du texte, sites ouverts en lecture"),
-    Section("performance", R.drawable.ic_memory, "Performances", "Onglets en arrière-plan, économie de mémoire"),
+    Section("performance", R.drawable.ic_memory, "Performances", "Optimisation réseau, onglets en arrière-plan, mémoire"),
     Section("addons", R.drawable.ic_extension, "Addons", "Modules qui modifient les sites, comme sur ordinateur"),
     Section("updates", R.drawable.ic_update, "Mises à jour", "Vérification automatique"),
     Section("about", R.drawable.ic_info, "À propos", "Version, licence"),
@@ -81,7 +87,7 @@ fun SettingsScreen(model: AppModel, ui: UiState, onClose: () -> Unit) {
                 Column(Modifier.weight(1f).fillMaxHeight()) {
                     val section = SECTIONS.first { it.id == (current ?: "sync") }
                     TopAppBar(title = { Text(section.title) })
-                    SectionContent(model, section.id)
+                    SectionContent(model, section.id) { ui.settingsSection = it }
                 }
             }
         } else if (current == null) {
@@ -92,7 +98,7 @@ fun SettingsScreen(model: AppModel, ui: UiState, onClose: () -> Unit) {
         } else {
             Column(Modifier.fillMaxSize()) {
                 ScreenBar(SECTIONS.first { it.id == current }.title, { ui.settingsSection = null })
-                SectionContent(model, current)
+                SectionContent(model, current) { ui.settingsSection = it }
             }
         }
     }
@@ -121,7 +127,7 @@ private fun SectionList(selected: String?, onSelect: (String) -> Unit) {
 }
 
 @Composable
-private fun SectionContent(model: AppModel, id: String) {
+private fun SectionContent(model: AppModel, id: String, onSection: (String) -> Unit) {
     val settings by model.settings.settings.collectAsState()
     val update: ((AppSettings) -> AppSettings) -> Unit = { model.settings.update(it) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
@@ -134,7 +140,10 @@ private fun SectionContent(model: AppModel, id: String) {
             "search" -> SearchSection(settings, update)
             "privacy" -> PrivacySection(model, settings, update)
             "private" -> PrivateSection(settings, update)
-            "performance" -> PerformanceSection(model, settings, update)
+            "performance" -> {
+                OptimizeGroup(model, settings, update, onSection)
+                PerformanceSection(model, settings, update)
+            }
             "permissions" -> PermissionsSection(model)
             "downloads" -> DownloadsSection(model, settings, update)
             "reader" -> ReaderSection(settings, update)
@@ -660,10 +669,67 @@ private fun PrivacySection(model: AppModel, s: AppSettings, update: ((AppSetting
                     CookieManager.getInstance().removeAllCookies(null)
                     WebStorage.getInstance().deleteAllData()
                     model.browser.tabs.firstNotNullOfOrNull { it.webView }?.clearCache(true)
+                    model.optimizer?.clearCache()
                     model.browser.messages.tryEmit("Données des sites effacées.")
                 }) { Text("Effacer") }
             },
             dismissButton = { TextButton(onClick = { confirm = false }) { Text("Annuler") } },
+        )
+    }
+}
+
+/** Optimisation réseau : interrupteur, niveau, état et économies. */
+@Composable
+private fun OptimizeGroup(model: AppModel, s: AppSettings, update: ((AppSettings) -> AppSettings) -> Unit, onSection: (String) -> Unit) {
+    val sync by model.sync.state.collectAsState()
+    Group("Optimisation réseau") {
+        SwitchRow(
+            "Activer l'optimisation réseau",
+            "Connexion lente ou forfait limité : votre serveur de synchronisation réduit les images avant de vous les envoyer",
+            s.optimize,
+        ) { v -> update { it.copy(optimize = v) } }
+        if (s.optimize) {
+            SegmentRow(
+                "Niveau",
+                if (s.optimizeLevel == OptimizeLevel.MAXIMUM) "Le moins de données : images nettement compressées, réduites à 1 280 pixels de large"
+                else "Images compressées, dimensions gardées",
+                listOf(OptimizeLevel.BALANCED to "Équilibré", OptimizeLevel.MAXIMUM to "Maximum"),
+                s.optimizeLevel,
+            ) { v -> update { it.copy(optimizeLevel = v) } }
+            val optimizer = model.optimizer
+            val state = optimizer?.state?.collectAsState()?.value ?: NetworkOptimizer.State()
+            // Un arrêt se termine tout seul : l'état est relu tant que la page est affichée.
+            LaunchedEffect(optimizer) {
+                while (optimizer != null) {
+                    withContext(Dispatchers.Default) { optimizer.refresh() }
+                    delay(2_000)
+                }
+            }
+            val error = MaterialTheme.colorScheme.error
+            when {
+                !sync.signedIn || state.trouble == OptimizeTrouble.SIGNED_OUT -> ActionRow(
+                    "Se connecter à un serveur de synchronisation",
+                    "Les images sont chargées en direct : aucun serveur ne les réduit",
+                    R.drawable.ic_cloud,
+                    error,
+                ) { onSection("sync") }
+                state.trouble == OptimizeTrouble.UNSUPPORTED -> ActionRow("Serveur trop ancien", "Images chargées en direct. Mettez à jour votre serveur TitanFox (0.5.24 ou plus récent).", R.drawable.ic_error, error) {}
+                state.trouble == OptimizeTrouble.DISABLED -> ActionRow("Coupée par l'administrateur du serveur", "Images chargées en direct", R.drawable.ic_error, error) {}
+                state.trouble == OptimizeTrouble.QUOTA -> ActionRow("Volume du jour atteint sur le serveur", "Images chargées en direct ; nouvel essai dans une heure", R.drawable.ic_error, error) {}
+                state.trouble == OptimizeTrouble.UNREACHABLE -> ActionRow("Serveur injoignable", "Images chargées en direct ; nouvel essai dans une minute", R.drawable.ic_wifi_off, error) {}
+                else -> ActionRow("Active", "Images réduites par ${sync.server.substringAfter("://")}", R.drawable.ic_check_circle) {}
+            }
+            ActionRow(
+                "Données économisées : ${bytes(state.saved)}",
+                if (state.original > 0) "${bytes(state.received)} reçus au lieu de ${bytes(state.original)}" else "Le total s'affichera après quelques pages",
+                R.drawable.ic_download,
+            ) {}
+        }
+        Text(
+            "Le serveur voit l'adresse des images demandées, jamais vos cookies. Les onglets privés et votre réseau local n'y passent pas.",
+            Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }

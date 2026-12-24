@@ -28,7 +28,7 @@ public sealed partial class SyncService(Database db, ServerConfig config, LiveHu
 
     public ServerConfig Config => config;
 
-    public InfoResponse Info() => new(config.Name, Version, Protocol, config.Registration);
+    public InfoResponse Info() => new(config.Name, Version, Protocol, config.Registration, config.OptimizeEnabled);
 
     // --- Vérifications des requêtes ------------------------------------------
 

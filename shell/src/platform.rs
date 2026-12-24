@@ -617,14 +617,117 @@ mod imp {
         Ok(())
     }
 
+    #[cfg(not(target_os = "macos"))]
     pub fn is_default_browser() -> bool {
         false
     }
 
+    #[cfg(not(target_os = "macos"))]
     pub fn refresh_default_browser_registration() {}
 
+    #[cfg(not(target_os = "macos"))]
     pub fn open_default_apps_settings() -> anyhow::Result<()> {
         anyhow::bail!("le réglage du navigateur par défaut n'est pas encore disponible sur ce système")
+    }
+
+    #[cfg(target_os = "macos")]
+    pub use super::mac_default_browser::{is_default_browser, open_default_apps_settings, refresh_default_browser_registration};
+}
+
+/// Navigateur par défaut de macOS, par les Services de lancement : TitanFox y
+/// est inscrit avec les adresses et documents de son `Info.plist`.
+#[cfg(target_os = "macos")]
+mod mac_default_browser {
+    use std::cell::Cell;
+    use std::ffi::c_void;
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    use anyhow::Context as _;
+    use block2::RcBlock;
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::{NSError, NSString, NSURL};
+
+    #[link(name = "CoreServices", kind = "framework")]
+    unsafe extern "C" {
+        /// `CFURLRef` est interchangeable avec `NSURL`.
+        fn LSRegisterURL(url: *const c_void, update: u8) -> i32;
+    }
+
+    /// Paquet TitanFox.app en cours d'exécution.
+    fn bundle() -> Option<PathBuf> {
+        crate::profile::app_bundle(&crate::profile::exe_dir()?)
+    }
+
+    fn file_url(path: &std::path::Path) -> objc2::rc::Retained<NSURL> {
+        NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()))
+    }
+
+    fn register(bundle: &std::path::Path) {
+        let url = file_url(bundle);
+        // SAFETY: NSURL vivante, que CoreServices lit comme une CFURL.
+        let status = unsafe { LSRegisterURL((&raw const *url).cast(), 1) };
+        if status != 0 {
+            log::warn!("inscription de TitanFox auprès de macOS : erreur {status}");
+        }
+    }
+
+    /// Demandé à chaque dessin des réglages : la réponse vaut deux secondes.
+    pub fn is_default_browser() -> bool {
+        thread_local!(static LAST: Cell<Option<(Instant, bool)>> = const { Cell::new(None) });
+        if let Some((at, answer)) = LAST.get()
+            && at.elapsed() < Duration::from_secs(2)
+        {
+            return answer;
+        }
+        let answer = (|| {
+            let web = NSURL::URLWithString(&NSString::from_str("https://exemple.fr/"))?;
+            let app = NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&web)?.path()?.to_string();
+            Some(PathBuf::from(app).canonicalize().ok()? == bundle()?.canonicalize().ok()?)
+        })()
+        .unwrap_or(false);
+        LAST.set(Some((Instant::now(), answer)));
+        answer
+    }
+
+    /// Nouvelle version ou application déplacée : macOS relit ce qu'elle sait ouvrir.
+    pub fn refresh_default_browser_registration() {
+        if let Some(bundle) = bundle() {
+            std::thread::spawn(move || register(&bundle));
+        }
+    }
+
+    /// Demande à macOS de faire de TitanFox le navigateur par défaut : le
+    /// système pose lui-même la question. Déjà fait : ouvre ses réglages.
+    pub fn open_default_apps_settings() -> anyhow::Result<()> {
+        if is_default_browser() {
+            let settings = NSURL::URLWithString(&NSString::from_str("x-apple.systempreferences:com.apple.Desktop-Settings.extension"));
+            let opened = settings.is_some_and(|url| NSWorkspace::sharedWorkspace().openURL(&url));
+            anyhow::ensure!(opened, "les Réglages Système ne s'ouvrent pas");
+            return Ok(());
+        }
+        let bundle = bundle().context("TitanFox n'est pas lancé depuis son application")?;
+        // Ouverte sans avoir été rangée, l'application tourne depuis une copie
+        // provisoire que macOS efface ensuite.
+        anyhow::ensure!(
+            !bundle.to_string_lossy().contains("/AppTranslocation/"),
+            "rangez d'abord TitanFox dans le dossier Applications, puis relancez-le"
+        );
+        register(&bundle);
+        let app = file_url(&bundle);
+        // `http` suffit : macOS change `https` avec lui.
+        let done = RcBlock::new(|error: *mut NSError| {
+            // SAFETY: nul, ou une erreur valide pendant le rappel.
+            if let Some(error) = unsafe { error.as_ref() } {
+                log::info!("navigateur par défaut inchangé : {}", error.localizedDescription());
+            }
+        });
+        NSWorkspace::sharedWorkspace().setDefaultApplicationAtURL_toOpenURLsWithScheme_completionHandler(
+            &app,
+            &NSString::from_str("http"),
+            Some(&done),
+        );
+        Ok(())
     }
 }
 

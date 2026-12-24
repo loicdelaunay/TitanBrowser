@@ -147,6 +147,7 @@ impl Browser {
                 .into(),
         );
         entries.push(self.translate_menu_item().into());
+        entries.extend(self.optimize_menu_item());
         let active_url = self.tabs[self.active].is_web().then(|| self.tabs[self.active].url.clone());
         if let Some(url) = active_url.filter(|url| crate::sync::data::is_syncable_url(url)) {
             for (device, name) in self.sync_targets(cx) {

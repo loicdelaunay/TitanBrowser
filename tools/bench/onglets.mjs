@@ -1,6 +1,6 @@
 // Essai des onglets d'une version de TitanFox, sous Windows.
 //
-//   node onglets.mjs <titanfox.exe> chargement|publicites|survol|cote-a-cote|lecture|traduction|mots-de-passe|assistant [dossier des captures]
+//   node onglets.mjs <titanfox.exe> chargement|publicites|survol|cote-a-cote|lecture|traduction|mots-de-passe|assistant|optimisation [dossier des captures]
 //
 // « chargement » : aucun onglet ne doit rester en « Chargement… ».
 // « publicites » : de vrais clics dans une page ; les onglets publicitaires
@@ -9,6 +9,8 @@
 // sans arrêter le moteur.
 // « assistant » : les outils du serveur MCP, communs avec Chrome DevTools MCP
 // (voir assistant.mjs).
+// « optimisation » : images et pages réduites par le vrai serveur, dont
+// l'exécutable est donné par TITANFOX_SYNC_EXE (voir optimisation.mjs).
 // « cote-a-cote » : deux pages affichées ensemble, un clic donne la main à l'autre.
 //
 // Le navigateur est piloté par son interface d'automatisation (MCP), avec un
@@ -19,9 +21,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { assistant, httpClient } from './assistant.mjs';
+import { connect, optimisation, page as imagesPage } from './optimisation.mjs';
 
 const [exe, part = 'chargement', captures = 'essai-onglets'] = process.argv.slice(2);
 const PORT = 47811;
+/** Images publiques de la partie « optimisation » (dépôt de TitanFox). */
+const IMAGES = ['shell/assets/macos/TitanFox-1024.png', 'docs/screenshots/panneau-telephone.webp', 'docs/screenshots/cote-a-cote.webp'];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'titanfox-onglets-'));
 fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ restore_session: false, check_updates: false, addons_auto_update: false, background_prompt_done: true, mcp_enabled: true, mcp_port: PORT,
@@ -30,6 +35,7 @@ fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ restore_sessi
   user_filters: ['||pub.localhost^$popup'],
   // Débogage distant : le port DevTools de WebView2.
   remote_devtools: part === 'assistant', remote_devtools_port: PORT + 2,
+  optimize: { enabled: part === 'optimisation' },
 }));
 
 /** Pages dont toute la surface réagit au clic : `other` est un autre site, `ad` un domaine publicitaire. */
@@ -71,6 +77,7 @@ const server = http.createServer(async (req, res) => {
     const paragraph = 'Les randonneurs retrouvent ce matin les douze kilomètres du sentier, refait à neuf par une équipe de bénévoles qui y a passé deux étés entiers, malgré la pluie et le vent. ';
     return res.end(`<!doctype html><html lang="fr"><title>Le sentier des crêtes</title><nav>Accueil Sports Culture</nav><article><h1>Le sentier des crêtes rouvre</h1>${`<p>${paragraph.repeat(4)}</p>`.repeat(6)}</article><footer>Mentions</footer>`);
   }
+  if (url.pathname === '/photos') return res.end(imagesPage(IMAGES));
   const scene = scenes[url.pathname.slice(1)];
   if (scene) return res.end(`<!doctype html><title>${url.pathname}</title><style>body,html{margin:0;height:100%}body>*{position:fixed;inset:0;width:100%;height:100%;border:0;font-size:40px;background:#dde}</style>${scene(`http://autre.localhost:${server.address().port}`, `http://pub.localhost:${server.address().port}`)}`);
   res.end(`<!doctype html><title>Page ${url.pathname}</title><h1>${url.pathname}</h1><img src="/image${url.pathname}?ms=${wait}">`);
@@ -177,6 +184,7 @@ async function closeOthers() {
   for (const tab of (await tabs()).slice(1)) { try { await tool('close_tab', { id: tab.id }); } catch {} }
 }
 
+const syncServer = part === 'optimisation' ? await connect(process.env.TITANFOX_SYNC_EXE, dir) : null;
 const child = spawn(exe, [`${BASE}/accueil`], { stdio: 'ignore', env: { ...process.env, TITANFOX_PROFILE_DIR: dir, TITANFOX_CHRONO: '1' } });
 try {
   const start = Date.now();
@@ -368,6 +376,12 @@ try {
     check('débogage distant : le port DevTools répond', !!version.webSocketDebuggerUrl, version);
     await assistant({ call, check, screenshot, titanfox: true });
     check('moteur toujours là', (await tool('get_state')).engine === 'ready');
+  } else if (part === 'optimisation') {
+    const check = (what, ok, detail = '') => { console.log(`${ok ? 'ok    ' : 'ÉCHEC '} ${what}${ok ? '' : ` : ${typeof detail === 'string' ? detail : JSON.stringify(detail)}`}`); if (!ok) failures.push(what); };
+    // Règles du bloqueur installées.
+    await sleep(6000);
+    await optimisation({ server: syncServer, base: BASE, tool, check, screenshot, sleep, images: IMAGES });
+    check('moteur toujours là', (await tool('get_state')).engine === 'ready');
   } else if (part === 'publicites') {
     // Règles du bloqueur installées.
     await sleep(6000);
@@ -413,5 +427,6 @@ for (const file of ['shell.log', 'webview.log']) {
 }
 try { execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch {}
 server.close();
+syncServer?.stop();
 console.log(failures.length ? `${failures.length} ÉCHEC(S)` : 'Tout va bien.');
 process.exit(failures.length ? 1 : 0);

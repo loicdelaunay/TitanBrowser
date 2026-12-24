@@ -82,6 +82,9 @@ public static class Api
         user.MapDelete("/collections/{collection}", (HttpContext http, string collection, SyncService sync) =>
             sync.DeleteCollection(Caller.Of(http), collection));
 
+        user.MapPost("/optimize", (HttpContext http, OptimizeRequest request, Optimizer optimizer) =>
+            optimizer.Serve(http, Caller.Of(http), request));
+
         user.MapGet("/live", async (HttpContext http, SyncService sync, LiveHub live) =>
         {
             if (!http.WebSockets.IsWebSocketRequest)

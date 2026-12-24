@@ -31,6 +31,16 @@ public sealed class ServerConfig
 
     public LimitsConfig Limits { get; set; } = new();
 
+    /// <summary>Optimisation réseau : pages et images réduites pour les appareils mal connectés.</summary>
+    public OptimizeConfig Optimize { get; set; } = new();
+
+    /// <summary>
+    /// Optimisation disponible. En « auto », pas sur un serveur ouvert à tous :
+    /// des inconnus navigueraient avec l'adresse IP de l'administrateur.
+    /// </summary>
+    [JsonIgnore]
+    public bool OptimizeEnabled => Optimize.Mode == "on" || (Optimize.Mode == "auto" && Registration != "open");
+
     /// <summary>Durée de vie d'une connexion inutilisée, en jours.</summary>
     public int TokenDays { get; set; } = 180;
 
@@ -63,6 +73,14 @@ public sealed class ServerConfig
         if (!RegistrationModes.Contains(Registration))
         {
             problems.Add($"« registration » vaut « {Registration} » : open, invite ou closed attendu.");
+        }
+        if (!OptimizeConfig.Modes.Contains(Optimize.Mode))
+        {
+            problems.Add($"« optimize.mode » vaut « {Optimize.Mode} » : auto, on ou off attendu.");
+        }
+        if (Optimize.MaxResourceMegabytes is < 1 or > 200 || Optimize.DailyMegabytes < 0)
+        {
+            problems.Add("« optimize » contient une valeur hors limites.");
         }
         if (TokenDays < 1)
         {
@@ -138,6 +156,26 @@ public sealed class AdminConfig
 
     /// <summary>Empreinte du mot de passe, écrite par « titanfox-sync admin password ».</summary>
     public string PasswordHash { get; set; } = "";
+}
+
+public sealed class OptimizeConfig
+{
+    /// <summary>auto (sauf si l'inscription est ouverte à tous), on ou off.</summary>
+    public string Mode { get; set; } = "auto";
+
+    /// <summary>Plus grosse ressource traitée, en Mo ; au-delà, le navigateur la charge en direct.</summary>
+    public int MaxResourceMegabytes { get; set; } = 20;
+
+    /// <summary>Volume téléchargé par compte et par jour, en Mo (0 : illimité).</summary>
+    public int DailyMegabytes { get; set; } = 5000;
+
+    /// <summary>
+    /// Autoriser les adresses du réseau local. À laisser à « false » : sinon,
+    /// tout compte pourrait atteindre les appareils voisins du serveur.
+    /// </summary>
+    public bool AllowPrivateAddresses { get; set; }
+
+    public static readonly string[] Modes = ["auto", "on", "off"];
 }
 
 public sealed class LimitsConfig

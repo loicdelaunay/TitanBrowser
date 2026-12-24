@@ -182,6 +182,46 @@ impl AddressBarWidth {
     }
 }
 
+/// Force de l'optimisation réseau.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OptimizeLevel {
+    /// Images allégées, à leurs dimensions.
+    #[default]
+    Balanced,
+    /// Images nettement plus légères, les plus larges réduites.
+    Maximum,
+}
+
+impl OptimizeLevel {
+    /// Qualité des images et largeur maximale (0 : gardée).
+    pub fn images(self) -> (u8, u32) {
+        match self {
+            OptimizeLevel::Balanced => (60, 0),
+            OptimizeLevel::Maximum => (30, 1280),
+        }
+    }
+}
+
+/// Optimisation réseau : images et pages réduites par le serveur de synchronisation.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct OptimizeSettings {
+    pub enabled: bool,
+    pub level: OptimizeLevel,
+    /// Demander aussi les pages des sites sans cookie.
+    pub pages: bool,
+    /// Octets que les sites auraient envoyés, et octets reçus.
+    pub original_bytes: u64,
+    pub received_bytes: u64,
+}
+
+impl Default for OptimizeSettings {
+    fn default() -> Self {
+        Self { enabled: false, level: OptimizeLevel::default(), pages: true, original_bytes: 0, received_bytes: 0 }
+    }
+}
+
 /// État d'affichage du panneau latéral (cycle en 3 états sur le bouton de la barre).
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -500,6 +540,8 @@ pub struct Settings {
     pub clear_cache_on_exit: bool,
     /// Réglages de performances du navigateur et du rendu.
     pub performance: PerformanceConfig,
+    /// Optimisation réseau, propre à cet appareil : elle dépend de sa connexion.
+    pub optimize: OptimizeSettings,
     /// Module Mode sombre automatique (Dark Reader intégré) et anti-flashs blancs.
     pub dark_mode: DarkModeSettings,
     /// Synchronisation : ce que cet appareil synchronise (jamais synchronisé lui-même).
@@ -629,6 +671,7 @@ impl Default for Settings {
             privacy: PrivacyConfig::default(),
             clear_cache_on_exit: false,
             performance: PerformanceConfig::default(),
+            optimize: OptimizeSettings::default(),
             dark_mode: DarkModeSettings::default(),
             sync: SyncSettings::default(),
             history_retention_days: crate::store::DEFAULT_HISTORY_RETENTION_DAYS,

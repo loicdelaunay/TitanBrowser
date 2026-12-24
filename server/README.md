@@ -87,10 +87,30 @@ fichier.
     "maxAccounts": 0,                  // 0 : illimité
     "authRequestsPerMinute": 20        // connexions par minute et par IP
   },
+  "optimize": {                        // optimisation réseau (voir plus bas)
+    "mode": "auto",                    // auto (sauf si l'inscription est « open »), on ou off
+    "maxResourceMegabytes": 20,        // au-delà, le navigateur charge en direct
+    "dailyMegabytes": 5000,            // volume par compte et par jour (0 : illimité)
+    "allowPrivateAddresses": false     // laisser à false : protège votre réseau local
+  },
   "tokenDays": 180,                    // un appareil inutilisé est déconnecté après ce délai
   "logLevel": "Information"
 }
 ```
+
+### Optimisation réseau
+
+Avec « Activer l'optimisation réseau », le navigateur demande les images et les
+pages à ce serveur, qui les télécharge, réduit les images (WebP) et compresse le
+reste. Utile quand l'appareil a une mauvaise connexion et le serveur une bonne.
+
+- Aucun cookie ne passe par le serveur : ce qui demande un compte se charge en
+  direct. Rien n'est gardé ni journalisé, mais le serveur voit les adresses et
+  le contenu de ce qu'il réduit, contrairement aux données synchronisées.
+- Les sites voient l'adresse IP du serveur. En « auto », la fonction est donc
+  coupée si n'importe qui peut créer un compte.
+- Les adresses du réseau local sont refusées.
+- Sans HTTPS devant le serveur, ces échanges circulent en clair.
 
 ### Création de compte
 

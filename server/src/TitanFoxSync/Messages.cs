@@ -13,7 +13,22 @@ public sealed record DeviceInfo(string? Name, string? Platform);
 
 public sealed record RecoveryKeys(byte[]? AuthKey, byte[]? WrappedKey);
 
-public sealed record InfoResponse(string Name, string Version, int Protocol, string Registration);
+/// <summary><c>Optimize</c> : l'optimisation réseau est disponible (PROTOCOLE.md, § 7).</summary>
+public sealed record InfoResponse(string Name, string Version, int Protocol, string Registration, bool Optimize);
+
+/// <summary>Ressource à télécharger et à réduire pour un appareil mal connecté.</summary>
+public sealed record OptimizeRequest(
+    string? Url,
+    string? Kind,
+    string? UserAgent,
+    string? AcceptLanguage,
+    string? Referer,
+    string? Origin,
+    int? Quality,
+    int? MaxWidth);
+
+/// <summary>En-tête d'une réponse optimisée, avant son contenu.</summary>
+public sealed record OptimizedHead(int Status, string[][] Headers, long OriginalSize, string? Location);
 
 public sealed record PreloginRequest(string? Login);
 
@@ -96,6 +111,8 @@ public sealed record LiveMessage(
 
 [JsonSourceGenerationOptions(JsonSerializerDefaults.Web)]
 [JsonSerializable(typeof(InfoResponse))]
+[JsonSerializable(typeof(OptimizeRequest))]
+[JsonSerializable(typeof(OptimizedHead))]
 [JsonSerializable(typeof(PreloginRequest))]
 [JsonSerializable(typeof(PreloginResponse))]
 [JsonSerializable(typeof(RegisterRequest))]

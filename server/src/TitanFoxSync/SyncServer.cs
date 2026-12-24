@@ -52,6 +52,7 @@ public static class SyncServer
         builder.Services.AddSingleton(config);
         builder.Services.AddSingleton(new Database(databasePath));
         builder.Services.AddSingleton<LiveHub>();
+        builder.Services.AddSingleton<Optimizer>();
         builder.Services.AddSingleton<SyncService>();
         builder.Services.AddSingleton(new AdminPage.Settings(configPath));
         builder.Services.AddHostedService<CleanupService>();

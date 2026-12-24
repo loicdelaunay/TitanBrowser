@@ -76,6 +76,18 @@ enum class Autoplay {
     @SerialName("never") NEVER,
 }
 
+/** Optimisation réseau : à quel point les images sont réduites. */
+@Serializable
+enum class OptimizeLevel(
+    /** Qualité WebP, de 10 à 90. */
+    val quality: Int,
+    /** Largeur au-delà de laquelle une image est réduite (0 : dimensions gardées). */
+    val maxWidth: Int,
+) {
+    @SerialName("balanced") BALANCED(60, 0),
+    @SerialName("maximum") MAXIMUM(30, 1280),
+}
+
 /** Navigation privée : réglages propres (quand `privateOwnSettings` est activé). */
 @Serializable
 data class PrivatePrefs(
@@ -293,6 +305,12 @@ data class AppSettings(
     val keepPlayingTabsAwake: Boolean = true,
     /** Économie de mémoire automatique quand Android est en économie d'énergie. */
     val memorySaverAuto: Boolean = true,
+    /**
+     * Optimisation réseau : images réduites par le serveur de synchronisation.
+     * Propre à cet appareil (jamais synchronisée) : elle dépend de sa connexion.
+     */
+    val optimize: Boolean = false,
+    val optimizeLevel: OptimizeLevel = OptimizeLevel.BALANCED,
     /** Masquer les barres en faisant défiler la page vers le bas. */
     val hideBarsOnScroll: Boolean = true,
     val restoreSession: Boolean = true,
