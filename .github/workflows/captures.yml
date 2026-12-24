@@ -31,22 +31,16 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-      # `version.txt` : exécution de la CI à photographier ;
-      # vide : la dernière version publiée.
-      - name: Version
+      - name: Sonde (application déjà compilée)
         run: |
-          run=$(tr -d '[:space:]' < tools/captures/version.txt)
-          if [ -n "$run" ]; then
-            gh run download "$run" -n TitanFox-windows-x64 -D version/TitanFox
-          else
-            gh release download -p TitanFox-windows-x64.zip
-            7z x TitanFox-windows-x64.zip -oversion > /dev/null
-          fi
-      - name: Captures
-        run: node tools/captures/captures.mjs "$(find version -name titanfox.exe | head -1)" captures "$(tr -d '[:space:]' < tools/captures/scenes.txt)"
+          gh run download 51650895825 -n TitanFox-windows-x64 -D titanfox
+          gh run download 51650895825 -n titanfox-sync -D serveur
+      - name: Essai
+        env:
+          TITANFOX_SYNC_EXE: serveur/win-x64/titanfox-sync.exe
+        run: node tools/bench/onglets.mjs titanfox/titanfox.exe optimisation captures
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: captures
           path: captures
-          if-no-files-found: ignore
