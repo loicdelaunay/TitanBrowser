@@ -116,6 +116,11 @@ class Browser(
 
     /** Bloqueur et script des pages (absent dans les tests). */
     var content: ContentFilter? = null
+
+    /** Optimisation réseau (absente dans les tests). */
+    var optimizer: NetworkOptimizer? = null
+    internal val optimizes: Boolean get() = settings().optimize
+    internal val thirdPartyCookies: Boolean get() = settings().thirdPartyCookies
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private val closed = ArrayDeque<ClosedTab>()
     private var nextId = 1L
@@ -679,6 +684,7 @@ class Browser(
 
     private fun destroyPage(tab: Tab) {
         val view = tab.webView ?: return
+        tab.images.closeAll()
         tab.webView = null
         tab.scriptHandler = null
         tab.addonHandlers = emptyList()
@@ -770,6 +776,7 @@ class Browser(
 
     internal fun onCrashed(view: WebView) {
         val tab = tabs.firstOrNull { it.webView === view } ?: return
+        tab.images.closeAll()
         tab.webView = null
         (view.parent as? ViewGroup)?.removeView(view)
         view.destroy()
@@ -803,6 +810,25 @@ class Browser(
                 null,
             )
         }, tab, android.os.SystemClock.uptimeMillis() + 300)
+    }
+
+    /**
+     * Image optimisée que la page n'a pas pu afficher (SVG sous un autre type,
+     * réponse refusée) : la page la redemande, et la WebView la charge seule.
+     */
+    internal fun retryImage(tab: Tab, url: String) {
+        tab.imageRetries.add(url)
+        main.removeCallbacksAndMessages(tab.imageRetries)
+        main.postAtTime({
+            val urls = generateSequence { tab.imageRetries.poll() }.toList()
+            if (urls.isEmpty()) return@postAtTime
+            val list = kotlinx.serialization.json.JsonArray(urls.map { kotlinx.serialization.json.JsonPrimitive(it) })
+            tab.webView?.evaluateJavascript(
+                "(u=>{const s=new Set(u);document.querySelectorAll('img').forEach(e=>{" +
+                    "if(s.has((e.currentSrc||e.src).split('#')[0])){if(e.srcset)e.srcset=e.srcset;else e.src=e.src}})})($list)",
+                null,
+            )
+        }, tab.imageRetries, android.os.SystemClock.uptimeMillis() + 200)
     }
 
     /** Message du script de la page (`window.ipc.postMessage`). */

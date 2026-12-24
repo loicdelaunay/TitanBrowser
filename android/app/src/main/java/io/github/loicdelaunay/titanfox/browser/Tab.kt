@@ -78,6 +78,11 @@ class Tab internal constructor(
     /** Images et cadres bloqués, à masquer dans la page. */
     internal val blockedMedia = java.util.concurrent.ConcurrentLinkedQueue<String>()
 
+    /** Images optimisées en cours de chargement. */
+    internal val images = PageImages()
+    /** Images à redemander par la page (voir [Browser.retryImage]). */
+    internal val imageRetries = java.util.concurrent.ConcurrentLinkedQueue<String>()
+
     internal var webView: WebView? = null
     /** Historique de navigation gardé quand la WebView est libérée (onglet en sommeil). */
     internal var savedState: Bundle? = null

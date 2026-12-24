@@ -391,6 +391,16 @@ Servo dans la CI : `titanfox-engine.exe` est gardé en cache sous l'empreinte de
   le script (mode sombre, anti-flash, confidentialité, couleur de thème) est
   enregistré par `addDocumentStartJavaScript` et répond par
   `addWebMessageListener` (`window.ipc.postMessage`, comme `wry`).
+- Optimisation réseau (`browser/NetworkOptimizer.kt`, client partagé
+  `shared/optimize`) : après le bloqueur, `shouldInterceptRequest` rend
+  aussitôt un flux pour les images, et c'est la première lecture qui attend
+  le serveur, puis à défaut charge en direct (`HttpURLConnection`, cookies
+  de la WebView). Une image qui attend occupe un des six à huit fils avec
+  lesquels la WebView lit et interroge l'application : vingt-quatre attentes
+  au plus, et le direct si plus rien n'arrive pendant quinze secondes. Le type est annoncé avant d'avoir l'image : sans effet sur
+  une image matricielle, mais un SVG découvert trop tard est redemandé par
+  la page, sans interception. Les pages restent en direct
+  (`WebResourceResponse` interdit les redirections), les onglets privés aussi.
 - Compte chiffré par une clé AES-GCM du Keystore d'Android.
 - Mises à jour : dernière Release contenant `TitanFox-android.apk`,
   installée par `PackageInstaller` (même clé de signature obligatoire).

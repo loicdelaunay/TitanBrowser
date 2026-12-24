@@ -33,6 +33,7 @@ import com.github.takahirom.roborazzi.captureRoboImage
 import com.github.takahirom.roborazzi.captureScreenRoboImage
 import io.github.loicdelaunay.titanfox.browser.Browser
 import io.github.loicdelaunay.titanfox.browser.NEW_TAB_URL
+import io.github.loicdelaunay.titanfox.browser.NetworkOptimizer
 import io.github.loicdelaunay.titanfox.browser.Tab
 import io.github.loicdelaunay.titanfox.sync.RemoteTabs
 import io.github.loicdelaunay.titanfox.sync.RemoteView
@@ -64,6 +65,8 @@ import uniffi.titanfox_core_ffi.ServerInfo
 import uniffi.titanfox_core_ffi.Bookmark
 import uniffi.titanfox_core_ffi.Device
 import uniffi.titanfox_core_ffi.HistoryEntry
+import uniffi.titanfox_core_ffi.OptimizeSavings
+import uniffi.titanfox_core_ffi.OptimizeTrouble
 
 /** Bibliothèque en mémoire pour les captures. */
 private class FakeLibrary : Library {
@@ -127,7 +130,7 @@ class ScreenshotTest {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
-    private fun model(settings: AppSettings = AppSettings(), newTab: Boolean = false, private: Boolean = false): AppModel {
+    private fun model(settings: AppSettings = AppSettings(), newTab: Boolean = false, private: Boolean = false, optimizer: NetworkOptimizer? = null): AppModel {
         val context = RuntimeEnvironment.getApplication()
         val store = SettingsStore(context).also { it.replaceFromSync(settings) }
         val library = FakeLibrary()
@@ -151,7 +154,7 @@ class ScreenshotTest {
         val updater = Updater(context, store, scope)
         // Catalogue des listes et règles : le cœur Rust (rien n'est téléchargé : pas d'apply()).
         val content = io.github.loicdelaunay.titanfox.browser.PageContent(context.cacheDir)
-        return AppModel(store, browser, library, sync, updater, content)
+        return AppModel(store, browser, library, sync, updater, content, optimizer = optimizer)
     }
 
     private fun show(model: AppModel, posture: Posture = Posture(), ui: UiState = UiState(), media: MediaState? = null) {
@@ -601,9 +604,56 @@ class ScreenshotTest {
     fun unfolded_settings_performance() {
         val ui = UiState().apply { screen = Screen.SETTINGS; settingsSection = "performance" }
         show(model(AppSettings(sleepBackgroundAfter = 300, backgroundLivePages = 1)), ui = ui)
-        compose.onNodeWithText("Avancé").performClick()
+        compose.onNodeWithText("Avancé").performScrollTo().performClick()
         compose.waitForIdle()
         shot("unfolded_settings_performance")
+    }
+
+    private fun optimized(trouble: OptimizeTrouble?, signedIn: Boolean = true, level: OptimizeLevel = OptimizeLevel.BALANCED): AppModel {
+        val optimizer = NetworkOptimizer(FakeImageServer(trouble, OptimizeSavings(48_300_000u, 11_200_000u)))
+        optimizer.refresh()
+        val m = model(AppSettings(optimize = true, optimizeLevel = level), optimizer = optimizer)
+        m.sync.preview(SyncManager.State(signedIn = signedIn, login = "loic", server = "https://sync.exemple.fr"))
+        return m
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-xxhdpi")
+    fun phone_optimize() {
+        show(optimized(null), ui = UiState().apply { screen = Screen.SETTINGS; settingsSection = "performance" })
+        compose.onNodeWithText("Images réduites par sync.exemple.fr").assertExists()
+        shot("phone_optimize")
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-night-xxhdpi")
+    fun phone_optimize_unreachable_dark() {
+        show(optimized(OptimizeTrouble.UNREACHABLE, level = OptimizeLevel.MAXIMUM), ui = UiState().apply { screen = Screen.SETTINGS; settingsSection = "performance" })
+        compose.onNodeWithText("Serveur injoignable").assertExists()
+        shot("phone_optimize_unreachable_dark")
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-xxhdpi")
+    fun phone_optimize_without_account() {
+        val ui = UiState().apply { screen = Screen.SETTINGS; settingsSection = "performance" }
+        show(optimized(null, signedIn = false), ui = ui)
+        shot("phone_optimize_without_account")
+        compose.onNodeWithText("Se connecter à un serveur de synchronisation").performClick()
+        compose.waitForIdle()
+        org.junit.Assert.assertEquals("sync", ui.settingsSection)
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-xxhdpi")
+    fun the_menu_switches_the_optimization_and_leads_to_the_account() {
+        val m = model()
+        val ui = UiState().apply { menuOpen = true }
+        show(m, ui = ui)
+        compose.onNodeWithText("Activer l'optimisation réseau").performScrollTo().performClick()
+        compose.waitForIdle()
+        org.junit.Assert.assertTrue(m.settings.current.optimize)
+        org.junit.Assert.assertEquals(Screen.SETTINGS to "sync", ui.screen to ui.settingsSection)
     }
 
     @Test

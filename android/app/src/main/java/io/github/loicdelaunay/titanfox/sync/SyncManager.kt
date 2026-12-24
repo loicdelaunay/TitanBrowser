@@ -112,7 +112,10 @@ class SyncManager(
     private val stateFlow = MutableStateFlow(State())
     val state: StateFlow<State> = stateFlow
 
-    private var credentials: String? = null
+    private val accountFlow = MutableStateFlow<String?>(null)
+    /** Connexion au compte, pour les autres services du serveur (optimisation réseau) ; null : pas de compte. */
+    internal val accountCredentials: StateFlow<String?> = accountFlow
+    private var credentials by accountFlow::value
     private var mirror = MirrorJson()
     private val pending = mutableListOf<PendingJson>()
     private var full = false
