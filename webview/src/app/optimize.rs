@@ -51,8 +51,18 @@ impl Optimizing {
 /// bloqueur intégré au moteur, seules les pages y passent d'ordinaire.
 pub(super) fn watch_images(core: &ICoreWebView2, watch: bool) {
     if watch {
-        let context = if std::env::var_os("SONDE_TOUT").is_some() { COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL } else { COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE };
-        let _ = native_blocker::add_request_filter(core, context);
+        let mode = std::env::var("SONDE_MODE").unwrap_or_default();
+        let filter = HSTRING::from("*");
+        // SAFETY: WebView vivante.
+        let _ = unsafe {
+            match mode.as_str() {
+                "sources" => core.cast::<ICoreWebView2_22>().and_then(|core| {
+                    core.AddWebResourceRequestedFilterWithRequestSourceKinds(&filter, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL)
+                }),
+                "ancien" => core.AddWebResourceRequestedFilter(&filter, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE),
+                _ => native_blocker::add_request_filter(core, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE),
+            }
+        };
     } else {
         native_blocker::remove_request_filter(core, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE);
     }

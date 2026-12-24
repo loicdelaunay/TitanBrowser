@@ -36,6 +36,7 @@ fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ restore_sessi
   // Débogage distant : le port DevTools de WebView2.
   remote_devtools: part === 'assistant', remote_devtools_port: PORT + 2,
   optimize: { enabled: part === 'optimisation' },
+  adblock_engine: process.env.SONDE_MODE === 'compat' ? 'compat' : 'native',
 }));
 
 /** Pages dont toute la surface réagit au clic : `other` est un autre site, `ad` un domaine publicitaire. */

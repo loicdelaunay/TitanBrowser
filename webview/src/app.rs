@@ -1341,7 +1341,10 @@ fn browser_args(gpu: &str, smooth_scrolling: bool, engine_flags: &str, devtools_
         features.push("WebPayments");
     }
     let enable_features = format!("--enable-features={}", features.join(","));
-    let mut args = vec!["--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection", enable_features.as_str()];
+    let mut args = vec![match std::env::var("SONDE_MODE").as_deref() {
+        Ok("fond") => "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,BackgroundResourceFetch,BackgroundCodeCacheDecoderStart",
+        _ => "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
+    }, enable_features.as_str()];
     match gpu {
         "high_performance" => args.push("--force_high_performance_gpu"),
         "power_saving" => args.push("--force_low_power_gpu"),

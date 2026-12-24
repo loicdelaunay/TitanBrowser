@@ -43,8 +43,10 @@ jobs:
         env:
           TITANFOX_SYNC_EXE: serveur/win-x64/titanfox-sync.exe
         run: |
-          node tools/bench/onglets.mjs titanfox/titanfox.exe optimisation captures || true
-          SONDE_TOUT=1 node tools/bench/onglets.mjs titanfox/titanfox.exe optimisation captures || true
+          for mode in sources ancien fond compat; do
+            echo "##### MODE $mode"
+            SONDE_MODE=$mode node tools/bench/onglets.mjs titanfox/titanfox.exe optimisation captures || true
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
