@@ -3,6 +3,15 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.24 — 2026-12-24
+
+Avec une mauvaise connexion, votre serveur TitanFox peut réduire les images et les pages avant de les envoyer.
+
+### Nouveautés
+- **Optimisation réseau** (Windows) : « Activer l'optimisation réseau » dans le menu ⋮. Votre serveur télécharge les images et les pages, les réduit, puis les envoie au navigateur. Mesuré sur quatre pages connues : moitié moins de données pour les images. Deux niveaux et les données économisées dans Réglages › Performance.
+- Vos cookies ne passent jamais par le serveur : ce qui demande un compte se charge en direct. Rien n'y passe en navigation privée, ni depuis votre réseau local. Si le serveur ne répond pas, la page se charge normalement.
+- Demande le serveur de synchronisation 0.5.24 et un compte dessus. Pas disponible sur Mac.
+
 ## 0.5.23 — 2026-12-24
 
 Sur Mac, TitanFox peut devenir le navigateur par défaut : les liens des autres applications s'y ouvrent.

@@ -131,11 +131,11 @@ jobs:
   # chargement, et ceux des publicités ne s'ouvrent pas.
   onglets:
     name: Onglets (${{ matrix.partie }})
-    needs: windows
+    needs: [windows, server]
     strategy:
       fail-fast: false
       matrix:
-        partie: [chargement, publicites, survol, cote-a-cote, lecture, traduction, mots-de-passe, assistant]
+        partie: [chargement, publicites, survol, cote-a-cote, lecture, traduction, mots-de-passe, assistant, optimisation]
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -144,8 +144,15 @@ jobs:
         with:
           name: TitanFox-windows-x64
           path: titanfox
+      - uses: actions/download-artifact@v4
+        if: matrix.partie == 'optimisation'
+        with:
+          name: titanfox-sync
+          path: serveur
       - name: Essai des onglets
         timeout-minutes: 12
+        env:
+          TITANFOX_SYNC_EXE: serveur/win-x64/titanfox-sync.exe
         run: node tools/bench/onglets.mjs titanfox/titanfox.exe ${{ matrix.partie }} essai-onglets
       - uses: actions/upload-artifact@v4
         if: always()

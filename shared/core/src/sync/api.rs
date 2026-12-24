@@ -90,6 +90,9 @@ pub struct Info {
     pub version: String,
     pub protocol: u32,
     pub registration: String,
+    /// Optimisation réseau disponible (serveur 0.5.24 ou plus récent, et activée).
+    #[serde(default)]
+    pub optimize: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]

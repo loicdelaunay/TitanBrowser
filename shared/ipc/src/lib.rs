@@ -236,6 +236,26 @@ impl Default for PrivacyConfig {
     }
 }
 
+/// Optimisation réseau : serveur qui réduit les images et les pages.
+#[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
+pub struct OptimizeConfig {
+    pub server: String,
+    pub token: String,
+    /// Qualité des images, de 10 à 90.
+    pub quality: u8,
+    /// Largeur au-delà de laquelle une image est réduite (0 : jamais).
+    pub max_width: u32,
+    /// Demander aussi les pages des sites sans cookie.
+    pub documents: bool,
+}
+
+/// Le jeton du compte ne doit pas finir dans un journal.
+impl std::fmt::Debug for OptimizeConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "OptimizeConfig({}, qualité {})", self.server, self.quality)
+    }
+}
+
 /// Réglages de performances du navigateur et du rendu des pages.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
@@ -541,6 +561,8 @@ pub enum ShellMsg {
     SetUserAgent(UserAgentConfig),
     /// Met à jour les réglages de performances du moteur.
     SetPerformance(PerformanceConfig),
+    /// Optimisation réseau : serveur à utiliser, ou `None` pour l'arrêter.
+    SetOptimize(Option<OptimizeConfig>),
     /// Met à jour le module Mode sombre automatique et la protection anti-flashs blancs.
     SetDarkMode(DarkModeConfig),
     /// Suspend immédiatement les onglets inactifs en arrière-plan pour libérer la RAM.
@@ -754,6 +776,9 @@ pub enum EngineMsg {
     /// navigation ; `host` : domaine de la dernière requête bloquée (absent
     /// quand le compteur est remis à zéro).
     BlockedCount { id: TabId, count: u32, host: Option<String> },
+    /// Optimisation réseau : octets que les sites auraient envoyés et octets
+    /// reçus depuis le dernier message, et raison d'un arrêt (nom stable).
+    OptimizeReport { original: u64, received: u64, trouble: Option<String> },
     /// Fenêtre ou onglet demandé par la page de l'onglet `id` et refusé ;
     /// `known` : son domaine est dans les listes (sinon, seulement suspect).
     WindowBlocked { id: TabId, url: String, known: bool },

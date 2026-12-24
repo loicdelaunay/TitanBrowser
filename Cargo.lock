@@ -7896,6 +7896,7 @@ dependencies = [
  "serde_json",
  "titanfox-host",
  "titanfox-ipc",
+ "titanfox-optimize",
  "titanfox-pages",
  "titanfox-translate",
  "ureq",

@@ -690,7 +690,7 @@ impl State {
             ShellMsg::SetOcclusion { .. } => {},
             // WebKit défile en douceur avec le système et dessine les SVG
             // correctement ; il ne signale pas ses requêtes à l'application.
-            ShellMsg::SetPopupPolicy { .. } | ShellMsg::SetSmoothScrolling { .. } | ShellMsg::SetCompatFixes { .. } | ShellMsg::SetNetworkCapture { .. } => {},
+            ShellMsg::SetOptimize(_) | ShellMsg::SetPopupPolicy { .. } | ShellMsg::SetSmoothScrolling { .. } | ShellMsg::SetCompatFixes { .. } | ShellMsg::SetNetworkCapture { .. } => {},
             // WebKit ne connaît pas le protocole DevTools de Chromium : le
             // serveur MCP passe par du JavaScript.
             ShellMsg::Cdp { request, .. } => {

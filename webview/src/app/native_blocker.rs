@@ -222,7 +222,7 @@ pub(super) fn add_request_filter(core: &ICoreWebView2, context: COREWEBVIEW2_WEB
     }
 }
 
-fn remove_request_filter(core: &ICoreWebView2, context: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) {
+pub(super) fn remove_request_filter(core: &ICoreWebView2, context: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) {
     let filter = HSTRING::from("*");
     // SAFETY: idem.
     let _ = unsafe {

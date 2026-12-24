@@ -7,6 +7,7 @@ description = "Processus moteur de TitanFox basé sur le WebView du système (We
 
 [dependencies]
 titanfox-ipc = { path = "../shared/ipc" }
+titanfox-optimize = { path = "../shared/optimize" }
 titanfox-pages = { path = "../shared/pages" }
 titanfox-translate = { path = "../shared/translate" }
 log = "0.4"

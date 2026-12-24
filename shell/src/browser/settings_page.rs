@@ -248,6 +248,7 @@ impl Browser {
                 blocks: vec![
                     self.performance_memory_block(&theme, window, cx),
                     self.performance_render_block(&theme, window, cx),
+                    self.optimize_block(&theme, cx),
                 ],
             },
             Category { title: "Synchronisation", icon: Icon::Cloud, blocks: self.sync_blocks(&theme, window, cx) },

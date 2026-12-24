@@ -29,6 +29,7 @@ mod sync_ui;
 mod tools;
 mod updates_page;
 mod hover_card;
+mod optimize;
 mod split;
 mod user_filters;
 mod windows_menu;
@@ -775,6 +776,8 @@ pub struct Browser {
     dark_mode_active_cache: bool,
     /// Économie de mémoire automatique en cours (batterie, économie d'énergie).
     pub(super) power_saving: Option<crate::platform::PowerSaving>,
+    /// Optimisation réseau : compte utilisé et raison d'un arrêt.
+    optimizing: optimize::Optimizing,
     /// Synchronisation : champs du compte, formulaire choisi, confirmation de suppression.
     sync_inputs: sync_ui::SyncInputs,
     /// Agent utilisateur personnalisé (réglages, moteur de rendu).
@@ -1116,6 +1119,7 @@ impl Browser {
             home,
             dark_mode_active_cache: false,
             power_saving: crate::platform::power_saving(),
+            optimizing: optimize::Optimizing::default(),
             sync_inputs,
             user_agent_input,
             sync_form: sync_ui::AccountForm::default(),
@@ -1414,6 +1418,11 @@ impl Browser {
     fn adopt_settings(&mut self, mut settings: Settings, window: &mut Window, cx: &mut Context<Self>) {
         // Compteur tenu par chaque fenêtre : le plus grand l'emporte.
         settings.total_ads_blocked = settings.total_ads_blocked.max(self.settings().total_ads_blocked);
+        // Idem pour les données économisées, sauf remise à zéro.
+        let (mine, theirs) = (&self.settings.settings.optimize, &mut settings.optimize);
+        if theirs.original_bytes != 0 && mine.original_bytes > theirs.original_bytes {
+            (theirs.original_bytes, theirs.received_bytes) = (mine.original_bytes, mine.received_bytes);
+        }
         if settings == self.settings.settings {
             return;
         }
@@ -1880,6 +1889,7 @@ impl Browser {
         self.send_privacy_settings();
         self.send_user_agent();
         self.send_performance_settings();
+        self.send_optimize_settings();
         self.send_dark_mode_settings();
         self.send_password_settings();
         if let Some(tab) = self.inspector.as_ref().map(|i| i.tab) {
@@ -2145,6 +2155,7 @@ impl Browser {
                 }
             },
             EngineMsg::Shortcut { shortcut } => self.on_shortcut(shortcut, window, cx),
+            EngineMsg::OptimizeReport { original, received, trouble } => self.on_optimize_report(original, received, trouble, cx),
             EngineMsg::BlockedCount { id, count, host } => {
                 if host.is_some() && !self.is_private() {
                     self.settings.settings.total_ads_blocked =

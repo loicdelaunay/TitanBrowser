@@ -91,6 +91,19 @@ pub enum Trouble {
     SignedOut,
 }
 
+impl Trouble {
+    /// Nom stable, compris par les interfaces.
+    pub fn name(self) -> &'static str {
+        match self {
+            Trouble::Unreachable => "unreachable",
+            Trouble::Unsupported => "unsupported",
+            Trouble::Disabled => "disabled",
+            Trouble::Quota => "quota",
+            Trouble::SignedOut => "signed_out",
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Body<'a> {
@@ -188,6 +201,13 @@ impl Optimizer {
     /// Économies depuis le dernier appel.
     pub fn take_savings(&self) -> Savings {
         Savings { original: self.original.swap(0, Ordering::Relaxed), received: self.received.swap(0, Ordering::Relaxed) }
+    }
+
+    /// Oublie les images gardées (« Effacer les données de navigation »).
+    pub fn clear_cache(&self) {
+        if let Some(cache) = &self.cache {
+            cache.clear();
+        }
     }
 
     /// Cette ressource vaut-elle d'être demandée au serveur ? Réponse
