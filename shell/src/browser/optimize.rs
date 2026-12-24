@@ -30,7 +30,7 @@ fn supported(engine: EngineKind) -> bool {
 fn trouble_text(trouble: &str) -> &'static str {
     match trouble {
         "unreachable" => "En pause : le serveur ne répond pas. Les pages se chargent en direct ; nouvel essai dans une minute.",
-        "unsupported" => "À l'arrêt : le serveur est trop ancien. Installez titanfox-sync 0.5.24 ou plus récent.",
+        "unsupported" => "À l'arrêt : le serveur est trop ancien. Installez titanfox-sync 0.5.23 ou plus récent.",
         "disabled" => "À l'arrêt : l'administrateur du serveur n'a pas activé cette fonction (« optimize » dans sa configuration).",
         "quota" => "En pause : le volume du jour est atteint sur le serveur.",
         "signed_out" => "À l'arrêt : cet appareil n'est plus connecté au serveur.",
