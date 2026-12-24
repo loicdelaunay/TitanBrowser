@@ -210,10 +210,19 @@ impl Optimizer {
         }
     }
 
-    /// Cette ressource vaut-elle d'être demandée au serveur ? Réponse
-    /// immédiate, à poser avant de retenir la requête du moteur.
+    /// Cette ressource vaut-elle d'être demandée au serveur, ou l'a-t-on déjà
+    /// gardée ? Réponse immédiate, à poser avant de retenir la requête du moteur.
     pub fn wants(&self, url: &str, kind: Kind) -> bool {
         let Some(config) = self.config.read().unwrap().clone() else { return false };
+        self.asks(&config, url, kind) || (kind == Kind::Image && self.kept(&config, url))
+    }
+
+    /// Image gardée : utilisable même quand le serveur ne répond plus.
+    fn kept(&self, config: &Config, url: &str) -> bool {
+        self.cache.as_ref().is_some_and(|cache| cache.contains(&Cache::key(url, config.quality, config.max_width)))
+    }
+
+    fn asks(&self, config: &Config, url: &str, kind: Kind) -> bool {
         if (kind == Kind::Document && !config.documents) || self.trouble().is_some() {
             return false;
         }
@@ -254,14 +263,14 @@ impl Optimizer {
     /// Demande au serveur et attend sa réponse.
     pub fn fetch(&self, kind: Kind, request: &Request) -> Option<Reply> {
         let config = self.config.read().unwrap().clone()?;
-        if !self.wants(&request.url, kind) {
-            return None;
-        }
         let key = (kind == Kind::Image).then(|| Cache::key(&request.url, config.quality, config.max_width));
         if let Some((cache, key)) = self.cache.as_ref().zip(key.as_ref())
             && let Some(reply) = cache.get(key).and_then(|frame| parse(&frame).ok()).map(|(reply, _)| reply)
         {
             return Some(reply);
+        }
+        if !self.asks(&config, &request.url, kind) {
+            return None;
         }
         let frame = match self.ask(&config, kind, request) {
             Ok(Answer::Frame(frame)) => frame,

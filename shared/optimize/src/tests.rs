@@ -74,6 +74,14 @@ fn an_image_is_asked_once_then_cached() {
     // Le serveur n'a qu'une réponse à donner : celle-ci vient du disque.
     assert_eq!(optimizer.fetch(Kind::Image, &request("https://exemple.fr/a.jpg")).unwrap(), reply);
     assert_eq!(optimizer.take_savings(), Savings::default());
+    // Serveur disparu : l'image gardée sert encore, les autres se chargent en direct.
+    for _ in 0..3 {
+        assert!(optimizer.fetch(Kind::Image, &request("https://exemple.fr/b.jpg")).is_none());
+    }
+    assert_eq!(optimizer.trouble(), Some(Trouble::Unreachable));
+    assert!(!optimizer.wants("https://exemple.fr/b.jpg", Kind::Image));
+    assert!(optimizer.wants("https://exemple.fr/a.jpg", Kind::Image));
+    assert_eq!(optimizer.fetch(Kind::Image, &request("https://exemple.fr/a.jpg")).unwrap(), reply);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

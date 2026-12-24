@@ -47,6 +47,10 @@ impl Cache {
         Some(content.split_off(8))
     }
 
+    pub(crate) fn contains(&self, key: &str) -> bool {
+        self.dir.join(key).is_file()
+    }
+
     pub(crate) fn put(&self, key: &str, frame: &[u8], headers: &[(String, String)]) {
         let Some(age) = lifetime(headers).filter(|_| frame.len() <= MAX_FILE) else { return };
         let content = [&(now() + age).to_be_bytes(), frame].concat();

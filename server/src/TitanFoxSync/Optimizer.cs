@@ -199,7 +199,10 @@ public sealed class Optimizer : IDisposable
                     continue;
                 }
                 // Session ou jeton de formulaire : la page n'est utile qu'avec son cookie.
-                if (kind == "document" && response.Headers.Contains("Set-Cookie"))
+                // Une image à ne pas garder qui en pose un est propre à la session
+                // (captcha) ; les réseaux de diffusion en posent aussi sur de simples photos.
+                if (response.Headers.Contains("Set-Cookie")
+                    && (kind == "document" || response.Headers.CacheControl is { NoStore: true } or { NoCache: true } or { Private: true }))
                 {
                     throw new DirectException("cookie");
                 }

@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Essai de TitanFox sur un appareil ou un émulateur Android (adb).
 
-    python3 android/essai/essai.py <apk> [dossier des captures]
+    python3 android/essai/essai.py <apk> [dossier des captures] [titanfox-sync]
 
 Les tests ordinaires ne font pas tourner la vraie WebView. Ici l'application
 est installée et ouvre de vraies pages : réseau local, site en http,
 certificat refusé, adresse introuvable, redirection vers un site en http, et
-page modifiée par un addon.
+page modifiée par un addon. Avec l'exécutable du serveur de synchronisation,
+essaie aussi l'optimisation réseau : un relais note ce que l'application demande.
 """
+import http.client
 import http.server
+import json
 import re
 import subprocess
 import sys
@@ -19,10 +22,27 @@ from pathlib import Path
 
 APK = sys.argv[1]
 OUT = Path(sys.argv[2] if len(sys.argv) > 2 else "essai-android")
+SYNC = sys.argv[3] if len(sys.argv) > 3 else None
 PACKAGE = "io.github.loicdelaunay.titanfox.debug"
 # L'ordinateur, vu de l'émulateur.
 LOCAL = "http://10.0.2.2:8123"
 CONTINUE = "Continuer quand même"
+# Relais entre l'application et le serveur de synchronisation, et ce qu'il a vu passer.
+RELAY = 8124
+SYNC_PORT = 8125
+asked = []
+relay_delay = 0.0
+IMAGES = "https://raw.githubusercontent.com/loicdelaunay/TitanBrowser/main/"
+PICTURES = [IMAGES + name for name in ("shell/assets/macos/TitanFox-1024.png", "docs/screenshots/panneau-telephone.webp", "docs/screenshots/cote-a-cote.webp")]
+AD = "https://securepubads.g.doubleclick.net/tag/essai.png"
+COUNT = """<script>
+const start = Date.now();
+const count = () => {
+  const shown = [...document.querySelectorAll('.photo')].filter((image) => image.complete && image.naturalWidth > 0);
+  document.querySelector('h1').textContent = `${shown.length} photos affichées`;
+};
+setInterval(count, 500);
+</script>"""
 
 
 def adb(*args, check=True, **options):
@@ -36,14 +56,63 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Location", "http://example.org/")
             self.end_headers()
             return
+        if self.path == "/script.js":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/javascript")
+            self.end_headers()
+            self.wfile.write(b"document.querySelector('h2').textContent = Date.now() - start < 6000 ? 'Script rapide' : `Script lent ${Date.now() - start}`;")
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.end_headers()
+        if self.path.startswith("/images"):
+            photos = "".join(f'<img class="photo" width="110" src="{url}">' for url in PICTURES)
+            self.wfile.write(f'<!doctype html><title>Images</title><h1>Images</h1>{photos}<img src="{AD}"><img src="/image-locale">{COUNT}'.encode())
+            return
+        if self.path.startswith("/lentes"):
+            photos = "".join(f'<img class="photo" width="40" src="{PICTURES[1]}?n={n}">' for n in range(40))
+            self.wfile.write(f'<!doctype html><title>Lentes</title><h1>Images</h1><h2>Script attendu</h2>{photos}{COUNT}<script src="/script.js" defer></script>'.encode())
+            return
         if self.path == "/redirection":
             # Comme les liens de Gemini : une page qui renvoie toute seule vers l'article.
             self.wfile.write(b"<!doctype html><title>Redirection</title><script>setTimeout(() => { location.href = '/article' }, 400)</script>")
             return
         self.wfile.write("<!doctype html><title>Essai</title><h1>Page locale affichée</h1>".encode())
+
+    def log_message(self, *_):
+        pass
+
+
+class Relay(http.server.BaseHTTPRequestHandler):
+    """Entre l'application et le vrai serveur : note les demandes d'optimisation."""
+
+    def forward(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        optimize = self.path == "/api/v1/optimize"
+        if optimize:
+            time.sleep(relay_delay)
+        connection = http.client.HTTPConnection("127.0.0.1", SYNC_PORT, timeout=60)
+        headers = {name: value for name, value in self.headers.items() if name.lower() in ("authorization", "content-type")}
+        try:
+            connection.request(self.command, self.path, body or None, headers)
+            reply = connection.getresponse()
+            content = reply.read()
+        except OSError:
+            # Serveur éteint : la connexion se coupe, sans réponse.
+            self.close_connection = True
+            return
+        if optimize:
+            asked.append({**json.loads(body), "status": reply.status, "received": len(content), "cookie": self.headers.get("Cookie")})
+        self.send_response(reply.status)
+        for name in ("Content-Type", "X-TitanFox-Direct"):
+            if value := reply.getheader(name):
+                self.send_header(name, value)
+        if reply.status != 204:
+            self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+        self.wfile.write(content)
+
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = forward
 
     def log_message(self, *_):
         pass
@@ -175,6 +244,47 @@ def addon_changes_the_page():
     shot("addon")
 
 
+def sync_account():
+    adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/io.github.loicdelaunay.titanfox.essai.AccountActivity", "-d", f"http://10.0.2.2:{RELAY}")
+    wait("Compte prêt", 60)
+    adb("shell", "input", "keyevent", "BACK")
+
+
+def optimized_images():
+    open_url(f"{LOCAL}/images")
+    wait("3 photos affichées")
+    shot("optimisation")
+    served = [request for request in asked if request["status"] == 200]
+    assert sorted(request["url"] for request in served) == sorted(PICTURES), f"demandes : {asked}"
+    assert len(asked) == len(served), f"ni la publicité ni l'image locale ne devaient être demandées : {asked}"
+    assert not any(request["cookie"] for request in asked), "cookie envoyé au serveur"
+    print(f"       {sum(request['received'] for request in served) // 1024} Ko reçus", flush=True)
+
+
+def many_slow_images():
+    """Beaucoup d'images qui attendent : le reste de la page, et la suivante, passent quand même."""
+    global relay_delay
+    relay_delay = 3.0
+    open_url(f"{LOCAL}/lentes")
+    wait("Script rapide")
+    wait("40 photos affichées", 90)
+    print(f"       {sum('?n=' in request['url'] for request in asked)} des 40 images demandées au serveur", flush=True)
+    open_url(f"{LOCAL}/lentes?quittee")
+    time.sleep(1)
+    start = time.time()
+    open_url(f"{LOCAL}/apres-lentes")
+    wait("Page locale affichée", 30)
+    print(f"       page suivante après {time.time() - start:.0f} s", flush=True)
+    relay_delay = 0.0
+
+
+def without_the_server():
+    sync_server.terminate()
+    sync_server.wait(20)
+    open_url(f"{LOCAL}/images?eteint")
+    wait("3 photos affichées")
+
+
 def back_to_the_other_app(button):
     adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/io.github.loicdelaunay.titanfox.essai.CallerActivity", "-d", f"{LOCAL}/redirection")
     wait("Autre application")
@@ -239,14 +349,34 @@ def shot(name):
     (OUT / f"{name}.png").write_bytes(adb("exec-out", "screencap", "-p").stdout)
 
 
+def start_sync_server():
+    """Le vrai serveur, avec une base neuve."""
+    home = OUT / "serveur"
+    home.mkdir(parents=True, exist_ok=True)
+    config = home / "titanfox-sync.json"
+    config.write_text(json.dumps({"urls": [f"http://127.0.0.1:{SYNC_PORT}"], "registration": "open", "optimize": {"mode": "on"}}))
+    Path(SYNC).chmod(0o755)
+    process = subprocess.Popen([str(Path(SYNC).resolve()), "--config", str(config.resolve())])
+    threading.Thread(target=http.server.ThreadingHTTPServer(("0.0.0.0", RELAY), Relay).serve_forever, daemon=True).start()
+    return process
+
+
+sync_server = None
+
+
 def main():
+    global sync_server
     server = http.server.ThreadingHTTPServer(("0.0.0.0", 8123), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     adb("install", "-r", "-g", APK)
     install_addon()
     adb("logcat", "-c", check=False)
     failures = 0
-    for step in (local_network, back_after_a_link, back_after_a_link_with_result, insecure_site, accepted_site_opens_again, redirect_to_http, bad_certificate, unknown_site, page_after_an_error, addon_changes_the_page):
+    optimize_steps = ()
+    if SYNC:
+        sync_server = start_sync_server()
+        optimize_steps = (sync_account, optimized_images, many_slow_images, without_the_server)
+    for step in (local_network, back_after_a_link, back_after_a_link_with_result, insecure_site, accepted_site_opens_again, redirect_to_http, bad_certificate, unknown_site, page_after_an_error, addon_changes_the_page, *optimize_steps):
         start = time.time()
         try:
             step()

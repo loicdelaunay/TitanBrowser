@@ -46,6 +46,12 @@ public class OptimizeTests
                 context.Response.Headers.SetCookie = "suivi=1";
                 return Results.Bytes(Photo(800, 600), "image/png");
             });
+            app.MapGet("/captcha.png", (HttpContext context) =>
+            {
+                context.Response.Headers.CacheControl = "no-store";
+                context.Response.Headers.SetCookie = "defi=1";
+                return Results.Bytes(Photo(200, 80), "image/png");
+            });
             app.MapGet("/icone.png", () => Results.Bytes(Photo(4, 4), "image/png"));
             app.MapGet("/prive.png", () => Results.Content("<h1>Connexion</h1>", "text/html"));
             app.MapGet("/page", (HttpContext context) =>
@@ -220,6 +226,7 @@ public class OptimizeTests
         await Direct(await Ask(server, token, site.Url + "/boucle", "image"), "redirect");
         await Direct(await Ask(server, token, site.Url + "/connexion", "document"), "cookie");
         await Direct(await Ask(server, token, site.Url + "/formulaire", "document"), "cookie");
+        await Direct(await Ask(server, token, site.Url + "/captcha.png", "image"), "cookie");
         await Direct(await Ask(server, token, site.Url + "/geant.css", "style"), "too_large");
         await Direct(await Ask(server, token, site.Url + "/bombe.css", "style"), "too_large");
         await Direct(await Ask(server, token, "http://127.0.0.1:1/x.png", "image"), "unreachable");

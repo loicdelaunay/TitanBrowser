@@ -241,5 +241,6 @@ Réponses :
 
 Le serveur n'envoie jamais de cookie, et refuse les adresses qui ne sont pas
 publiques. Une page qui pose un cookie se charge en direct (`cookie`) : son
-formulaire de connexion en a souvent besoin. Pour les images, `Set-Cookie` est
-simplement retiré.
+formulaire de connexion en a souvent besoin. Même chose pour une
+image à ne pas garder (`no-store`, `no-cache`, `private`), comme un captcha ;
+pour les autres, `Set-Cookie` est simplement retiré.

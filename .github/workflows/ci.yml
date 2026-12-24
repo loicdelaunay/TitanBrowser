@@ -230,6 +230,7 @@ jobs:
   # table et livre).
   android:
     name: Android
+    needs: server
     if: contains(github.event.head_commit.message, '[android]') || inputs.android
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -275,6 +276,11 @@ jobs:
             android/app/src/test/snapshots/*.png
           if-no-files-found: error
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: titanfox-sync
+          path: serveur
+
       # Les tests ne font pas tourner la vraie WebView : l'application est
       # installée sur un téléphone émulé et ouvre de vraies pages.
       - name: Accélération de l'émulateur
@@ -290,7 +296,7 @@ jobs:
           arch: x86_64
           profile: pixel_7
           disable-animations: true
-          script: python3 android/essai/essai.py "$(ls android/app/build/outputs/apk/debug/*.apk | head -1)" essai-android
+          script: python3 android/essai/essai.py "$(ls android/app/build/outputs/apk/debug/*.apk | head -1)" essai-android serveur/linux-x64/titanfox-sync
       - uses: actions/upload-artifact@v4
         if: always()
         with:
