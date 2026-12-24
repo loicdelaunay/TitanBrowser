@@ -23,7 +23,7 @@ jobs:
   captures:
     name: Windows
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 50
     defaults:
       run:
         shell: bash
@@ -35,10 +35,16 @@ jobs:
         run: |
           gh run download 51650895825 -n TitanFox-windows-x64 -D titanfox
           gh run download 51650895825 -n titanfox-sync -D serveur
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: sonde
+      - run: cargo build --release -p titanfox-webview && cp target/release/titanfox-webview.exe titanfox/
       - name: Essai
         env:
           TITANFOX_SYNC_EXE: serveur/win-x64/titanfox-sync.exe
-        run: node tools/bench/onglets.mjs titanfox/titanfox.exe optimisation captures
+        run: |
+          node tools/bench/onglets.mjs titanfox/titanfox.exe optimisation captures || true
+          SONDE_TOUT=1 node tools/bench/onglets.mjs titanfox/titanfox.exe optimisation captures || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:

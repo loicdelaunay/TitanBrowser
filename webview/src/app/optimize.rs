@@ -51,7 +51,8 @@ impl Optimizing {
 /// bloqueur intégré au moteur, seules les pages y passent d'ordinaire.
 pub(super) fn watch_images(core: &ICoreWebView2, watch: bool) {
     if watch {
-        let _ = native_blocker::add_request_filter(core, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE);
+        let context = if std::env::var_os("SONDE_TOUT").is_some() { COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL } else { COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE };
+        let _ = native_blocker::add_request_filter(core, context);
     } else {
         native_blocker::remove_request_filter(core, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE);
     }
@@ -82,6 +83,7 @@ impl Shared {
             Some(take_pwstr(value)).filter(|value| !value.is_empty())
         };
         // Morceau d'un fichier, ou rechargement forcé (Ctrl+F5) : en direct.
+        eprintln!("SONDE demande {url} range={:?} cache={:?} origin={:?}", header("Range"), header("Cache-Control"), header("Origin"));
         if header("Range").is_some() || header("Cache-Control").is_some_and(|control| control.contains("no-cache")) {
             return;
         }

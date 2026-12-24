@@ -423,7 +423,7 @@ try {
 }
 for (const file of ['shell.log', 'webview.log']) {
   console.log(`--- ${file}`);
-  try { console.log(fs.readFileSync(path.join(dir, 'logs', file), 'utf8').slice(-9000)); } catch (error) { console.log(error.message); }
+  try { console.log(fs.readFileSync(path.join(dir, 'logs', file), 'utf8').slice(0, 60000)); } catch (error) { console.log(error.message); }
 }
 try { execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch {}
 server.close();

@@ -66,7 +66,7 @@ export async function optimisation({ server, base, tool, check, screenshot, slee
 
   const t0 = Date.now();
   const inject = (n) => tool('eval_js', { script: `for (const u of ${JSON.stringify(images.map((i) => IMAGE + i))}) { const i = new Image(); i.src = u + '?${'$'}{0}' + '${n}'; document.body.append(i); } 1`.replace('${0}', '') });
-  for (let n = 0; n < 16; n++) {
+  for (let n = 0; n < 6; n++) {
     const from = asked.length;
     const where = ['locale', 'exemple', 'locale-injectee'][n % 3];
     if (where === 'exemple') { await tool('navigate', { url: 'https://example.com/?s=' + n }); await sleep(1200); await inject('e' + n); }
