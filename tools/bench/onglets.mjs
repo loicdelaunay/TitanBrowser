@@ -77,7 +77,7 @@ const server = http.createServer(async (req, res) => {
     const paragraph = 'Les randonneurs retrouvent ce matin les douze kilomètres du sentier, refait à neuf par une équipe de bénévoles qui y a passé deux étés entiers, malgré la pluie et le vent. ';
     return res.end(`<!doctype html><html lang="fr"><title>Le sentier des crêtes</title><nav>Accueil Sports Culture</nav><article><h1>Le sentier des crêtes rouvre</h1>${`<p>${paragraph.repeat(4)}</p>`.repeat(6)}</article><footer>Mentions</footer>`);
   }
-  if (url.pathname === '/images') return res.end(imagesPage(IMAGES));
+  if (url.pathname === '/photos') return res.end(imagesPage(IMAGES));
   const scene = scenes[url.pathname.slice(1)];
   if (scene) return res.end(`<!doctype html><title>${url.pathname}</title><style>body,html{margin:0;height:100%}body>*{position:fixed;inset:0;width:100%;height:100%;border:0;font-size:40px;background:#dde}</style>${scene(`http://autre.localhost:${server.address().port}`, `http://pub.localhost:${server.address().port}`)}`);
   res.end(`<!doctype html><title>Page ${url.pathname}</title><h1>${url.pathname}</h1><img src="/image${url.pathname}?ms=${wait}">`);

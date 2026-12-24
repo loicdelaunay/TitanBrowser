@@ -62,9 +62,9 @@ export async function optimisation({ server, base, tool, check, screenshot, slee
   const { asked } = server;
   const state = () => tool('eval_js', { script: `JSON.stringify([...document.images].map((i) => [i.src.split('/').pop(), i.complete, i.naturalWidth]))` })
     .then((value) => (typeof value === 'string' ? JSON.parse(value) : value));
-  const loaded = async (count) => { for (let i = 0; i < 30; i++) { const list = await state(); if (list.slice(0, count).every(([, done, width]) => done && width > 0)) return true; await sleep(500); } return false; };
+  const loaded = async (count) => { for (let i = 0; i < 30; i++) { const list = await state(); if (list.length >= count && list.slice(0, count).every(([, done, width]) => done && width > 0)) return true; await sleep(500); } return false; };
 
-  await tool('navigate', { url: `${base}/images` });
+  await tool('navigate', { url: `${base}/photos` });
   check('les images réduites s\'affichent', await loaded(images.length), await state());
   screenshot('optimisation');
   const mine = asked.filter(({ url, status }) => url.startsWith(IMAGE) && status === 200);
@@ -75,7 +75,7 @@ export async function optimisation({ server, base, tool, check, screenshot, slee
   check('ni publicité ni adresse locale demandée', asked.every(({ url }) => !url.includes('doubleclick') && !url.includes('127.0.0.1')), asked);
 
   const before = asked.length;
-  await tool('navigate', { url: `${base}/images?encore` });
+  await tool('navigate', { url: `${base}/photos?encore` });
   check('deuxième visite affichée', await loaded(images.length), await state());
   check('deuxième visite sans rien retélécharger', asked.length === before, asked.slice(before));
 
@@ -101,6 +101,6 @@ export async function optimisation({ server, base, tool, check, screenshot, slee
 
   // Serveur éteint : tout continue en direct.
   server.stop();
-  await tool('navigate', { url: `${base}/images?sans-serveur&t=1` });
+  await tool('navigate', { url: `${base}/photos?sans-serveur&t=1` });
   check('serveur éteint : les images se chargent en direct', await loaded(images.length), await state());
 }
