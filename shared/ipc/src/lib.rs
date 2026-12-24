@@ -562,7 +562,7 @@ pub enum ShellMsg {
     /// Met à jour les réglages de performances du moteur.
     SetPerformance(PerformanceConfig),
     /// Optimisation réseau : serveur à utiliser, ou `None` pour l'arrêter.
-    SetOptimize(Option<OptimizeConfig>),
+    SetOptimize { config: Option<OptimizeConfig> },
     /// Met à jour le module Mode sombre automatique et la protection anti-flashs blancs.
     SetDarkMode(DarkModeConfig),
     /// Suspend immédiatement les onglets inactifs en arrière-plan pour libérer la RAM.
@@ -934,10 +934,11 @@ pub enum EngineMsg {
     PasswordMessage { id: TabId, source: String, body: Secret },
 }
 
-/// Écrit un message sur une ligne et vide le tampon.
+/// Écrit un message sur une ligne et vide le tampon. Un message impossible à
+/// écrire en JSON (`InvalidInput`) n'a rien envoyé : la connexion reste bonne.
 pub fn write_msg<W: Write, T: Serialize>(writer: &mut W, msg: &T) -> io::Result<()> {
     // Effacée après l'envoi : un message peut porter un mot de passe.
-    let mut line = Zeroizing::new(serde_json::to_vec(msg).map_err(io::Error::other)?);
+    let mut line = Zeroizing::new(serde_json::to_vec(msg).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?);
     line.push(b'\n');
     writer.write_all(&line)?;
     writer.flush()
@@ -984,6 +985,17 @@ mod tests {
             assert_eq!(read_msg::<_, ShellMsg>(&mut reader).unwrap().as_ref(), Some(m));
         }
         assert_eq!(read_msg::<_, ShellMsg>(&mut reader).unwrap(), None);
+    }
+
+    #[test]
+    fn network_optimisation_round_trips_on_and_off() {
+        let config = OptimizeConfig { server: "https://sync.exemple.fr".into(), token: "secret".into(), quality: 60, max_width: 0, documents: true };
+        assert!(!format!("{config:?}").contains("secret"));
+        for msg in [ShellMsg::SetOptimize { config: Some(config) }, ShellMsg::SetOptimize { config: None }] {
+            let mut buf = Vec::new();
+            write_msg(&mut buf, &msg).unwrap();
+            assert_eq!(read_msg::<_, ShellMsg>(&mut io::BufReader::new(&buf[..])).unwrap(), Some(msg));
+        }
     }
 
     #[test]

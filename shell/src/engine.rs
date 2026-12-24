@@ -275,8 +275,12 @@ fn serve(
                 let mut writer = BufWriter::new(write_half);
                 for msg in outgoing {
                     let last = matches!(msg, ShellMsg::Shutdown);
-                    if write_msg(&mut writer, &msg).is_err() || last {
-                        break;
+                    match write_msg(&mut writer, &msg) {
+                        // Un message mal formé est perdu, pas tous les suivants.
+                        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => log::error!("message au moteur : {error}"),
+                        Err(_) => break,
+                        Ok(()) if last => break,
+                        Ok(()) => {},
                     }
                 }
             });

@@ -598,7 +598,7 @@ impl Engine {
             | ShellMsg::SetBeside { .. }
             | ShellMsg::SetPerformance(_)
             // Servo ne laisse pas répondre à la place d'un site.
-            | ShellMsg::SetOptimize(_)
+            | ShellMsg::SetOptimize { .. }
             | ShellMsg::SetDarkMode(_)
             | ShellMsg::SuspendBackgroundTabs
             | ShellMsg::SetKeepAwake { .. }

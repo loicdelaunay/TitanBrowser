@@ -4016,7 +4016,7 @@ impl Engine {
                     }
                 }
             },
-            ShellMsg::SetOptimize(config) => self.set_optimize(config),
+            ShellMsg::SetOptimize { config } => self.set_optimize(config),
             ShellMsg::SetDarkMode(dark) => {
                 if *self.shared.dark_mode.borrow() != dark {
                     *self.shared.dark_mode.borrow_mut() = dark;

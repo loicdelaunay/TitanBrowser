@@ -67,13 +67,14 @@ impl Browser {
         let credentials = active.then(|| account::load(&self.profile.data_dir)).flatten();
         self.optimizing.token = credentials.as_ref().map(|credentials| credentials.token.clone());
         self.optimizing.trouble = None;
-        self.send(ShellMsg::SetOptimize(credentials.map(|credentials| OptimizeConfig {
+        let config = credentials.map(|credentials| OptimizeConfig {
             server: credentials.server,
             token: credentials.token,
             quality,
             max_width,
             documents,
-        })));
+        });
+        self.send(ShellMsg::SetOptimize { config });
     }
 
     pub(super) fn on_optimize_report(&mut self, original: u64, received: u64, trouble: Option<String>, cx: &mut Context<Self>) {
