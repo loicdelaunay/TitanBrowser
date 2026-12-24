@@ -12,7 +12,7 @@ export const IMAGE = 'https://raw.githubusercontent.com/loicdelaunay/TitanBrowse
 const AD = 'https://securepubads.g.doubleclick.net/tag/essai.png';
 
 /** Page locale : le serveur ne doit connaître ni son adresse, ni la publicité. */
-export const page = (images) => `<!doctype html><title>Images</title>${images.map((name) => `<img width="400" src="${IMAGE}${name}">`).join('')}<img src="${AD}"><img src="/image/locale">`;
+export const page = (images, q = '') => `<!doctype html><title>Images</title>${images.map((name) => `<img width="400" src="${IMAGE}${name}${q}">`).join('')}<img src="${AD}"><img src="/image/locale">`;
 
 /** Lance le serveur et le relais, crée le compte et connecte le profil `dir`. */
 export async function connect(exe, dir) {
@@ -64,6 +64,18 @@ export async function optimisation({ server, base, tool, check, screenshot, slee
     .then((value) => (typeof value === 'string' ? JSON.parse(value) : value));
   const loaded = async (count) => { for (let i = 0; i < 30; i++) { const list = await state(); if (list.slice(0, count).every(([, done, width]) => done && width > 0)) return true; await sleep(500); } return false; };
 
+  const t0 = Date.now();
+  const inject = (n) => tool('eval_js', { script: `for (const u of ${JSON.stringify(images.map((i) => IMAGE + i))}) { const i = new Image(); i.src = u + '?${'$'}{0}' + '${n}'; document.body.append(i); } 1`.replace('${0}', '') });
+  for (let n = 0; n < 16; n++) {
+    const from = asked.length;
+    const where = ['locale', 'exemple', 'locale-injectee'][n % 3];
+    if (where === 'exemple') { await tool('navigate', { url: 'https://example.com/?s=' + n }); await sleep(1200); await inject('e' + n); }
+    else if (where === 'locale') await tool('navigate', { url: `${base}/images?n=${n}` });
+    else { await tool('navigate', { url: `${base}/vide` }); await sleep(700); await inject('l' + n); }
+    await sleep(3500);
+    const got = asked.slice(from).filter(({ kind }) => kind === 'image').map(({ status, direct }) => status + (direct ?? ''));
+    console.log(`       ${((Date.now() - t0) / 1000).toFixed(0)} s, ${where} : ${got.length} image(s) demandée(s) ${got}`);
+  }
   await tool('navigate', { url: `${base}/images` });
   check('les images réduites s\'affichent', await loaded(images.length), await state());
   screenshot('optimisation');
