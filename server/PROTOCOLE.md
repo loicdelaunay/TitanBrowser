@@ -75,7 +75,7 @@ Notations : `HKDF(clé, info)` = HKDF-SHA256 sans sel, 32 octets ;
 ### 3.1 `GET /api/v1/info`
 
 ```json
-{ "name": "Serveur de la maison", "version": "0.4.3", "protocol": 1, "registration": "invite" }
+{ "name": "Serveur de la maison", "version": "0.4.3", "protocol": 1, "registration": "invite", "optimize": true }
 ```
 
 `registration` : `open` (création libre), `invite` (code d'invitation exigé)
@@ -212,3 +212,32 @@ Le contenu ci-dessous est le JSON chiffré ; le serveur ne le connaît pas.
 
 En cas d'écritures concurrentes, la dernière révision l'emporte, sauf pour
 `mirror`, que le navigateur fusionne puis réécrit avec `ifRevision`.
+
+## Optimisation réseau
+
+`POST /api/v1/optimize` (appareil connecté). Disponible si `optimize` vaut
+`true` dans `/api/v1/info` ; absent sur les serveurs antérieurs à la 0.5.24.
+
+```json
+{ "url": "https://exemple.fr/photo.jpg", "kind": "image", "userAgent": "…", "acceptLanguage": "fr",
+  "referer": "https://exemple.fr/", "origin": null, "quality": 50, "maxWidth": 0 }
+```
+
+- `kind` : `image`, `document`, `style` ou `script`. TitanFox ne demande que les
+  deux premiers : les sites compressent déjà bien les autres.
+- `quality` : 10 à 90 ; `maxWidth` : largeur au-delà de laquelle une image est
+  réduite (0 : dimensions gardées).
+
+Réponses :
+
+- `200`, type `application/vnd.titanfox.optimized` : un octet (`1` si toute la
+  suite est en Brotli, sinon `0`), la taille de l'en-tête sur quatre octets
+  (gros-boutiste), l'en-tête JSON, puis le contenu décompressé.
+  En-tête : `{ "status": 200, "headers": [["Content-Type", "image/webp"], …], "originalSize": 81234, "location": null }`.
+  Pour une page redirigée, `status` vaut 301 à 308 et `location` l'adresse à suivre.
+- `204` et `X-TitanFox-Direct: <raison>` : à charger en direct (connexion
+  requise, site injoignable, ressource trop grosse…).
+- `403 optimize_disabled`, `429 quota_exceeded` : optimisation à suspendre.
+
+Le serveur n'envoie jamais de cookie, retire `Set-Cookie` des réponses et
+refuse les adresses qui ne sont pas publiques.
