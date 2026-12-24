@@ -53,7 +53,7 @@ export async function connect(exe, dir) {
   }
   // Même coffre que TitanFox : DPAPI, lié à la session Windows.
   const plain = path.join(home, 'compte.json');
-  fs.writeFileSync(plain, JSON.stringify({ server: `http://127.0.0.1:${RELAY}`, login: 'essai@exemple.fr', account_id: account.accountId, device_id: account.deviceId, token: account.token, master: random(32) }));
+  fs.writeFileSync(plain, JSON.stringify({ server: `http://127.0.0.1:${RELAY}`, login: 'essai@exemple.fr', accountId: account.accountId, deviceId: account.deviceId, token: account.token, master: random(32) }));
   execFileSync('powershell', ['-NoProfile', '-Command', `Add-Type -AssemblyName System.Security; [IO.File]::WriteAllBytes('${path.join(dir, 'sync-account.bin')}', [Security.Cryptography.ProtectedData]::Protect([IO.File]::ReadAllBytes('${plain}'), $null, 'CurrentUser'))`]);
   return { asked, stop: () => { child.kill(); relay.close(); relay.closeAllConnections(); } };
 }
