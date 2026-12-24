@@ -23,10 +23,12 @@ uniffi::setup_scaffolding!();
 
 mod addons;
 mod downloads;
+mod optimize;
 mod pages;
 mod theme;
 pub use addons::*;
 pub use downloads::*;
+pub use optimize::*;
 pub use pages::*;
 pub use theme::{Palette, palette};
 
