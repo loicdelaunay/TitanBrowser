@@ -13,7 +13,7 @@ public sealed record DeviceInfo(string? Name, string? Platform);
 
 public sealed record RecoveryKeys(byte[]? AuthKey, byte[]? WrappedKey);
 
-/// <summary><c>Optimize</c> : l'optimisation réseau est disponible (PROTOCOLE.md, § 5).</summary>
+/// <summary><c>Optimize</c> : l'optimisation réseau est disponible (PROTOCOLE.md, § 7).</summary>
 public sealed record InfoResponse(string Name, string Version, int Protocol, string Registration, bool Optimize);
 
 /// <summary>Ressource à télécharger et à réduire pour un appareil mal connecté.</summary>

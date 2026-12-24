@@ -213,7 +213,7 @@ Le contenu ci-dessous est le JSON chiffré ; le serveur ne le connaît pas.
 En cas d'écritures concurrentes, la dernière révision l'emporte, sauf pour
 `mirror`, que le navigateur fusionne puis réécrit avec `ifRevision`.
 
-## Optimisation réseau
+## 7. Optimisation réseau
 
 `POST /api/v1/optimize` (appareil connecté). Disponible si `optimize` vaut
 `true` dans `/api/v1/info` ; absent sur les serveurs antérieurs à la 0.5.24.
@@ -239,5 +239,7 @@ Réponses :
   requise, site injoignable, ressource trop grosse…).
 - `403 optimize_disabled`, `429 quota_exceeded` : optimisation à suspendre.
 
-Le serveur n'envoie jamais de cookie, retire `Set-Cookie` des réponses et
-refuse les adresses qui ne sont pas publiques.
+Le serveur n'envoie jamais de cookie, et refuse les adresses qui ne sont pas
+publiques. Une page qui pose un cookie se charge en direct (`cookie`) : son
+formulaire de connexion en a souvent besoin. Pour les images, `Set-Cookie` est
+simplement retiré.

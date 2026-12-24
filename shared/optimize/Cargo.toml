@@ -1,0 +1,16 @@
+[package]
+name = "titanfox-optimize"
+version = "0.5.24"
+edition = "2024"
+license = "MPL-2.0"
+description = "Optimisation réseau de TitanFox : images et pages réduites par le serveur de synchronisation. Le même code sur Windows et Android."
+
+[dependencies]
+anyhow = "1"
+brotli-decompressor = "5"
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
+url = "2"

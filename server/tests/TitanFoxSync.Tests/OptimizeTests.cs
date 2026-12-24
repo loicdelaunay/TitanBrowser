@@ -51,7 +51,6 @@ public class OptimizeTests
             app.MapGet("/page", (HttpContext context) =>
             {
                 context.Response.Headers.ContentSecurityPolicy = "default-src 'self'";
-                context.Response.Headers.SetCookie = "session=secret";
                 return Results.Content(Page, "text/html; charset=utf-8");
             });
             app.MapGet("/style.css", (HttpContext context) =>
@@ -67,6 +66,11 @@ public class OptimizeTests
             app.MapGet("/ancienne", () => Results.Redirect("/page"));
             app.MapGet("/image-deplacee", () => Results.Redirect("/photo.png"));
             app.MapGet("/boucle", () => Results.Redirect("/boucle"));
+            app.MapGet("/formulaire", (HttpContext context) =>
+            {
+                context.Response.Headers.SetCookie = "jeton=secret";
+                return Results.Content(Page, "text/html");
+            });
             app.MapGet("/connexion", (HttpContext context) =>
             {
                 context.Response.Headers.SetCookie = "etape=1";
@@ -211,10 +215,11 @@ public class OptimizeTests
         await using var server = await Server();
         var token = (await server.Register()).Token;
         await Direct(await Ask(server, token, site.Url + "/prive.png", "image"), "not_image");
-        await Direct(await Ask(server, token, site.Url + "/photo.png", "document"), "not_html");
+        await Direct(await Ask(server, token, site.Url + "/icone.png", "document"), "not_html");
         await Direct(await Ask(server, token, site.Url + "/absente.png", "image"), "status");
         await Direct(await Ask(server, token, site.Url + "/boucle", "image"), "redirect");
         await Direct(await Ask(server, token, site.Url + "/connexion", "document"), "cookie");
+        await Direct(await Ask(server, token, site.Url + "/formulaire", "document"), "cookie");
         await Direct(await Ask(server, token, site.Url + "/geant.css", "style"), "too_large");
         await Direct(await Ask(server, token, site.Url + "/bombe.css", "style"), "too_large");
         await Direct(await Ask(server, token, "http://127.0.0.1:1/x.png", "image"), "unreachable");

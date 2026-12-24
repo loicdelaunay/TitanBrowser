@@ -10,7 +10,7 @@ using SkiaSharp;
 namespace TitanFoxSync;
 
 /// <summary>
-/// Optimisation réseau (PROTOCOLE.md, § 5) : télécharge une ressource publique à
+/// Optimisation réseau (PROTOCOLE.md, § 7) : télécharge une ressource publique à
 /// la place d'un appareil mal connecté, réduit les images et compresse le reste.
 /// Aucun cookie ne passe par ici, rien n'est gardé ni journalisé. Dès qu'une
 /// ressource ne s'y prête pas, la réponse est « à charger en direct » (HTTP 204).
@@ -197,6 +197,11 @@ public sealed class Optimizer : IDisposable
                     response.Dispose();
                     uri = target;
                     continue;
+                }
+                // Session ou jeton de formulaire : la page n'est utile qu'avec son cookie.
+                if (kind == "document" && response.Headers.Contains("Set-Cookie"))
+                {
+                    throw new DirectException("cookie");
                 }
                 if (response.StatusCode != HttpStatusCode.OK)
                 {
