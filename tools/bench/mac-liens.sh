@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Essai sous un vrai macOS : TitanFox reçoit les liens des autres applications,
+# qu'il soit fermé ou déjà ouvert, et figure parmi les navigateurs du système.
+# Utilisation : mac-liens.sh <TitanFox.app> <dossier des captures>
+set -uo pipefail
+app="$(cd "$1" && pwd)"
+out="$2"
+mkdir -p "$out"
+data="$HOME/Library/Application Support/TitanFox"
+if [ -e "$data" ]; then echo "profil déjà présent dans $data : essai annulé"; exit 1; fi
+mkdir -p "$data"
+echo '{"mcp_enabled": true, "mcp_notice": false, "check_updates": false, "addons_auto_update": false, "background_prompt_done": true, "restore_session": false}' > "$data/settings.json"
+
+site="$(mktemp -d)"
+for page in froid chaud fichier; do echo "<!doctype html><meta charset=utf-8><title>Page $page</title><h1>Page $page</h1>" > "$site/$page.html"; done
+(cd "$site" && exec python3 -u -m http.server 8123 --bind 127.0.0.1) > "$out/serveur.log" 2>&1 &
+server=$!
+failures=0
+check() { if [ "$2" = 0 ]; then echo "ok     $1"; else echo "ÉCHEC  $1"; failures=$((failures + 1)); fi; }
+# Attend au plus $1 secondes que la commande réussisse.
+wait_for() { local limit=$1; shift; for _ in $(seq "$limit"); do "$@" > /dev/null 2>&1 && return 0; sleep 1; done; return 1; }
+asked() { grep -q "GET /$1.html" "$out/serveur.log"; }
+# Titres et adresses des onglets, par le serveur MCP de TitanFox.
+pages() {
+  curl -s -m 10 -H "Authorization: Bearer $(cat "$data/mcp-token")" -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_pages","arguments":{}}}' http://127.0.0.1:47800/mcp
+}
+shown() { pages | grep -q "$1"; }
+
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app"
+cat > "$site/navigateurs.swift" <<'SWIFT'
+import AppKit
+for app in NSWorkspace.shared.urlsForApplications(toOpen: URL(string: "https://exemple.fr/")!) { print(app.path) }
+SWIFT
+swift "$site/navigateurs.swift" > "$out/navigateurs.txt" 2>&1
+grep -q "TitanFox.app" "$out/navigateurs.txt"; check "macOS compte TitanFox parmi les navigateurs" $?
+
+open -a "$app" "http://127.0.0.1:8123/froid.html"
+wait_for 60 asked froid; check "fermé : le lien lance TitanFox et s'ouvre" $?
+wait_for 20 shown "8123/froid.html"; check "fermé : le lien est dans un onglet" $?
+screencapture -x "$out/froid.png"
+open -a "$app" "http://127.0.0.1:8123/chaud.html"
+wait_for 30 asked chaud; check "ouvert : le lien s'ouvre" $?
+wait_for 20 shown "8123/chaud.html"; check "ouvert : le lien est dans un onglet" $?
+open -a "$app" "$site/fichier.html"
+wait_for 20 shown "fichier.html"; check "une page de l'ordinateur s'ouvre" $?
+sleep 2
+screencapture -x "$out/chaud.png"
+pages > "$out/pages.json"; cat "$out/pages.json"; echo
+[ "$(pages | grep -o "8123/froid.html" | wc -l | tr -d ' ')" = 1 ]; check "aucun lien ouvert deux fois" $?
+[ "$(pgrep -x titanfox | wc -l | tr -d ' ')" = 1 ]; check "un seul TitanFox tourne" $?
+
+pkill -x titanfox
+kill "$server"
+tail -40 "$data/logs/"*.log 2> /dev/null
+cp "$data/logs/"*.log "$out/" 2> /dev/null
+rm -rf "$data"
+if [ "$failures" -gt 0 ]; then echo "$failures ÉCHEC(S)"; exit 1; fi
+echo "Tout va bien."

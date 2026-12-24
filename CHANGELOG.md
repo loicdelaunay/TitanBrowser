@@ -3,6 +3,14 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.23 — 2026-12-24
+
+Sur Mac, TitanFox peut devenir le navigateur par défaut : les liens des autres applications s'y ouvrent.
+
+### Nouveautés
+- Mac : **navigateur par défaut**. Réglages › Démarrage › « Définir par défaut » ; macOS demande de confirmer. TitanFox figure aussi dans la liste des navigateurs des Réglages Système, et dans « Ouvrir avec » pour les pages web, les PDF et les images SVG.
+- Mac : un lien cliqué dans une autre application (Mail, Messages…) s'ouvre dans TitanFox, qu'il soit déjà lancé ou non. Un fichier déposé sur son icône aussi.
+
 ## 0.5.22 — 2026-12-23
 
 Sur Mac, Google Drive ne se fige plus. Et une page figée ne bloque plus son onglet : TitanFox le dit et propose de la relancer.

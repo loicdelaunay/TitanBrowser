@@ -1964,10 +1964,15 @@ impl Browser {
                             .child("Par défaut"),
                     )
                     .child(
-                        text_button("default-browser-settings", "Réglages Windows", theme.primary).on_click(
+                        text_button(
+                            "default-browser-settings",
+                            if cfg!(target_os = "macos") { "Réglages du Mac" } else { "Réglages Windows" },
+                            theme.primary,
+                        )
+                        .on_click(
                             cx.listener(|this, _, _, cx| {
                                 if let Err(error) = platform::open_default_apps_settings() {
-                                    this.notice = Some(format!("Impossible d'ouvrir les réglages Windows : {error}"));
+                                    this.notice = Some(format!("Impossible d'ouvrir les réglages du système : {error}"));
                                     cx.notify();
                                 }
                             }),
@@ -1977,7 +1982,11 @@ impl Browser {
         } else {
             Row::new(
                 "Navigateur par défaut",
-                "Ouvrir les liens web et fichiers HTML/PDF avec TitanFox. Enregistre TitanFox puis ouvre les paramètres Windows.",
+                if cfg!(target_os = "macos") {
+                    "Les liens des autres applications (Mail, Messages…) s'ouvriront dans TitanFox. macOS vous demandera de confirmer."
+                } else {
+                    "Ouvrir les liens web et fichiers HTML/PDF avec TitanFox. Enregistre TitanFox puis ouvre les paramètres Windows."
+                },
             )
             .keywords("defaut default browser http https html pdf")
             .control(
@@ -1985,8 +1994,12 @@ impl Browser {
                     |this, _, _, cx| match platform::open_default_apps_settings() {
                         Ok(()) => {
                             this.notice = Some(
-                                "TitanFox est enregistré dans Windows : cliquez sur « Définir par défaut » dans la fenêtre Paramètres qui vient de s'ouvrir."
-                                    .into(),
+                                if cfg!(target_os = "macos") {
+                                    "macOS vous demande de confirmer : choisissez « Utiliser TitanFox »."
+                                } else {
+                                    "TitanFox est enregistré dans Windows : cliquez sur « Définir par défaut » dans la fenêtre Paramètres qui vient de s'ouvrir."
+                                }
+                                .into(),
                             );
                             cx.notify();
                         },

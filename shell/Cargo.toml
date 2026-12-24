@@ -57,8 +57,8 @@ dispatch2 = { version = "0.3", default-features = false, features = ["std", "obj
 libc = "0.2"
 # Clé du coffre des mots de passe, dans le Trousseau.
 security-framework = "3"
-objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSGeometry", "NSThread", "NSProcessInfo"] }
-objc2-app-kit = { version = "0.3", features = ["NSView", "NSResponder", "NSWindow", "NSGraphics"] }
+objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSGeometry", "NSThread", "NSProcessInfo", "NSError"] }
+objc2-app-kit = { version = "0.3", features = ["NSView", "NSResponder", "NSWindow", "NSGraphics", "NSWorkspace", "block2"] }
 objc2-web-kit = { version = "0.3", features = ["WKWebView", "objc2-app-kit"] }
 
 [target.'cfg(windows)'.dependencies]
