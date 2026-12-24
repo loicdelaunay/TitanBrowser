@@ -389,9 +389,6 @@ impl Shared {
         // Bloqueur intégré au moteur : Chromium juge lui-même les ressources et
         // les cadres ; restent ici les pages (sites bloqués) et l'onglet inspecté.
         let native = self.native_fast.get();
-        if self.optimizing.enabled() {
-            eprintln!("SONDE ctx={} native={native} main={main_frame} wants={:?} bloque={} source={raw_source} page={page} {url}", context.0, self.optimizes(&url, &method, context, main_frame), self.blocks(&url, &page, request_type(context), &method));
-        }
         let optimized = self.optimizes(&url, &method, context, main_frame);
         if native && !main_frame && self.network_capture.get() != Some(id) {
             // Image à réduire : le bloqueur intégré ne verrait plus une
@@ -1341,10 +1338,7 @@ fn browser_args(gpu: &str, smooth_scrolling: bool, engine_flags: &str, devtools_
         features.push("WebPayments");
     }
     let enable_features = format!("--enable-features={}", features.join(","));
-    let mut args = vec![match std::env::var("SONDE_MODE").as_deref() {
-        Ok("fond") => "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,BackgroundResourceFetch,BackgroundCodeCacheDecoderStart",
-        _ => "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
-    }, enable_features.as_str()];
+    let mut args = vec!["--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection", enable_features.as_str()];
     match gpu {
         "high_performance" => args.push("--force_high_performance_gpu"),
         "power_saving" => args.push("--force_low_power_gpu"),

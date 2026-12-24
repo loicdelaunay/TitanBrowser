@@ -23,7 +23,7 @@ jobs:
   captures:
     name: Windows
     runs-on: windows-latest
-    timeout-minutes: 50
+    timeout-minutes: 20
     defaults:
       run:
         shell: bash
@@ -33,20 +33,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Sonde (application déjà compilée)
         run: |
-          gh run download 51650895825 -n TitanFox-windows-x64 -D titanfox
-          gh run download 51650895825 -n titanfox-sync -D serveur
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: sonde
-      - run: cargo build --release -p titanfox-webview && cp target/release/titanfox-webview.exe titanfox/
+          gh run download 51651568055 -n TitanFox-windows-x64 -D titanfox
+          gh run download 51651568055 -n titanfox-sync -D serveur
       - name: Essai
         env:
           TITANFOX_SYNC_EXE: serveur/win-x64/titanfox-sync.exe
-        run: |
-          for mode in sources ancien fond compat; do
-            echo "##### MODE $mode"
-            SONDE_MODE=$mode node tools/bench/onglets.mjs titanfox/titanfox.exe optimisation captures || true
-          done
+        run: node tools/bench/onglets.mjs titanfox/titanfox.exe optimisation captures
       - uses: actions/upload-artifact@v4
         if: always()
         with:
