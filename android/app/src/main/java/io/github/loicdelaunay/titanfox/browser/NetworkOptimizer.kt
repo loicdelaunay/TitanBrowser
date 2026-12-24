@@ -39,9 +39,13 @@ private const val WORKERS = 6
  * Images attendues du serveur en même temps ; les suivantes sont laissées à
  * la WebView. Elle n'a que six à huit fils pour lire les réponses et poser
  * ses questions : une image qui attend en occupe un, et une file trop longue
- * retiendrait les scripts et la page suivante.
+ * retiendrait les scripts et la page suivante (treize secondes mesurées avec
+ * 24 images sur un serveur qui répond en trois secondes). La file permise suit
+ * donc la vitesse du serveur : elle doit pouvoir se vider en `DRAIN_MS`.
  */
 private const val MAX_PENDING = 24
+private const val MIN_PENDING = WORKERS
+private const val DRAIN_MS = 3_000L
 
 /**
  * Sans la moindre réponse pendant ce temps, le serveur est laissé de côté ;
@@ -190,6 +194,13 @@ class NetworkOptimizer(
     private val pending = AtomicInteger()
     @Volatile private var lastAnswer = 0L
 
+    /** Durée habituelle d'une réponse ; 0 : pas encore connue. */
+    @Volatile private var answerMs = 0L
+
+    /** Images que le serveur peut traiter sans retenir le reste de la page. */
+    internal val allowance: Int
+        get() = if (answerMs == 0L) MIN_PENDING else (DRAIN_MS * WORKERS / answerMs).coerceIn(MIN_PENDING.toLong(), MAX_PENDING.toLong()).toInt()
+
     /** Des demandes attendent et plus rien n'arrive (serveur éteint, tunnel…). */
     internal val stalled: Boolean get() = pending.get() > 0 && System.nanoTime() - lastAnswer > stalledMs * 1_000_000
 
@@ -209,7 +220,7 @@ class NetworkOptimizer(
     fun open(request: ImageRequest, images: PageImages, onRetry: () -> Unit): InputStream? {
         val server = server ?: return null
         val url = request.url
-        if (pending.get() >= MAX_PENDING || stalled || url in direct || runCatching { server.wants(url) }.getOrDefault(false).not()) return null
+        if (pending.get() >= allowance || stalled || url in direct || runCatching { server.wants(url) }.getOrDefault(false).not()) return null
         val host = hostOf(url)
         // Format inconnu : peut-être un SVG, ou une image propre à la session (jamais demandée sans ses cookies).
         if (!request.looksRaster && (host in svgHosts || cookies.get(url, sameSite = true) != null)) return null
@@ -232,10 +243,14 @@ class NetworkOptimizer(
     fun failed(url: String): Boolean = asked.remove(url) && direct.add(url)
 
     private fun ask(server: ImageOptimizerInterface, request: ImageRequest): OptimizedImage? {
+        val start = System.nanoTime()
         val image = runCatching {
             server.fetch(request.url, request.headers["user-agent"].orEmpty(), language(request), refererOrigin(request.headers["referer"]))
         }.getOrNull()
         lastAnswer = System.nanoTime()
+        val took = (lastAnswer - start) / 1_000_000
+        // Une image gardée sur le téléphone ne dit rien du serveur.
+        if (took >= 20) answerMs = if (answerMs == 0L) took else (answerMs + took) / 2
         refresh()
         return image
     }

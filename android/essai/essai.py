@@ -70,7 +70,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(f'<!doctype html><title>Images</title><h1>Images</h1>{photos}<img src="{AD}"><img src="/image-locale">{COUNT}'.encode())
             return
         if self.path.startswith("/lentes"):
-            photos = "".join(f'<img class="photo" width="40" src="{PICTURES[1]}?n={n}">' for n in range(40))
+            photos = "".join(f'<img class="photo" width="40" src="{PICTURES[1]}?n={n}&{self.path.partition('?')[2]}">' for n in range(40))
             self.wfile.write(f'<!doctype html><title>Lentes</title><h1>Images</h1><h2>Script attendu</h2>{photos}{COUNT}<script src="/script.js" defer></script>'.encode())
             return
         if self.path == "/redirection":
@@ -265,7 +265,12 @@ def many_slow_images():
     """Beaucoup d'images qui attendent : le reste de la page, et la suivante, passent quand même."""
     global relay_delay
     relay_delay = 3.0
-    open_url(f"{LOCAL}/lentes")
+    # Première page : l'application découvre que le serveur est devenu lent.
+    open_url(f"{LOCAL}/lentes?decouverte")
+    wait("40 photos affichées", 90)
+    print(f"       {next((text for text, *_ in nodes() if text.startswith('Script')), '?')}", flush=True)
+    asked.clear()
+    open_url(f"{LOCAL}/lentes?connue")
     wait("Script rapide")
     wait("40 photos affichées", 90)
     print(f"       {sum('?n=' in request['url'] for request in asked)} des 40 images demandées au serveur", flush=True)

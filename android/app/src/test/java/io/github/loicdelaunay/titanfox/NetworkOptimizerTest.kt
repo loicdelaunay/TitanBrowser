@@ -131,6 +131,23 @@ class NetworkOptimizerTest {
     }
 
     @Test
+    fun a_slow_server_gets_fewer_images_at_once() {
+        var delay = 40L
+        val optimizer = NetworkOptimizer(FakeImageServer { Thread.sleep(delay); webp("réduite") }, null, Cookies(), stalledMs = 20_000) { a, b -> a == b }
+        fun load(name: String) = optimizer.open(image("https://exemple.fr/$name.jpg"), PageImages()) {}!!.use { it.readBytes() }
+        assertEquals("vitesse inconnue : prudence", 6, optimizer.allowance)
+        load("a")
+        assertEquals("serveur rapide", 24, optimizer.allowance)
+        delay = 1_800
+        repeat(3) { load("b$it") }
+        assertTrue("serveur lent : ${optimizer.allowance}", optimizer.allowance in 9..13)
+        // Au-delà, la WebView charge elle-même.
+        val open = (0 until 30).mapNotNull { optimizer.open(image("https://exemple.fr/c$it.jpg"), PageImages()) {} }
+        assertEquals(optimizer.allowance, open.size)
+        open.forEach { it.close() }
+    }
+
+    @Test
     fun the_webview_never_waits_before_the_first_read() {
         val release = CountDownLatch(1)
         val server = FakeImageServer { release.await(); webp("réduite") }
@@ -230,8 +247,10 @@ class NetworkOptimizerTest {
     @Test
     fun leaving_the_page_frees_its_images_only() {
         val release = CountDownLatch(1)
-        val server = FakeImageServer { release.await(); webp("réduite") }
+        val server = FakeImageServer { url -> if ("rapide" in url) Thread.sleep(40) else release.await(); webp("réduite") }
         val optimizer = optimizer(server)
+        // Serveur connu pour être rapide : la file s'allonge.
+        optimizer.open(image("https://exemple.fr/rapide.jpg"), PageImages()) {}!!.use { it.readBytes() }
         val images = PageImages()
         images.nextPage()
         val old = (0 until 20).map { optimizer.open(image("https://exemple.fr/$it.jpg"), images) {}!! }
@@ -246,7 +265,7 @@ class NetworkOptimizerTest {
         assertThrows(IOException::class.java) { old[19].also(InputStream::close).read() }
         release.countDown()
         assertEquals("réduite", String(new.readBytes()))
-        assertTrue("les demandes en file sont abandonnées", server.asked.size <= 11)
+        assertTrue("les demandes en file sont abandonnées", server.asked.size <= 12)
     }
 
     @Test(timeout = 20_000)
@@ -256,9 +275,9 @@ class NetworkOptimizerTest {
         val optimizer = optimizer(FakeImageServer { release.await(); null })
         val images = PageImages()
         val first = optimizer.open(image("$address/0.jpg"), images) {}!!
-        // Chaque image qui attend occupe un fil de la WebView : au-delà de vingt-quatre, elle se débrouille.
-        repeat(23) { assertNotNull(optimizer.open(image("$address/${it + 1}.jpg"), images) {}) }
-        assertNull(optimizer.open(image("$address/24.jpg"), images) {})
+        // Chaque image qui attend occupe un fil de la WebView : au-delà de six (vitesse inconnue), elle se débrouille.
+        repeat(5) { assertNotNull(optimizer.open(image("$address/${it + 1}.jpg"), images) {}) }
+        assertNull(optimizer.open(image("$address/6.jpg"), images) {})
         // Aucune réponse en une demi-seconde : la lecture n'attend plus le serveur.
         assertEquals("directe", String(first.readBytes()))
         images.closeAll()

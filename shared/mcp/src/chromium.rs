@@ -363,6 +363,9 @@ fn serve(routes: &'static [(&'static str, &'static str, &'static str)]) -> std::
                 let path = first.split_whitespace().nth(1).unwrap_or("/").split('?').next().unwrap_or("/");
                 let (status, mime, body) = match routes.iter().find(|route| route.0 == path) {
                     Some((_, mime, body)) => ("200 OK", *mime, *body),
+                    // Demandée par Chromium quand il veut : son absence ferait une
+                    // erreur de console imprévisible.
+                    None if path == "/favicon.ico" => ("204 No Content", "text/plain", ""),
                     None => ("404 Not Found", "text/plain", "introuvable"),
                 };
                 let (mime, more) = mime.split_once('\n').unwrap_or((mime, ""));
