@@ -84,6 +84,20 @@ class CoreBridgeTest {
 @org.robolectric.annotation.Config(sdk = [36], application = android.app.Application::class)
 class AddressTest {
     @Test
+    fun a_long_address_cut_by_a_terminal_still_opens() {
+        val address = "https://accounts.google.com/o/oauth2/auth?response_type=code&client_id=32555940559.apps.googleusercontent.com" +
+            "&redirect_uri=http%3A%2F%2Flocalhost%3A8085%2F&scope=openid+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email&state=ENa7&code_challenge=wLuo"
+        for (space in listOf(" ", "\n", "\r\n    ")) assertEquals(address, Address.resolve(address.chunked(80).joinToString(space), "https://www.google.com/search?q="))
+    }
+
+    @Test
+    fun other_entries_keep_their_meaning() {
+        assertEquals("https://a.fr/mon%20fichier.pdf", Address.resolve("https://a.fr/mon fichier.pdf", "https://www.google.com/search?q="))
+        assertEquals("https://exemple.fr/page", Address.resolve(" exemple.fr/page ", "https://www.google.com/search?q="))
+        assertEquals("https://www.google.com/search?q=m%C3%A9t%C3%A9o%20Paris", Address.resolve("météo Paris", "https://www.google.com/search?q="))
+    }
+
+    @Test
     fun addresses_and_versions() {
         val search = "https://duckduckgo.com/?q="
         assertEquals("https://exemple.fr", Address.resolve("exemple.fr", search))
