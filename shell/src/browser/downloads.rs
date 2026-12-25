@@ -110,6 +110,15 @@ pub(super) fn summary(cx: &gpui::App) -> (usize, Option<f32>) {
     (active.len(), overall(&active))
 }
 
+/// Range le fichier d'une page dans la liste ; un échec s'y voit aussi.
+fn keep_page_file(path: &std::path::Path, site: &str, name: &str, target: Option<PathBuf>, cx: &gpui::App) {
+    if let Err(error) = manager(cx).add_file(path, site, name, target) {
+        log::warn!("fichier d'une page non enregistré : {error}");
+        manager(cx).add_failed(site, name, &format!("Enregistrement impossible : {error}"));
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 impl Browser {
     /// Le moteur a intercepté un téléchargement : il passe au gestionnaire.
     pub(super) fn start_download(&mut self, request: HttpRequest, window: &Window, cx: &mut Context<Self>) {
@@ -225,6 +234,40 @@ impl Browser {
             let _ = this.update(cx, |this, cx| {
                 manager(cx).add_http(request);
                 this.downloads_seen = true;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Fichier fabriqué par une page (export, Google Cloud Shell…), déjà
+    /// enregistré par le moteur : rangé avec les autres téléchargements.
+    pub(super) fn on_page_file(&mut self, url: String, name: String, path: Option<String>, window: &Window, cx: &mut Context<Self>) {
+        // Les données ou l'identifiant interne n'apprennent rien : le site suffit.
+        let site = url.strip_prefix("blob:").and_then(super::permissions::origin_of).unwrap_or_else(|| "data:".to_owned());
+        let site = if site == "data:" { site } else { format!("blob:{site}") };
+        self.downloads_seen = true;
+        let Some(path) = path.map(PathBuf::from) else {
+            manager(cx).add_failed(&site, &name, titanfox_downloads::PAGE_FILE);
+            self.open_downloads_panel(window, cx);
+            cx.notify();
+            return;
+        };
+        if !self.settings().download_ask {
+            keep_page_file(&path, &site, &name, None, cx);
+            self.open_downloads_panel(window, cx);
+            cx.notify();
+            return;
+        }
+        let folder = self.settings().download_dir.as_ref().map(PathBuf::from).unwrap_or_else(platform::downloads_dir);
+        let receiver = cx.prompt_for_new_path(&folder, Some(&name));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(target))) = receiver.await else {
+                let _ = std::fs::remove_file(&path);
+                return;
+            };
+            let _ = this.update(cx, |_, cx| {
+                keep_page_file(&path, &site, &name, Some(target), cx);
                 cx.notify();
             });
         })
@@ -432,7 +475,15 @@ impl Browser {
             bar
         });
 
-        let mut actions = div().flex().items_center().gap(sp(2.)).flex_none();
+        // Un clic sur ces boutons, ou entre eux, s'arrête là : la ligne
+        // ouvrirait le fichier (« Retirer de la liste » le lançait).
+        let mut actions = div()
+            .id(("download-actions", id))
+            .flex()
+            .items_center()
+            .gap(sp(2.))
+            .flex_none()
+            .on_click(|_: &ClickEvent, _, cx| cx.stop_propagation());
         let small = |id: (&'static str, u64), glyph: Icon, tip: &'static str| {
             icon_button(id, glyph, &theme).size(sp(32.)).tooltip(crate::ui::tooltip(tip))
         };

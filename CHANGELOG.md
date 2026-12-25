@@ -3,6 +3,15 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.25 — 2026-12-25
+
+Retirer un téléchargement de la liste ne l'ouvre plus. Sur Mac, les fichiers fabriqués par une page (Google Cloud Shell) se téléchargent.
+
+### Corrections
+- Ordinateur : **la croix d'un téléchargement ouvrait le fichier** en plus de le retirer de la liste. « Afficher dans le dossier » aussi.
+- Mac : **« http: invalid format »** en téléchargeant un fichier depuis Google Cloud Shell, ou tout fichier fabriqué par une page (exports, images générées…). Il est maintenant enregistré et rejoint la liste.
+- Mac : un fichier réservé aux personnes connectées se télécharge : TitanFox le demande avec les cookies du site.
+
 ## 0.5.24 — 2026-12-25
 
 Sur Mac, les liens vers d'autres applications (Claude, Zoom…) s'ouvrent enfin. Les téléchargements montrent leur nombre et leur avancement.

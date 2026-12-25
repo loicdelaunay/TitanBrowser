@@ -23,6 +23,7 @@
 
 mod capture;
 mod delegates;
+mod downloads;
 mod external;
 mod extensions;
 mod popups;
@@ -1124,8 +1125,10 @@ impl State {
         let key = shared.key;
         let native: Rc<OnceCell<Retained<WryWebView>>> = Rc::new(OnceCell::new());
         let (load_shared, load_native) = (shared.clone(), native.clone());
+        let download_native = native.clone();
         let title_shared = shared.clone();
         let (ipc_emit, download_emit, crash_emit) = (shared.emit.clone(), shared.emit.clone(), shared.emit.clone());
+        let saved_emit = shared.emit.clone();
         let popup_shared = shared.clone();
         let mut builder = WebViewBuilder::new();
         if let Some((configuration, _)) = configuration {
@@ -1215,19 +1218,11 @@ impl State {
                 later(key, move |state| state.open_child(id, url, Some(opener_page), false));
                 NewWindowResponse::Deny
             })
-            .with_download_started_handler(move |url, _path| {
-                // Le gestionnaire de téléchargements de TitanFox s'en charge.
-                download_emit(EngineMsg::Download {
-                    id,
-                    url,
-                    referrer: None,
-                    cookies: None,
-                    user_agent: None,
-                    filename: None,
-                    size: None,
-                });
-                false
+            .with_download_started_handler(move |url, path| {
+                let webview = download_native.get().map(|webview| &***webview);
+                downloads::started(id, url, path, webview, &download_emit)
             })
+            .with_download_completed_handler(move |url, _, saved| downloads::completed(id, url, saved, &saved_emit))
             .with_on_web_content_process_terminate_handler(move || {
                 crash_emit(EngineMsg::Crashed { id, reason: "Le processus de la page s'est arrêté (WebKit).".into() });
             })

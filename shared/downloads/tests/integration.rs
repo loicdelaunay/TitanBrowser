@@ -300,3 +300,32 @@ fn torrent_magnet_invalide_sans_panique() {
     let _ = std::fs::remove_dir_all(&state);
     let _ = std::fs::remove_dir_all(&dl);
 }
+
+/// Fichier fabriqué par une page (Google Cloud Shell) : rangé, sans écraser, et listé.
+#[test]
+fn a_file_made_by_a_page_joins_the_list() {
+    let root = std::env::temp_dir().join(format!("titanfox-page-file-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (state, target) = (root.join("etat"), root.join("Téléchargements"));
+    std::fs::create_dir_all(&state).unwrap();
+    let manager = titanfox_downloads::Manager::new(state, target.clone());
+    for (name, content) in [("cle.json", "un"), ("cle.json", "deux")] {
+        let source = root.join("provisoire");
+        std::fs::write(&source, content).unwrap();
+        manager.add_file(&source, "blob:https://shell.cloud.google.com", name, None).unwrap();
+        assert!(!source.exists());
+    }
+    assert_eq!(std::fs::read_to_string(target.join("cle.json")).unwrap(), "un");
+    assert_eq!(std::fs::read_to_string(target.join("cle (1).json")).unwrap(), "deux");
+    // Endroit choisi par l'utilisateur.
+    let (source, chosen) = (root.join("provisoire"), root.join("choisi.json"));
+    std::fs::write(&source, "trois").unwrap();
+    manager.add_file(&source, "data:", "cle.json", Some(chosen.clone())).unwrap();
+    assert_eq!(std::fs::read_to_string(&chosen).unwrap(), "trois");
+    let list = manager.list();
+    assert_eq!(list.len(), 3);
+    assert!(list.iter().all(|info| info.state == titanfox_downloads::State::Completed && info.total == Some(info.received)));
+    assert_eq!(manager.active_count(), 0);
+    manager.shutdown();
+    std::fs::remove_dir_all(root).unwrap();
+}

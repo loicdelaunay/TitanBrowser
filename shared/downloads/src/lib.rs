@@ -58,6 +58,9 @@ pub struct Stage {
     pub fraction: f32,
 }
 
+/// Un fichier fabriqué par une page ne se retélécharge pas de l'extérieur.
+pub const PAGE_FILE: &str = "Ce fichier est fabriqué par la page : relancez le téléchargement depuis le site.";
+
 /// État d'un téléchargement.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum State {
@@ -319,6 +322,50 @@ impl Manager {
         lock(&self.inner.jobs).push(job);
         self.inner.dirty.store(true, Ordering::SeqCst);
         self.inner.schedule();
+        id
+    }
+
+    /// Fichier déjà écrit (fabriqué par une page) : déplacé dans le dossier des
+    /// téléchargements, ou à l'endroit exact choisi par l'utilisateur
+    /// (`target`), puis ajouté à la liste comme terminé.
+    pub fn add_file(&self, source: &Path, url: &str, name: &str, target: Option<PathBuf>) -> std::io::Result<DownloadId> {
+        let id = self.inner.next_id.fetch_add(1, Ordering::SeqCst);
+        let job = Arc::new(Job { id, kind: Kind::Http, data: Mutex::new(JobData::new(url.to_owned(), names::sanitize(name), State::Completed)) });
+        let path = match target {
+            Some(path) => {
+                let mut data = lock(&job.data);
+                data.name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                data.path = path.clone();
+                path
+            }
+            None => {
+                let dir = lock(&self.inner.config).default_dir.clone();
+                fs::create_dir_all(&dir)?;
+                self.inner.reserve_path(&job, &dir, &names::sanitize(name))
+            }
+        };
+        // Autre disque : copié puis effacé.
+        if fs::rename(source, &path).is_err() {
+            fs::copy(source, &path)?;
+            let _ = fs::remove_file(source);
+        }
+        let size = fs::metadata(&path)?.len();
+        {
+            let mut data = lock(&job.data);
+            data.total = Some(size);
+            data.segments = vec![Segment { start: 0, end: size, received: size }];
+        }
+        lock(&self.inner.jobs).push(job);
+        self.inner.save_now();
+        Ok(id)
+    }
+
+    /// Fichier que la page n'a pas pu fournir : échec visible dans la liste.
+    pub fn add_failed(&self, url: &str, name: &str, reason: &str) -> DownloadId {
+        let id = self.inner.next_id.fetch_add(1, Ordering::SeqCst);
+        let data = JobData::new(url.to_owned(), names::sanitize(name), State::Failed(reason.to_owned()));
+        lock(&self.inner.jobs).push(Arc::new(Job { id, kind: Kind::Http, data: Mutex::new(data) }));
+        self.inner.save_now();
         id
     }
 

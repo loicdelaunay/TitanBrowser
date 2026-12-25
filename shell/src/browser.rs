@@ -2355,6 +2355,7 @@ impl Browser {
             EngineMsg::DarkModeReport { id, host, page_is_dark, applied, anti_flash_triggered } => {
                 self.on_dark_mode_report(id, host, page_is_dark, applied, anti_flash_triggered, cx);
             },
+            EngineMsg::PageFile { url, name, path, .. } => self.on_page_file(url, name, path, window, cx),
             EngineMsg::Download { url, referrer, cookies, user_agent, filename, .. } => {
                 // Bouton « Ajouter à Chrome » du Chrome Web Store : WebView2 redirige
                 // le CRX vers `permanently-removed.invalid` ; on l'installe nous-mêmes.

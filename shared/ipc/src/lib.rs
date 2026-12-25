@@ -858,6 +858,10 @@ pub enum EngineMsg {
         filename: Option<String>,
         size: Option<u64>,
     },
+    /// Fichier fabriqué par la page elle-même (`blob:`, `data:`) : lui seul
+    /// peut l'écrire, le moteur l'a donc enregistré dans un dossier provisoire.
+    /// `path` : `None` si la page n'a pas pu le fournir.
+    PageFile { id: TabId, url: String, name: String, path: Option<String> },
     /// Réponse à [`ShellMsg::ReadCookies`].
     Cookies { request: u64, result: Result<Vec<Cookie>, String> },
     /// Document que ce moteur n'affiche pas (PDF avec Servo).
