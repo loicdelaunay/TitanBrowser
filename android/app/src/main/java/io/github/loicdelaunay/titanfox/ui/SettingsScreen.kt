@@ -713,7 +713,7 @@ private fun OptimizeGroup(model: AppModel, s: AppSettings, update: ((AppSettings
                     R.drawable.ic_cloud,
                     error,
                 ) { onSection("sync") }
-                state.trouble == OptimizeTrouble.UNSUPPORTED -> ActionRow("Serveur trop ancien", "Images chargées en direct. Mettez à jour votre serveur TitanFox (0.5.24 ou plus récent).", R.drawable.ic_error, error) {}
+                state.trouble == OptimizeTrouble.UNSUPPORTED -> ActionRow("Serveur trop ancien", "Images chargées en direct. Mettez à jour votre serveur TitanFox (0.5.23 ou plus récent).", R.drawable.ic_error, error) {}
                 state.trouble == OptimizeTrouble.DISABLED -> ActionRow("Coupée par l'administrateur du serveur", "Images chargées en direct", R.drawable.ic_error, error) {}
                 state.trouble == OptimizeTrouble.QUOTA -> ActionRow("Volume du jour atteint sur le serveur", "Images chargées en direct ; nouvel essai dans une heure", R.drawable.ic_error, error) {}
                 state.trouble == OptimizeTrouble.UNREACHABLE -> ActionRow("Serveur injoignable", "Images chargées en direct ; nouvel essai dans une minute", R.drawable.ic_wifi_off, error) {}

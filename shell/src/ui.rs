@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use gpui::{
     AnyView, App, Bounds, Div, ElementId, Global, Hsla, Image, ImageFormat, Pixels, SharedString,
-    Stateful, Svg, WeakEntity, Window, WindowId, canvas, div, prelude::*, px, svg,
+    Stateful, Svg, WeakEntity, Window, WindowId, PathBuilder, canvas, div, point, prelude::*, px, svg,
 };
 use titanfox_ipc::Rect;
 
@@ -109,6 +109,33 @@ pub fn text_button(
 ) -> Stateful<Div> {
     let hover = color.opacity(0.08);
     button_base(id, label).px(sp(12.)).text_color(color).hover(move |style| style.bg(hover))
+}
+
+/// Cercle de progression, à la taille de son parent. `start` et `sweep` : en
+/// tours, depuis le haut.
+pub fn progress_ring(track: Hsla, color: Hsla, start: f32, sweep: f32) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, (), window, _| {
+            const WIDTH: f32 = 2.5;
+            let center = bounds.center();
+            let radius = bounds.size.width.min(bounds.size.height) / 2. - px(WIDTH / 2.);
+            for (from, sweep, color) in [(0., 1., track), (start, sweep, color)] {
+                let steps = (sweep * 64.).ceil().max(2.) as usize;
+                let at = |step: usize| {
+                    let angle = (from + sweep * step as f32 / steps as f32 - 0.25) * std::f32::consts::TAU;
+                    point(center.x + radius * angle.cos(), center.y + radius * angle.sin())
+                };
+                let mut path = PathBuilder::stroke(px(WIDTH));
+                path.move_to(at(0));
+                (1..=steps).for_each(|step| path.line_to(at(step)));
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
+            }
+        },
+    )
+    .size_full()
 }
 
 /// Interrupteur Material 3.
