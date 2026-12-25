@@ -12,6 +12,7 @@ essaie aussi l'optimisation réseau : un relais note ce que l'application demand
 import http.client
 import http.server
 import json
+import os
 import re
 import subprocess
 import sys
@@ -365,10 +366,22 @@ def proposal():
     wait("Nouveau : bord à bord", 20)
 
 
+def cutout(name):
+    """Découpe de caméra simulée par Android : « tall » au centre, « hole » dans le coin gauche."""
+    for other in ("tall", "hole"):
+        adb("shell", "cmd", "overlay", "enable" if other == name else "disable", f"com.android.internal.display.cutout.emulation.{other}", check=False)
+    time.sleep(4)
+
+
+def bar_position(label):
+    node = next((node for node in nodes() if node[0] == label), None)
+    assert node and node[2] < 200, f"« {label} » n'est pas en haut de l'écran : {node}"
+    return node[1]
+
+
 def edge_to_edge():
     """La proposition, puis la barre de TitanFox autour de la caméra (découpe simulée par Android)."""
-    adb("shell", "cmd", "overlay", "enable", "com.android.internal.display.cutout.emulation.hole", check=False)
-    time.sleep(4)
+    cutout("tall")
     proposal()
     status_bar(True)
     shot("bord-proposition")
@@ -376,9 +389,8 @@ def edge_to_edge():
     status_bar(False)
     time.sleep(2)
     shot("bord-a-bord")
-    seen = nodes()
-    menu = next((node for node in seen if node[0] == "Menu"), None)
-    assert menu and menu[2] < 200, f"la barre n'est pas en haut de l'écran : {menu}"
+    # De part et d'autre de la caméra (écran de 1080 points).
+    assert bar_position("Bloqueur et mode sombre de ce site") < 540 < bar_position("Menu"), "la barre n'est pas coupée par la caméra"
     # Un menu est une fenêtre à part : la barre d'état ne doit pas revenir.
     tap("Menu")
     wait("Réglages", 10)
@@ -394,6 +406,12 @@ def edge_to_edge():
     status_bar(False)
     absent("Nouveau : bord à bord")
     shot("bord-retour")
+    # Caméra dans le coin : toute la barre à sa droite.
+    cutout("hole")
+    status_bar(False)
+    bar_position("Menu")
+    shot("bord-coin")
+    cutout(None)
 
 
 def declined():
@@ -471,6 +489,8 @@ def main():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     adb("install", "-r", "-g", APK)
     adb("logcat", "-c", check=False)
+    if os.environ.get("ETAPE"):
+        sys.exit(1 if run((globals()[os.environ["ETAPE"]],)) else 0)
     install_addon()
     optimize_steps = ()
     if SYNC:
