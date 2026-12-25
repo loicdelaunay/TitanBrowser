@@ -3,6 +3,20 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.25 — 2026-12-25
+
+Un clic droit sur Actualiser vide le cache ou les données du site. Un téléchargement classique, comme dans Chrome, pour les sites qui refusent ceux de TitanFox. Retirer un téléchargement de la liste ne l'ouvre plus.
+
+### Nouveautés
+- Ordinateur : **clic droit sur Actualiser** : actualiser sans le cache (Ctrl+Maj+R), vider tout le cache, ou effacer les cookies et données du site.
+- Ordinateur : **téléchargement classique** (page Téléchargements ou *Réglages › Téléchargements*) : la page télécharge elle-même le fichier, en une seule fois, comme dans Chrome. Pour les sites qui refusent les téléchargements de TitanFox.
+- Ordinateur : ce mode sert tout seul pour les fichiers que seule la page peut fournir : exports, images générées, réponses à un formulaire.
+
+### Corrections
+- Ordinateur : **la croix d'un téléchargement ouvrait le fichier** en plus de le retirer de la liste. « Afficher dans le dossier » aussi.
+- Mac : **« http: invalid format »** en téléchargeant un fichier depuis Google Cloud Shell, ou tout fichier fabriqué par une page (exports, images générées…). Il est maintenant enregistré et rejoint la liste.
+- Mac : un fichier réservé aux personnes connectées se télécharge : TitanFox le demande avec les cookies du site.
+
 ## 0.5.24 — 2026-12-25
 
 Sur Mac, les liens vers d'autres applications (Claude, Zoom…) s'ouvrent enfin. Les téléchargements montrent leur nombre et leur avancement.

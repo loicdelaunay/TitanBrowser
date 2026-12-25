@@ -230,6 +230,10 @@ fn probe(ctx: &Ctx, agent: &Agent, url: &str, req: &HttpRequest, abort: &AtomicB
 
 /// Télécharge tout ce qui reste ; ne touche pas à l'état final.
 fn download(ctx: &Ctx) -> Result<Outcome, String> {
+    // Fichier fabriqué par une page : elle seule peut le redonner.
+    if ["blob:", "data:"].iter().any(|scheme| lock(&ctx.job.data).url.starts_with(scheme)) {
+        return Err(crate::PAGE_FILE.into());
+    }
     let agent = make_agent();
     let abort = AtomicBool::new(false);
     let (url, req, probed) = {

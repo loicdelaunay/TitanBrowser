@@ -23,6 +23,7 @@
 
 mod capture;
 mod delegates;
+mod downloads;
 mod external;
 mod extensions;
 mod popups;
@@ -71,7 +72,7 @@ const PAGE_BRIDGE_JS: &str = r#"(() => {
   const plain = { t: 'new_tab', w: 'close_tab', l: 'focus_address_bar', r: 'reload', d: 'toggle_bookmark',
     y: 'show_history', f: 'find', g: 'find_next', p: 'print', o: 'open_file', '=': 'zoom_in', '+': 'zoom_in', '-': 'zoom_out',
     '0': 'zoom_reset', '[': 'back', ']': 'forward', ',': 'show_settings' };
-  const shifted = { t: 'reopen_closed_tab', n: 'new_private_window', b: 'toggle_bookmarks_bar', g: 'find_previous',
+  const shifted = { t: 'reopen_closed_tab', r: 'hard_reload', n: 'new_private_window', b: 'toggle_bookmarks_bar', g: 'find_previous',
     j: 'show_downloads', ']': 'next_tab', '[': 'previous_tab', '}': 'next_tab', '{': 'previous_tab' };
   addEventListener('keydown', (e) => {
     const key = (e.key || '').toLowerCase();
@@ -141,6 +142,7 @@ fn shortcut(name: &str) -> Option<Shortcut> {
         "zoom_out" => Shortcut::ZoomOut,
         "zoom_reset" => Shortcut::ZoomReset,
         "reload" => Shortcut::Reload,
+        "hard_reload" => Shortcut::HardReload,
         "back" => Shortcut::Back,
         "forward" => Shortcut::Forward,
         "find" => Shortcut::Find,
@@ -614,6 +616,24 @@ impl State {
             ShellMsg::Navigate { id, url } => self.navigate(id, &url),
             ShellMsg::GoBack { id } => self.native(id, |wk| unsafe { drop(wk.goBack()) }),
             ShellMsg::GoForward { id } => self.native(id, |wk| unsafe { drop(wk.goForward()) }),
+            ShellMsg::HardReload { id, clear } => {
+                let Some(webview) = self.pages.get(&id).map(|page| page.view.webview()) else { return };
+                if clear {
+                    capture::clear_cache_then_reload(&webview);
+                } else {
+                    // SAFETY: WKWebView vivante, sur le fil principal.
+                    unsafe { drop(webview.reloadFromOrigin()) };
+                }
+            },
+            ShellMsg::ClearSiteData { id, origin } => {
+                if let Some(webview) = self.pages.get(&id).map(|page| page.view.webview())
+                    && titanfox_ipc::same_origin(&page_url(&webview), &origin)
+                {
+                    capture::clear_site_data(&webview, &origin);
+                }
+            },
+            ShellMsg::SaveDownload { ticket, path } => downloads::save(ticket, path.as_deref(), &self.shared.emit),
+            ShellMsg::CancelDownload { ticket } => downloads::cancel(ticket),
             ShellMsg::Reload { id } => {
                 // Bloqueur en cours de mise à jour (site autorisé, « Bloquer
                 // ce site ») : la page attend ses nouvelles règles.
@@ -1215,8 +1235,9 @@ impl State {
                 later(key, move |state| state.open_child(id, url, Some(opener_page), false));
                 NewWindowResponse::Deny
             })
+            // wry ne laisse WebKit télécharger qu'avec ce rappel ; le délégué
+            // de TitanFox (voir `downloads`) passe avant lui.
             .with_download_started_handler(move |url, _path| {
-                // Le gestionnaire de téléchargements de TitanFox s'en charge.
                 download_emit(EngineMsg::Download {
                     id,
                     url,
@@ -1225,6 +1246,8 @@ impl State {
                     user_agent: None,
                     filename: None,
                     size: None,
+                    ticket: None,
+                    engine_only: false,
                 });
                 false
             })

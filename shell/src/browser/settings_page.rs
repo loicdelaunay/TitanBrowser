@@ -1620,6 +1620,11 @@ impl Browser {
                 .control(switch("download-ask", settings.download_ask, theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.update_settings(cx, |s| s.download_ask = !s.download_ask);
                 }))),
+                Row::new("Téléchargement classique", super::downloads::CLASSIC_HELP)
+                    .keywords("chrome simple moteur segments multi parties echec refuse")
+                    .control(switch("download-classic", settings.download_classic, theme).on_click(cx.listener(
+                        |this, _: &ClickEvent, _, cx| this.toggle_classic_downloads(cx),
+                    ))),
                 Row::new("Dossier des téléchargements", folder).keywords("dossier emplacement enregistrer").control(folder_controls),
                 Row::new(
                     "Connexions par fichier",

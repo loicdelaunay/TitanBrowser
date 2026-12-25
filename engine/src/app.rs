@@ -419,6 +419,8 @@ impl Engine {
                 user_agent: None,
                 filename: None,
                 size: None,
+                ticket: None,
+                engine_only: false,
             });
         }
         true
@@ -479,6 +481,13 @@ impl Engine {
             ShellMsg::GoForward { id } => {
                 if let Some(webview) = self.webview(id).filter(WebView::can_go_forward) {
                     webview.go_forward(1);
+                }
+            },
+            // Servo : données du site non séparables ; le menu ne le propose pas.
+            ShellMsg::HardReload { id, .. } => {
+                self.servo.network_manager().clear_cache();
+                if let Some(webview) = self.webview(id) {
+                    webview.reload();
                 }
             },
             ShellMsg::Reload { id } => {
@@ -588,6 +597,9 @@ impl Engine {
             | ShellMsg::SidePanelBack { .. }
             | ShellMsg::SidePanelReload { .. }
             | ShellMsg::CloseSidePanel { .. }
+            | ShellMsg::ClearSiteData { .. }
+            | ShellMsg::SaveDownload { .. }
+            | ShellMsg::CancelDownload { .. }
             | ShellMsg::SetPrivacy(_)
             | ShellMsg::SetUserAgent(_)
             | ShellMsg::PickElement { .. }

@@ -484,6 +484,9 @@ pub struct Settings {
     pub download_dir: Option<String>,
     /// Demander où enregistrer chaque fichier (sinon, le dossier des téléchargements).
     pub download_ask: bool,
+    /// Téléchargement classique : écrit par le moteur web en une seule fois,
+    /// comme dans Chrome, plutôt que par le gestionnaire (segments, reprise).
+    pub download_classic: bool,
     /// Survol d'un onglet : carte d'aperçu (par défaut) ou infobulle simple.
     pub tab_hover: TabHover,
     /// Carte au survol : aperçu de la page.
@@ -644,6 +647,7 @@ impl Default for Settings {
             zoom_per_site: true,
             download_dir: None,
             download_ask: false,
+            download_classic: false,
             tab_hover: TabHover::Card,
             tab_hover_preview: true,
             tab_hover_resources: true,

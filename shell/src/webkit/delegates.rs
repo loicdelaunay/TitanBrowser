@@ -27,8 +27,8 @@ use objc2_foundation::{
     NSObjectProtocol, NSString, NSURL, NSURLErrorCancelled, NSURLErrorFailingURLErrorKey, ns_string,
 };
 use objc2_web_kit::{
-    WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
-    WKNavigationType, WKPermissionDecision, WKSecurityOrigin, WKUIDelegate, WKWebExtensionTabChangedProperties, WKWebView,
+    WKDownload, WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
+    WKNavigationDelegate, WKNavigationResponse, WKNavigationType, WKPermissionDecision, WKSecurityOrigin, WKUIDelegate, WKWebExtensionTabChangedProperties, WKWebView,
 };
 use titanfox_ipc::{DialogKind, EngineMsg, LoadState, TabId};
 
@@ -79,6 +79,16 @@ define_class!(
             } else {
                 handler.call((WKNavigationActionPolicy::Allow,));
             }
+        }
+
+        #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
+        fn action_became_download(&self, _webview: &WKWebView, _action: &WKNavigationAction, download: &WKDownload) {
+            super::downloads::follow(self.ivars().id, download, &self.ivars().shared.emit);
+        }
+
+        #[unsafe(method(webView:navigationResponse:didBecomeDownload:))]
+        fn response_became_download(&self, _webview: &WKWebView, _response: &WKNavigationResponse, download: &WKDownload) {
+            super::downloads::follow(self.ivars().id, download, &self.ivars().shared.emit);
         }
 
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
@@ -235,6 +245,8 @@ impl Navigation {
                 user_agent: None,
                 filename: None,
                 size: None,
+                ticket: None,
+                engine_only: false,
             });
             return true;
         }
