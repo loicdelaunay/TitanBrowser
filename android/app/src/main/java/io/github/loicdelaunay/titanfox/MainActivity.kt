@@ -238,7 +238,8 @@ class MainActivity : ComponentActivity(), BrowserHost {
         fullscreenBack.remove()
         (window.decorView as ViewGroup).removeView(frame)
         (frame as ViewGroup).removeAllViews()
-        WindowCompat.getInsetsController(window, window.decorView).show(WindowInsetsCompat.Type.systemBars())
+        val bars = if (model.browser.statusHidden) WindowInsetsCompat.Type.navigationBars() else WindowInsetsCompat.Type.systemBars()
+        WindowCompat.getInsetsController(window, window.decorView).show(bars)
         model.browser.fullscreen = false
         fullscreenCallback = null
     }

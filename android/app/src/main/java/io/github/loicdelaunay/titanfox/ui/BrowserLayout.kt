@@ -70,15 +70,19 @@ fun BrowserLayout(model: AppModel, ui: UiState, posture: Posture, modifier: Modi
         val book = bookSplit(settings.bookTrigger, posture, wide, maxWidth, density)
         // Onglet affiché à côté (« Afficher à côté ») : deux pages, si l'écran le permet.
         val beside = wide && settings.splitView && model.browser.splitTab != null
+        val tabletop = posture.tabletop && settings.tabletop && hinge != null
+        // Bord à bord : pas dans les dispositions d'un pliable à moitié plié.
+        val edge = if (tabletop || book != null) null else edgeTop(settings, maxWidth)
+        SideEffect { ui.statusHidden = edge != null }
         when {
-            posture.tabletop && settings.tabletop && hinge != null -> {
+            tabletop && hinge != null -> {
                 val top = with(density) { hinge.top.toDp() }
                 val gap = with(density) { hinge.height.toDp() }
                 TabletopLayout(model, ui, colors, top, gap)
             }
             book != null && (settings.bookStyle == BookStyle.SPLIT || beside) -> SplitLayout(model, ui, layout, book.left, book.gap)
             book != null -> BookLayout(model, ui, colors, layout, book.left, book.gap)
-            else -> StandardLayout(model, ui, colors, layout, wide, beside)
+            else -> StandardLayout(model, ui, colors, layout, wide, beside, edge)
         }
     }
 }
@@ -103,11 +107,15 @@ private fun bookSplit(trigger: BookTrigger, posture: Posture, wide: Boolean, wid
 private val topInsets: WindowInsets
     @Composable get() = WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
 
+/** Bord à bord : la barre d'état n'a plus de place réservée. */
+private val sideInsets: WindowInsets
+    @Composable get() = WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal)
+
 private val bottomInsets: WindowInsets
     @Composable get() = WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom)
 
 @Composable
-private fun StandardLayout(model: AppModel, ui: UiState, colors: FrameColors, layout: LayoutPrefs, wide: Boolean, beside: Boolean) {
+private fun StandardLayout(model: AppModel, ui: UiState, colors: FrameColors, layout: LayoutPrefs, wide: Boolean, beside: Boolean, edge: EdgeTop?) {
     val browser = model.browser
     val tab = browser.active
     // Écran large, tout en bas : onglets d'un côté, barre d'adresse de l'autre.
@@ -118,14 +126,22 @@ private fun StandardLayout(model: AppModel, ui: UiState, colors: FrameColors, la
     val side = layout.tabs == TabsLayout.SIDE && !thumbs
     val railLeft = layout.tabsSide == Side.LEFT
     val visible = !browser.barsHidden || ui.editing
-    Column(Modifier.fillMaxSize().windowInsetsPadding(topInsets).windowInsetsPadding(bottomInsets)) {
+    // Rien au-dessus de la page : elle monte jusqu'au bord, sous la caméra.
+    // Ce qui est à TitanFox (nouvel onglet, colonne d'onglets…) commence dessous.
+    val ownContent = side || beside || tab == null || tab.isNewTab || tab.problem != null
+    val guard = if (edge != null && !barTop && !stripTop && ownContent) edge.bottom else 0.dp
+    Column(Modifier.fillMaxSize().windowInsetsPadding(if (edge != null) sideInsets else topInsets).windowInsetsPadding(bottomInsets)) {
         AnimatedVisibility(visible, enter = expandVertically(), exit = shrinkVertically()) {
             Column {
-                if (stripTop) TabStrip(model, ui, colors, BarPosition.TOP)
-                if (barTop) Toolbar(model, ui, tab, colors, wide, layout.tabs == TabsLayout.GRID, BarPosition.TOP)
+                if (stripTop && edge != null) {
+                    EdgeRow(edge, colors) { TabStrip(model, ui, colors, BarPosition.TOP, it) }
+                } else if (stripTop) {
+                    TabStrip(model, ui, colors, BarPosition.TOP)
+                }
+                if (barTop) Toolbar(model, ui, tab, colors, wide, layout.tabs == TabsLayout.GRID, BarPosition.TOP, edge = edge.takeIf { !stripTop })
             }
         }
-        Row(Modifier.weight(1f)) {
+        Row(Modifier.weight(1f).padding(top = guard)) {
             if (side && railLeft) TabRail(model, colors, ui = ui)
             PageZone(model, ui, tab, beside, reverseSuggestions = !barTop, Modifier.weight(1f).fillMaxHeight())
             if (side && !railLeft) TabRail(model, colors, ui = ui)

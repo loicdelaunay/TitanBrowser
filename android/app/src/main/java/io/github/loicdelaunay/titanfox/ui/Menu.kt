@@ -31,7 +31,7 @@ fun BrowserMenu(model: AppModel, ui: UiState, tab: Tab?, wide: Boolean) {
         ui.menuOpen = false
     }
 
-    DropdownMenu(expanded = ui.menuOpen, onDismissRequest = ::close, modifier = Modifier.widthIn(min = 248.dp)) {
+    TfDropdownMenu(expanded = ui.menuOpen, onDismissRequest = ::close, modifier = Modifier.widthIn(min = 248.dp)) {
         if (!wide) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 TfIconButton(R.drawable.ic_arrow_forward, "Suivante", { browser.forward(); close() }, enabled = tab?.canGoForward == true)

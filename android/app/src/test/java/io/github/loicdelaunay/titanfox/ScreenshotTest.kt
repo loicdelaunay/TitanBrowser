@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -42,6 +43,9 @@ import io.github.loicdelaunay.titanfox.sync.TabEntryJson
 import io.github.loicdelaunay.titanfox.sync.TabSetJson
 import io.github.loicdelaunay.titanfox.theme.TitanFoxTheme
 import io.github.loicdelaunay.titanfox.ui.BrowserApp
+import io.github.loicdelaunay.titanfox.ui.CameraHole
+import io.github.loicdelaunay.titanfox.ui.LocalCameraHole
+import io.github.loicdelaunay.titanfox.ui.LocalStatusPreview
 import io.github.loicdelaunay.titanfox.browser.MediaState
 import io.github.loicdelaunay.titanfox.ui.LocalMediaPreview
 import io.github.loicdelaunay.titanfox.ui.LocalPagePlaceholder
@@ -53,6 +57,7 @@ import io.github.loicdelaunay.titanfox.update.Updater
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -130,9 +135,9 @@ class ScreenshotTest {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
-    private fun model(settings: AppSettings = AppSettings(), newTab: Boolean = false, private: Boolean = false, optimizer: NetworkOptimizer? = null): AppModel {
+    private fun model(settings: AppSettings = AppSettings(), newTab: Boolean = false, private: Boolean = false, optimizer: NetworkOptimizer? = null, prompt: Boolean = false): AppModel {
         val context = RuntimeEnvironment.getApplication()
-        val store = SettingsStore(context).also { it.replaceFromSync(settings) }
+        val store = SettingsStore(context).also { it.replaceFromSync(if (prompt) settings else settings.copy(edgePromptDone = true)) }
         val library = FakeLibrary()
         val browser = Browser({ store.current }, library)
         fun tab(url: String, title: String, color: Int?, select: Boolean = false, incognito: Boolean = false) =
@@ -157,11 +162,17 @@ class ScreenshotTest {
         return AppModel(store, browser, library, sync, updater, content, optimizer = optimizer)
     }
 
-    private fun show(model: AppModel, posture: Posture = Posture(), ui: UiState = UiState(), media: MediaState? = null) {
+    private fun show(model: AppModel, posture: Posture = Posture(), ui: UiState = UiState(), media: MediaState? = null, hole: CameraHole? = null) {
         compose.setContent {
             val settings = model.settings.current
-            CompositionLocalProvider(LocalPagePlaceholder provides { tab -> FakePage(tab) }, LocalMediaPreview provides media) {
-                TitanFoxTheme(settings) { BrowserApp(model, posture, onExit = {}, ui = ui) }
+            CompositionLocalProvider(LocalPagePlaceholder provides { tab -> FakePage(tab) }, LocalMediaPreview provides media, LocalCameraHole provides hole, LocalStatusPreview provides ("18:42" to 82)) {
+                TitanFoxTheme(settings) {
+                    Box {
+                        BrowserApp(model, posture, onExit = {}, ui = ui)
+                        // La caméra, comme sur l'appareil.
+                        if (hole != null) Box(Modifier.offset(hole.left, hole.bottom - (hole.right - hole.left)).size(hole.right - hole.left).clip(CircleShape).background(Color.Black))
+                    }
+                }
             }
         }
         compose.waitForIdle()
@@ -170,6 +181,58 @@ class ScreenshotTest {
     private fun shot(name: String) = compose.onRoot().captureRoboImage("src/test/snapshots/$name.png")
 
     private fun screen(name: String) = captureScreenRoboImage("src/test/snapshots/$name.png")
+
+    // --- Bord à bord ---------------------------------------------------------------
+
+    private val middle = CameraHole(191.dp, 220.dp, 42.dp)
+    private val edge = AppSettings(edgeToEdge = true)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-xxhdpi")
+    fun edge_phone() {
+        show(model(edge), hole = middle)
+        shot("edge_phone")
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h780dp-night-xxhdpi")
+    fun edge_small_phone() {
+        show(model(edge.copy(themeMode = "dark")), hole = CameraHole(166.dp, 194.dp, 38.dp))
+        shot("edge_small_phone")
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-xxhdpi")
+    fun edge_phone_editing() {
+        val model = model(edge)
+        show(model, ui = UiState().apply { startEditing(model.browser.active) }, hole = middle)
+        shot("edge_phone_editing")
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-xxhdpi")
+    fun edge_phone_bottom() {
+        show(model(edge.copy(narrow = LayoutPrefs(bar = BarPosition.BOTTOM))), hole = middle)
+        shot("edge_phone_bottom")
+    }
+
+    @Test
+    @Config(qualifiers = "w841dp-h701dp-xhdpi")
+    fun edge_unfolded() {
+        show(model(edge), hole = CameraHole(785.dp, 812.dp, 40.dp))
+        shot("edge_unfolded")
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-xxhdpi")
+    fun edge_prompt() {
+        val model = model(prompt = true)
+        show(model, hole = middle)
+        shot("edge_prompt")
+        compose.onNodeWithText("Essayer").performClick()
+        compose.waitForIdle()
+        assertTrue(model.settings.current.edgeToEdge && model.settings.current.edgePromptDone)
+    }
 
     // --- Téléphone ---------------------------------------------------------------
 

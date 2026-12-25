@@ -27,12 +27,28 @@ echo "écran : $screen"
 covers() { [ "$(state)" = "true $screen" ]; }
 ready() { [ -n "$(state)" ]; }
 back() { [ "$(state)" = "$before" ]; }
+# Barres des menus à l'écran, selon le système (fenêtres de son niveau).
+cat > "$profile/menus.swift" <<'SWIFT'
+import AppKit
+let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]]
+let menus = windows.filter { ($0[kCGWindowLayer as String] as? Int) == Int(CGWindowLevelForKey(.mainMenuWindow)) }
+let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"
+print(menus.count, front)
+SWIFT
+swiftc "$profile/menus.swift" -o "$profile/menus"
+menus() { "$profile/menus" | cut -d' ' -f1; }
+hidden() { [ "$(menus)" = 0 ]; }
+visible() { [ "$(menus)" -ge 1 ]; }
+front() { [ "$("$profile/menus" | cut -d' ' -f2-)" = "$1" ]; }
 page() { call list_tabs '{}' | grep -q "Bord à bord"; }
 
 echo '<!doctype html><meta charset=utf-8><title>Bord à bord</title><body style="margin:0;background:#cde"><h1>Haut de la page</h1>' > "$profile/page.html"
-TITANFOX_ENCOCHE=$(( ${screen%% *} / 2 - 100 )),200,33 TITANFOX_PROFILE_DIR="$profile" "$app/Contents/MacOS/titanfox" "file://$profile/page.html" > "$out/bord.log" 2>&1 &
-pid=$!
+start() { open -n -a "$app" --stdout "$out/bord.log" --stderr "$out/bord.log" --env "TITANFOX_PROFILE_DIR=$profile" "$@"; }
+start --env "TITANFOX_ENCOCHE=$(( ${screen%% *} / 2 - 100 )),200,33" --args "file://$profile/page.html"
 wait_for 60 ready; check "TitanFox est lancé" $?
+pid=$(pgrep -nx titanfox)
+wait_for 10 front TitanFox; check "TitanFox est devant" $?
+visible; check "la barre des menus est là ($("$profile/menus"))" $?
 wait_for 20 page; check "la page est ouverte" $?
 sleep 2
 before="$(state)"
@@ -43,6 +59,11 @@ wait_for 15 covers; check "la fenêtre couvre tout l'écran ($(state))" $?
 sleep 3
 screencapture -x "$out/bord-a-bord.png"
 wait_for 5 covers; check "elle y reste" $?
+hidden; check "la barre des menus a disparu ($("$profile/menus"))" $?
+open -a Finder; sleep 2
+visible; check "une autre application la retrouve ($("$profile/menus"))" $?
+osascript -e "tell application \"$app\" to activate"; sleep 2
+hidden; check "elle repart quand TitanFox revient devant ($("$profile/menus"))" $?
 call shortcut '{"name":"fullscreen"}' > /dev/null; sleep 2
 screencapture -x "$out/bord-plein-ecran.png"
 covers; check "F11 garde tout l'écran" $?
@@ -50,19 +71,20 @@ call shortcut '{"name":"fullscreen"}' > /dev/null; sleep 1
 call shortcut '{"name":"edge_to_edge"}' > /dev/null
 wait_for 15 back; check "la fenêtre retrouve sa taille ($(state))" $?
 sleep 2
+visible; check "la barre des menus revient ($("$profile/menus"))" $?
 screencapture -x "$out/bord-sortie.png"
 call shortcut '{"name":"edge_to_edge"}' > /dev/null
 wait_for 15 covers; check "le mode se remet" $?
 call open_tab '{}' > /dev/null; sleep 1
 kill -0 $pid; check "TitanFox tourne toujours" $?
-kill $pid; wait $pid 2> /dev/null
+kill $pid; sleep 3
 # Relancé, il reprend le mode tout seul.
-TITANFOX_PROFILE_DIR="$profile" "$app/Contents/MacOS/titanfox" >> "$out/bord.log" 2>&1 &
-pid=$!
+start
 wait_for 60 covers; check "au lancement suivant, tout l'écran" $?
 sleep 2
+hidden; check "sans barre des menus non plus ($("$profile/menus"))" $?
 screencapture -x "$out/bord-sans-encoche.png"
-kill $pid; wait $pid 2> /dev/null
+pkill -x titanfox; sleep 2
 tail -5 "$out/bord.log"
 rm -rf "$profile"
 if [ "$failures" -gt 0 ]; then echo "$failures ÉCHEC(S)"; exit 1; fi

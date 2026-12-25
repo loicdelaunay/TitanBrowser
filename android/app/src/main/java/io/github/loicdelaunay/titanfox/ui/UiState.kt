@@ -18,6 +18,8 @@ class UiState {
     /** Grille des onglets : onglets privés affichés. */
     var privateTabs by mutableStateOf(false)
     var editing by mutableStateOf(false)
+    /** Bord à bord : la barre d'état est cachée. */
+    var statusHidden by mutableStateOf(false)
     var editText by mutableStateOf(TextFieldValue())
     var menuOpen by mutableStateOf(false)
     /** Adresse à envoyer à un autre appareil (choix de l'appareil). */
