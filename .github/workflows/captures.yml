@@ -21,32 +21,32 @@ permissions:
 
 jobs:
   captures:
-    name: Windows
-    runs-on: windows-latest
-    timeout-minutes: 20
-    defaults:
-      run:
-        shell: bash
-    env:
-      GH_TOKEN: ${{ github.token }}
+    name: Sonde Mac
+    runs-on: macos-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      # `version.txt` : exécution de la CI à photographier ;
-      # vide : la dernière version publiée.
-      - name: Version
+      - name: Qui ouvre le lien ?
         run: |
-          run=$(tr -d '[:space:]' < tools/captures/version.txt)
-          if [ -n "$run" ]; then
-            gh run download "$run" -n TitanFox-windows-x64 -D version/TitanFox
-          else
-            gh release download -p TitanFox-windows-x64.zip
-            7z x TitanFox-windows-x64.zip -oversion > /dev/null
-          fi
-      - name: Captures
-        run: node tools/captures/captures.mjs "$(find version -name titanfox.exe | head -1)" captures "$(tr -d '[:space:]' < tools/captures/scenes.txt)"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: captures
-          path: captures
-          if-no-files-found: ignore
+          reg=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+          cat > qui.swift <<'SWIFT'
+          import AppKit
+          for a in CommandLine.arguments.dropFirst() {
+            let u = URL(string: a)
+            print(a, u == nil ? "adresse refusée" : (NSWorkspace.shared.urlForApplication(toOpen: u!)?.path ?? "aucune"))
+          }
+          SWIFT
+          swiftc qui.swift -o qui
+          ./qui mailto:a mailto:// facetime:// facetime:a maps:// x-apple.systempreferences:// itms-apps://
+          essai() {
+            local app="$1/Essai$2.app" recus="$PWD/recus$2.txt"; mkdir -p "$1"; touch "$recus"
+            osacompile -o "$app" -e 'on open location lien' -e "do shell script \"echo \" & quoted form of lien & \" >> $recus\"" -e 'end open location' -e 'on run' -e 'end run'
+            /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$app/Contents/Info.plist" || true
+            /usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string io.github.loicdelaunay.titanfox.essai$2" -c "Add :CFBundleURLTypes array" -c "Add :CFBundleURLTypes:0 dict" -c "Add :CFBundleURLTypes:0:CFBundleURLName string essai" -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string titanfox-essai$2" "$app/Contents/Info.plist"; echo "plist $?"
+            codesign --force --sign - "$app"; echo "signature $?"
+            $reg -f "$app"; echo "inscription $?"; sleep 3
+            ./qui "titanfox-essai$2://" "titanfox-essai$2:a" "titanfox-essai$2://x/y"
+            open "titanfox-essai$2://ouvert"; echo "open $?"; sleep 6; echo "reçu : $(cat "$recus")"
+          }
+          echo "== dossier temporaire"; essai "$(mktemp -d)" 1
+          echo "== ~/Applications"; essai "$HOME/Applications" 2
+          plutil -p "$HOME/Applications/Essai2.app/Contents/Info.plist" | tail -30
