@@ -135,7 +135,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        partie: [chargement, publicites, survol, cote-a-cote, lecture, traduction, mots-de-passe, assistant, optimisation]
+        partie: [chargement, publicites, survol, cote-a-cote, lecture, traduction, mots-de-passe, assistant, optimisation, telechargements, telechargements-classiques, actualiser]
     runs-on: windows-latest
     timeout-minutes: 20
     steps:

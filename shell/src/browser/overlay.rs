@@ -162,6 +162,9 @@ pub(super) enum OverlayKind {
     Select(SelectPopup),
     /// Panneau du cadenas : connexion et autorisations du site.
     Site,
+    /// Clic droit sur Actualiser ; `confirm` : confirmation de l'effacement
+    /// des données du site.
+    Reload { confirm: bool },
     /// Derniers téléchargements.
     Downloads,
     /// Panneau des extensions installées (ouverture et épinglage).
@@ -393,6 +396,7 @@ impl Browser {
                 self.page_menu(tab, items, link, image, x, y)
             },
             OverlayKind::Site => self.site_menu(),
+            OverlayKind::Reload { confirm } => self.reload_menu(*confirm, overlay.position),
             OverlayKind::Windows => self.windows_menu(window, cx),
             OverlayKind::ExtensionItem(id) => self.extension_item_menu(id.clone()),
             OverlayKind::SidePanelItem(id) => self.side_panel_item_menu(*id),

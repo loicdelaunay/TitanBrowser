@@ -81,6 +81,7 @@ actions!(
         PreviousTab,
         FocusAddressBar,
         Reload,
+        HardReload,
         GoBack,
         GoForward,
         ToggleBookmark,
@@ -120,7 +121,7 @@ actions!(
 /// [`EngineMsg::Shortcut`].
 pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
     // « secondary » : Commande sur macOS, Ctrl ailleurs.
-    let bindings: [(&str, Box<dyn Action>); 46] = [
+    let bindings: [(&str, Box<dyn Action>); 49] = [
         ("secondary-t", Box::new(NewTab)),
         ("secondary-w", Box::new(CloseTab)),
         ("secondary-f4", Box::new(CloseTab)),
@@ -134,6 +135,9 @@ pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
         ("f6", Box::new(FocusAddressBar)),
         ("secondary-r", Box::new(Reload)),
         ("f5", Box::new(Reload)),
+        ("secondary-shift-r", Box::new(HardReload)),
+        ("secondary-f5", Box::new(HardReload)),
+        ("shift-f5", Box::new(HardReload)),
         ("alt-left", Box::new(GoBack)),
         ("alt-right", Box::new(GoForward)),
         ("secondary-d", Box::new(ToggleBookmark)),
@@ -780,6 +784,7 @@ pub struct Browser {
     pub(super) power_saving: Option<crate::platform::PowerSaving>,
     /// Optimisation réseau : compte utilisé et raison d'un arrêt.
     optimizing: optimize::Optimizing,
+    engine_downloads: downloads::EngineDownloads,
     /// Synchronisation : champs du compte, formulaire choisi, confirmation de suppression.
     sync_inputs: sync_ui::SyncInputs,
     /// Agent utilisateur personnalisé (réglages, moteur de rendu).
@@ -1123,6 +1128,7 @@ impl Browser {
             dark_mode_active_cache: false,
             power_saving: crate::platform::power_saving(),
             optimizing: optimize::Optimizing::default(),
+            engine_downloads: downloads::EngineDownloads::new(cx),
             sync_inputs,
             user_agent_input,
             sync_form: sync_ui::AccountForm::default(),
@@ -1856,6 +1862,7 @@ impl Browser {
         self.close_overlay(cx);
         self.close_inspector(cx);
         self.fail_pending("le moteur a été relancé", cx);
+        self.engine_downloads.interrupt();
         self.network.clear();
         for tab in &mut self.tabs {
             tab.loading = false;
@@ -2014,6 +2021,7 @@ impl Browser {
                     tab.loading = false;
                 }
                 self.fail_pending("le moteur s'est arrêté", cx);
+                self.engine_downloads.interrupt();
                 cx.notify();
                 return;
             },
@@ -2355,19 +2363,23 @@ impl Browser {
             EngineMsg::DarkModeReport { id, host, page_is_dark, applied, anti_flash_triggered } => {
                 self.on_dark_mode_report(id, host, page_is_dark, applied, anti_flash_triggered, cx);
             },
-            EngineMsg::PageFile { url, name, path, .. } => self.on_page_file(url, name, path, window, cx),
-            EngineMsg::Download { url, referrer, cookies, user_agent, filename, .. } => {
+            EngineMsg::DownloadProgress { ticket, received, total } => self.on_download_progress(ticket, received, total),
+            EngineMsg::DownloadEnded { ticket, error } => self.on_download_ended(ticket, error),
+            EngineMsg::Download { url, referrer, cookies, user_agent, filename, size, ticket, engine_only, .. } => {
                 // Bouton « Ajouter à Chrome » du Chrome Web Store : WebView2 redirige
                 // le CRX vers `permanently-removed.invalid` ; on l'installe nous-mêmes.
                 if let Some(id) = crate::extensions::store_id_from_crx_download_url(&url) {
+                    if let Some(ticket) = ticket {
+                        self.send(ShellMsg::SaveDownload { ticket, path: None });
+                    }
                     self.install_extension_from_store(id, cx);
                     self.show_page(InternalPage::Extensions, window, cx);
                 } else {
-                    self.start_download(
-                        titanfox_downloads::HttpRequest { url, referrer, cookies, user_agent, filename, dir: None },
-                        window,
-                        cx,
-                    );
+                    let request = titanfox_downloads::HttpRequest { url, referrer, cookies, user_agent, filename, dir: None };
+                    match ticket {
+                        Some(ticket) => self.on_engine_download(ticket, engine_only, size, request, window, cx),
+                        None => self.start_download(request, window, cx),
+                    }
                 }
             },
         }
@@ -2391,6 +2403,7 @@ impl Browser {
             Shortcut::ZoomOut => self.zoom(Some(false), cx),
             Shortcut::ZoomReset => self.zoom(None, cx),
             Shortcut::Reload => self.reload(cx),
+            Shortcut::HardReload => self.hard_reload(false, cx),
             Shortcut::Back => self.go_back(cx),
             Shortcut::Forward => self.go_forward(cx),
             Shortcut::SelectTab(index) => self.select_tab(index as usize, window, cx),
@@ -3642,6 +3655,27 @@ impl Browser {
         cx.notify();
     }
 
+    /// Recharge sans rien reprendre du cache ; `clear` : le vide d'abord.
+    fn hard_reload(&mut self, clear: bool, cx: &mut Context<Self>) {
+        let tab = &self.tabs[self.active];
+        // Page plantée ou figée : à recréer, comme avec Actualiser.
+        if tab.crashed.is_some() || tab.frozen != Frozen::No {
+            self.reload(cx);
+        } else if let Some(tab) = self.active_web_tab() {
+            self.send(ShellMsg::HardReload { id: tab.id, clear });
+            cx.notify();
+        }
+    }
+
+    /// Cookies et données du site affiché, puis rechargement.
+    fn clear_site_data(&mut self, origin: String, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_web_tab() {
+            log::info!("données du site effacées à la demande de l'utilisateur");
+            self.send(ShellMsg::ClearSiteData { id: tab.id, origin });
+            cx.notify();
+        }
+    }
+
     fn go_back(&mut self, _cx: &mut Context<Self>) {
         if let Some(tab) = self.active_web_tab().filter(|tab| tab.can_go_back) {
             self.send(ShellMsg::GoBack { id: tab.id });
@@ -3900,6 +3934,7 @@ impl Render for Browser {
                 this.focus_address_bar(window, cx)
             }))
             .on_action(cx.listener(|this, _: &Reload, _, cx| this.reload(cx)))
+            .on_action(cx.listener(|this, _: &HardReload, _, cx| this.hard_reload(false, cx)))
             .on_action(cx.listener(|this, _: &GoBack, _, cx| this.go_back(cx)))
             .on_action(cx.listener(|this, _: &GoForward, _, cx| this.go_forward(cx)))
             .on_action(cx.listener(|this, _: &ToggleBookmark, window, cx| this.toggle_bookmark(window, cx)))

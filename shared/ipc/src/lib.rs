@@ -446,6 +446,17 @@ pub enum ShellMsg {
     GoBack { id: TabId },
     GoForward { id: TabId },
     Reload { id: TabId },
+    /// Recharge sans rien reprendre du cache (Ctrl+Maj+R) ; `clear` : vide
+    /// d'abord tout le cache.
+    HardReload { id: TabId, clear: bool },
+    /// Efface les cookies et les données du site affiché, si la page est
+    /// toujours de l'origine `origin`, puis la recharge.
+    ClearSiteData { id: TabId, origin: String },
+    /// Réponse à un [`EngineMsg::Download`] qui porte ce `ticket` : le moteur
+    /// l'écrit lui-même dans `path`, ou l'abandonne (`None`).
+    SaveDownload { ticket: u64, path: Option<String> },
+    /// Annule un téléchargement que le moteur écrit.
+    CancelDownload { ticket: u64 },
     /// Place la zone de rendu ; `visible = false` la masque (page de réglages, etc.).
     SetBounds { rect: Rect, visible: bool },
     SetZoom { id: TabId, zoom: f32 },
@@ -702,6 +713,8 @@ pub enum Shortcut {
     ZoomOut,
     ZoomReset,
     Reload,
+    /// Ctrl+Maj+R, Ctrl+F5.
+    HardReload,
     Back,
     Forward,
     /// Ctrl+1 … Ctrl+8 (index à partir de 0) ; Ctrl+9 = dernier onglet (`u8::MAX`).
@@ -845,7 +858,8 @@ pub enum EngineMsg {
     PermissionRequest { id: TabId, request: u64, origin: String, kind: String },
     /// La page entre dans son plein écran (vidéo) ou en sort.
     PageFullscreen { id: TabId, fullscreen: bool },
-    /// Un téléchargement est demandé ; le moteur l'a annulé de son côté et le
+    /// Un téléchargement est demandé. Avec un `ticket`, le moteur attend
+    /// [`ShellMsg::SaveDownload`] ; sans, il l'a déjà abandonné et le
     /// confie au gestionnaire de téléchargements du shell.
     Download {
         id: TabId,
@@ -857,11 +871,17 @@ pub enum EngineMsg {
         /// Nom de fichier proposé par le serveur ou le moteur.
         filename: Option<String>,
         size: Option<u64>,
+        #[serde(default)]
+        ticket: Option<u64>,
+        /// Le redemander à l'adresse ne donnerait pas le même fichier :
+        /// fabriqué par la page (`blob:`, `data:`) ou réponse à un formulaire.
+        #[serde(default)]
+        engine_only: bool,
     },
-    /// Fichier fabriqué par la page elle-même (`blob:`, `data:`) : lui seul
-    /// peut l'écrire, le moteur l'a donc enregistré dans un dossier provisoire.
-    /// `path` : `None` si la page n'a pas pu le fournir.
-    PageFile { id: TabId, url: String, name: String, path: Option<String> },
+    /// Avancement d'un téléchargement que le moteur écrit.
+    DownloadProgress { ticket: u64, received: u64, total: Option<u64> },
+    /// Il est terminé ; `error` : ce qui l'a interrompu.
+    DownloadEnded { ticket: u64, error: Option<String> },
     /// Réponse à [`ShellMsg::ReadCookies`].
     Cookies { request: u64, result: Result<Vec<Cookie>, String> },
     /// Document que ce moteur n'affiche pas (PDF avec Servo).

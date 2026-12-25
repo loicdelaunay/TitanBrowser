@@ -1,6 +1,6 @@
 // Essai des onglets d'une version de TitanFox, sous Windows.
 //
-//   node onglets.mjs <titanfox.exe> chargement|publicites|survol|cote-a-cote|lecture|traduction|mots-de-passe|assistant|optimisation [dossier des captures]
+//   node onglets.mjs <titanfox.exe> chargement|publicites|survol|cote-a-cote|lecture|traduction|mots-de-passe|assistant|optimisation|telechargements|telechargements-classiques|actualiser [dossier des captures]
 //
 // « chargement » : aucun onglet ne doit rester en « Chargement… ».
 // « publicites » : de vrais clics dans une page ; les onglets publicitaires
@@ -11,6 +11,7 @@
 // (voir assistant.mjs).
 // « optimisation » : images et pages réduites par le vrai serveur, dont
 // l'exécutable est donné par TITANFOX_SYNC_EXE (voir optimisation.mjs).
+// « telechargements », « actualiser » : voir telechargements.mjs.
 // « cote-a-cote » : deux pages affichées ensemble, un clic donne la main à l'autre.
 //
 // Le navigateur est piloté par son interface d'automatisation (MCP), avec un
@@ -21,6 +22,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { assistant, httpClient } from './assistant.mjs';
+import { downloads, reloads, serve as serveDownloads } from './telechargements.mjs';
 import { connect, optimisation, page as imagesPage } from './optimisation.mjs';
 
 const [exe, part = 'chargement', captures = 'essai-onglets'] = process.argv.slice(2);
@@ -29,12 +31,15 @@ const PORT = 47811;
 const IMAGES = ['shell/assets/macos/TitanFox-1024.png', 'docs/screenshots/panneau-telephone.webp', 'docs/screenshots/cote-a-cote.webp'];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'titanfox-onglets-'));
+const folder = path.join(dir, 'recus');
+fs.mkdirSync(folder);
 fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ restore_session: false, check_updates: false, addons_auto_update: false, background_prompt_done: true, mcp_enabled: true, mcp_port: PORT,
   // Les fenêtres de la partie « chargement » s'ouvrent sans geste.
   popup_level: part === 'chargement' ? 'ads' : 'suspicious',
   user_filters: ['||pub.localhost^$popup'],
   // Débogage distant : le port DevTools de WebView2.
   remote_devtools: part === 'assistant', remote_devtools_port: PORT + 2,
+  download_dir: folder, download_classic: part === 'telechargements-classiques',
   optimize: { enabled: part === 'optimisation' },
 }));
 
@@ -56,6 +61,7 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const wait = Number(url.searchParams.get('ms') || 0);
   await sleep(wait);
+  if (url.pathname.startsWith('/t/') && (await serveDownloads(req, res, url, sleep))) return;
   if (url.pathname === '/vers-pub') { res.statusCode = 302; res.setHeader('Location', `http://pub.localhost:${server.address().port}/redirigee`); return res.end(); }
   if (url.pathname === '/rien') { res.statusCode = 204; return res.end(); }
   if (url.pathname === '/fichier') {
@@ -224,6 +230,10 @@ try {
     const { engine } = await tool('get_state');
     console.log(`${engine === 'ready' ? 'ok    ' : 'ÉCHEC '} moteur après le survol des onglets : ${engine}`);
     if (engine !== 'ready') failures.push('moteur arrêté par le survol');
+  } else if (part.startsWith('telechargements') || part === 'actualiser') {
+    const check = (what, ok, detail = '') => { console.log(`${ok ? 'ok    ' : 'ÉCHEC '} ${what}${ok ? '' : ` : ${JSON.stringify(detail)}`}`); if (!ok) failures.push(what); };
+    if (part === 'actualiser') await reloads({ tool, sleep, base: BASE, pid: child.pid, check, screenshot });
+    else await downloads({ tool, tabs, sleep, base: BASE, dir, folder, classic: part === 'telechargements-classiques', check, screenshot });
   } else if (part === 'cote-a-cote') {
     const check = (what, ok, detail = '') => { console.log(`${ok ? 'ok    ' : 'ÉCHEC '} ${what}${ok ? '' : ` : ${JSON.stringify(detail)}`}`); if (!ok) failures.push(what); };
     const size = (id) => tool('eval_js', { id, script: '({ w: innerWidth, h: innerHeight, vue: document.visibilityState, clavier: document.hasFocus() })' }).then((v) => (typeof v === 'string' ? JSON.parse(v) : v.result ? JSON.parse(v.result) : v));
