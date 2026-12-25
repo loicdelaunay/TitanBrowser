@@ -40,6 +40,8 @@ export async function serve(req, res, url, sleep) {
       if (!/session=ouverte/.test(req.headers.cookie ?? '')) { res.statusCode = 403; res.end('refusé'); return true; }
       return file('reserve.bin', 'reserve');
     }
+    case '/t/lent':
+      return html(`<script>setTimeout(() => { location.href = '/t/gros' }, 400)</script>`);
     case '/t/gros': {
       res.setHeader('Content-Length', BIG);
       res.setHeader('Content-Type', 'application/octet-stream');
@@ -87,8 +89,9 @@ export async function downloads({ tool, tabs, sleep, base, dir, folder, classic,
   }
 
   // Gros fichier : son avancement se voit, et le mode classique ne demande rien deux fois.
-  await tool('eval_js', { script: `const a = document.createElement('a'); a.href = '${base}/t/gros'; document.body.append(a); a.click(); 1` });
-  await sleep(1500);
+  // Depuis une page neuve : un second téléchargement sans clic demande l'accord, comme dans Chrome.
+  await tool('navigate', { url: `${base}/t/lent` });
+  await sleep(2200);
   screenshot(classic ? 'classique' : 'gestionnaire');
   await until(() => done('gros.bin'), 60);
   const size = fs.existsSync(path.join(folder, 'gros.bin')) ? fs.statSync(path.join(folder, 'gros.bin')).size : 0;
