@@ -90,7 +90,7 @@ private fun DownloadRow(model: AppModel, record: DownloadRecord) {
         }
         Box {
             TfIconButton(R.drawable.ic_more_vert, "Plus d'actions", { menu = true })
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            TfDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 if (open != null) {
                     DropdownMenuItem(text = { Text("Ouvrir") }, leadingIcon = { TfIcon(R.drawable.ic_open_in_new, null) }, onClick = {
                         menu = false

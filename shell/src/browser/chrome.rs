@@ -236,10 +236,10 @@ fn merged_tools_width(room: f32, unit: f32, tabs_share: u8) -> Pixels {
 }
 
 /// Boutons secondaires (panneau latéral, accueil, marque-pages, historique,
-/// dans cet ordre) qui tiennent sans trop réduire l'adresse.
-fn optional_buttons(width: f32, pinned: usize) -> usize {
+/// dans cet ordre) qui tiennent en laissant `address` à l'adresse.
+fn optional_buttons(width: f32, pinned: usize, address: f32) -> usize {
     // Précédent, suivant, actualiser, extensions, mode sombre, bouclier, menu : 7.
-    let left = width - (7 + pinned) as f32 * 38. - 230.;
+    let left = width - (7 + pinned) as f32 * 38. - address;
     (left / 38.).clamp(0., 4.) as usize
 }
 
@@ -300,6 +300,7 @@ impl Browser {
         layers.extend(self.render_media_session_dialog(cx).map(IntoElement::into_any_element));
         layers.extend(self.render_install_dialog(window, cx).map(IntoElement::into_any_element));
         layers.extend(self.render_update_toast(window, cx));
+        layers.extend(self.render_edge_prompt(window, cx));
         layers.extend(self.render_popup_notice(window, cx));
         layers.extend(self.render_password_layers(window, cx));
 
@@ -313,9 +314,12 @@ impl Browser {
         // Plein écran : la page seule ; avec F11, une fine bande en haut
         // révèle les barres quand la souris l'atteint.
         match self.fullscreen {
-            Some(Fullscreen::Page) => return root.child(self.render_content(false, window, cx)).children(layers),
+            Some(Fullscreen::Page) => {
+                return root.children(self.edge_guard(window)).child(self.render_content(false, window, cx)).children(layers);
+            },
             Some(Fullscreen::Browser) if !self.chrome_revealed => {
-                let reveal = div().id("fullscreen-reveal").h(px(3.)).w_full().flex_none().on_hover(cx.listener(
+                let strip = self.edge_guard(window).unwrap_or_else(|| div().h(px(3.)));
+                let reveal = strip.id("fullscreen-reveal").w_full().flex_none().on_hover(cx.listener(
                     |this, hovered: &bool, _, cx| {
                         if *hovered {
                             this.chrome_revealed = true;
@@ -367,7 +371,9 @@ impl Browser {
         let root = match self.settings().tab_layout {
             TabLayout::Horizontal => root
                 .map(|root| {
-                    if self.settings().tabs_in_toolbar {
+                    if self.edge.shown {
+                        root.child(self.render_edge_bar(window, cx))
+                    } else if self.settings().tabs_in_toolbar {
                         root.child(self.render_merged_bar(window, cx))
                     } else {
                         root.child(self.render_tab_strip(window, cx)).child(self.render_toolbar(None, window, cx))
@@ -385,7 +391,9 @@ impl Browser {
                         .child(self.render_content(show_side_rail || show_side_push, window, cx))
                         .children(side_overlay),
                 ),
-            TabLayout::Vertical => root.child(self.render_toolbar(None, window, cx)).children(bar).child(
+            TabLayout::Vertical => root
+                .child(if self.edge.shown { self.render_edge_bar(window, cx) } else { self.render_toolbar(None, window, cx) })
+                .children(bar).child(
                 div()
                     .relative()
                     .flex_1()
@@ -791,7 +799,8 @@ impl Browser {
         } else {
             let close_hover = theme.pressed(content);
             // Croix au survol seulement (réglable) : sinon, le titre va jusqu'au bout de l'onglet.
-            let show_close = !self.settings().tab_close_on_hover || self.hover_cards.hovered == Some(id);
+            // De part et d'autre de l'encoche, la place revient au titre.
+            let show_close = !(self.settings().tab_close_on_hover || self.edge.shown) || self.hover_cards.hovered == Some(id);
             pill = pill
                 .px(sp(10.))
                 .child(div().flex_1().min_w_0().truncate().label_large().child(tab.display_title()))
@@ -1064,10 +1073,28 @@ impl Browser {
     /// une séparation à glisser pour partager la largeur.
     fn render_merged_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let theme = Theme::get(cx);
-        let side = self.settings().tabs_side;
         let start = Self::title_bar_start(window, sp(4.));
         let controls = if cfg!(windows) { px(3. * 46.) } else { px(0.) };
         let room = (window.viewport_size().width - start - sp(MERGED_GRIP) - controls).max(px(1.));
+        let row = div()
+            .h(sp(48.))
+            .w_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .pl(start)
+            .bg(self.frame_color(cx))
+            .window_control_area(WindowControlArea::Drag)
+            .map(|bar| self.title_bar_gestures(bar));
+        // Toujours un peu de place pour attraper la fenêtre.
+        self.merged_halves(row, start, room, window, cx)
+            .child(div().w(sp(MERGED_GRIP)).flex_none())
+            .child(self.window_controls(&theme, window, sp(48.)))
+    }
+
+    /// Adresse et onglets dans `row`, qui leur laisse `room` à partir de `start`.
+    pub(super) fn merged_halves(&mut self, row: Div, start: Pixels, room: Pixels, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let theme = Theme::get(cx);
         let tools_width = merged_tools_width(f32::from(room), f32::from(sp(1.)), self.settings().tabs_share);
         let hover = theme.primary.opacity(0.5);
         let divider = div()
@@ -1098,25 +1125,14 @@ impl Browser {
             );
         let tools = self.render_toolbar(Some(tools_width), window, cx);
         let tabs = self.render_tab_list(true, window, cx);
-        let row = div()
-            .h(sp(48.))
-            .w_full()
-            .flex_none()
-            .flex()
-            .items_center()
-            .pl(start)
+        let row = row
             .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<MergedDivider>, _, cx| {
                 this.drag_merged_divider(start, room, event.event.position.x, cx);
-            }))
-            .bg(self.frame_color(cx))
-            .window_control_area(WindowControlArea::Drag)
-            .map(|bar| self.title_bar_gestures(bar));
-        let row = match side {
+            }));
+        match self.settings().tabs_side {
             TabsSide::Right => row.child(tools).child(divider).child(tabs),
             TabsSide::Left => row.child(tabs).child(divider).child(tools),
-        };
-        // Toujours un peu de place pour attraper la fenêtre.
-        row.child(div().w(sp(MERGED_GRIP)).flex_none()).child(self.window_controls(&theme, window, sp(48.)))
+        }
     }
 
     /// Séparation de la barre unique en cours de glissement. Un vrai
@@ -1135,7 +1151,7 @@ impl Browser {
 
     /// Les onglets, le bouton « + », les flèches et celui des fenêtres.
     /// `merged` : dans la barre unique, centrés au lieu d'être posés en bas.
-    fn render_tab_list(&mut self, merged: bool, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn render_tab_list(&mut self, merged: bool, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = Theme::get(cx);
         let fill_height = Self::touches_screen_top(window);
         let tabs = self.render_tab_items(if merged { TabPlace::Merged } else { TabPlace::Strip { fill_height } }, cx);
@@ -1178,12 +1194,13 @@ impl Browser {
         // tactile) au lieu de passer sous les boutons de la fenêtre, et le
         // bouton « + » reste visible à droite.
         let overflowing = self.tab_strip_scroll.max_offset().x > px(0.5);
-        let active_id = self.tabs[self.active].id;
-        if self.tab_strip_revealed.get() != Some(active_id)
+        // Les flèches qui apparaissent peuvent pousser l'onglet actif hors de la vue.
+        let revealed = Some((self.tabs[self.active].id, overflowing));
+        if self.tab_strip_revealed.get() != revealed
             && let Some(item) = self.active_tab_item()
         {
             self.tab_strip_scroll.scroll_to_item(item);
-            self.tab_strip_revealed.set(Some(active_id));
+            self.tab_strip_revealed.set(revealed);
         }
         let scroll = self.tab_strip_scroll.clone();
         let entity = cx.entity().downgrade();
@@ -1401,11 +1418,13 @@ impl Browser {
 
     /// `merged` : largeur donnée dans la barre unique ; les boutons qui
     /// n'y tiennent pas restent dans le menu.
-    fn render_toolbar(&mut self, merged: Option<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_toolbar(&mut self, merged: Option<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let theme = Theme::get(cx);
-        let is_title_bar = merged.is_none() && self.settings().tab_layout == TabLayout::Vertical;
+        let vertical = self.settings().tab_layout == TabLayout::Vertical;
+        let is_title_bar = merged.is_none() && vertical;
         let optional = merged.map_or(4, |width| {
-            optional_buttons(width / sp(1.), self.settings().pinned_extensions.len())
+            // Onglets sur le côté : deux boutons de plus, au début de la barre.
+            optional_buttons(width / sp(1.), self.settings().pinned_extensions.len() + if vertical { 2 } else { 0 }, if self.edge.shown { 290. } else { 230. })
         });
         let hidden = 4 - optional;
         self.toolbar_hidden.set(hidden);
@@ -1414,7 +1433,7 @@ impl Browser {
         let can_reload = tab.is_web();
 
         let mut bar = div()
-            .h(sp(48.))
+            .h(if self.edge.shown { Self::edge_bar_height() } else { sp(48.) })
             .map(|bar| match merged {
                 Some(width) => bar.w(width),
                 None => bar.w_full(),
@@ -1427,6 +1446,8 @@ impl Browser {
             .when(merged.is_none(), |bar| bar.bg(self.frame_color(cx)));
         if is_title_bar {
             bar = bar.window_control_area(WindowControlArea::Drag).map(|bar| self.title_bar_gestures(bar));
+        }
+        if vertical {
             bar = bar.children(self.render_windows_button(cx)).child(
                 icon_button(
                     "rail-toggle",
@@ -2189,9 +2210,9 @@ mod tests {
         assert_eq!(merged_tools_width(700., 1., 75), px(430.));
         assert_eq!(merged_tools_width(500., 1., 45), px(330.));
         assert_eq!(merged_tools_width(2000., 2., 75), px(860.));
-        assert_eq!(optional_buttons(900., 0), 4);
-        assert_eq!(optional_buttons(550., 0), 1);
-        assert_eq!(optional_buttons(550., 3), 0);
+        assert_eq!(optional_buttons(900., 0, 230.), 4);
+        assert_eq!(optional_buttons(550., 0, 230.), 1);
+        assert_eq!(optional_buttons(550., 3, 230.), 0);
     }
 
     #[test]

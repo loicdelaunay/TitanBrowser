@@ -163,7 +163,7 @@ private fun LinkMenuSheet(model: AppModel, menu: LinkMenu, onDismiss: () -> Unit
     if (settings.linkMenuAtFinger && menu.x != null && menu.y != null) {
         // Ancre invisible à l'endroit du doigt : le menu s'y ouvre (et se décale s'il déborde).
         Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(menu.x, menu.y) }.size(1.dp)) {
-            DropdownMenu(expanded = true, onDismissRequest = onDismiss, modifier = Modifier.widthIn(max = 320.dp)) {
+            TfDropdownMenu(expanded = true, onDismissRequest = onDismiss, modifier = Modifier.widthIn(max = 320.dp)) {
                 Text(
                     title, Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,

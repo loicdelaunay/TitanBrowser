@@ -338,6 +338,65 @@ def page_after_an_error():
     absent("Site introuvable")
 
 
+def status_bar_visible():
+    windows = adb("shell", "dumpsys", "window", check=False).stdout.decode("utf-8", "replace")
+    states = re.findall(r"[tT]ype=statusBars[^\n]*?[vV]isible=(true|false)", windows)
+    assert states, "état de la barre d'état introuvable"
+    return states[0] == "true"
+
+
+def status_bar(visible, seconds=10):
+    end = time.time() + seconds
+    while time.time() < end:
+        if status_bar_visible() == visible:
+            return
+        time.sleep(1)
+    raise AssertionError(f"barre d'état {'absente' if visible else 'encore là'}")
+
+
+def edge_to_edge():
+    """La proposition, puis la barre de TitanFox autour de la caméra (découpe simulée par Android)."""
+    adb("shell", "cmd", "overlay", "enable", "com.android.internal.display.cutout.emulation.hole", check=False)
+    time.sleep(4)
+    open_url(f"{LOCAL}/")
+    wait("Nouveau : bord à bord")
+    status_bar(True)
+    shot("bord-proposition")
+    tap("Essayer")
+    status_bar(False)
+    time.sleep(2)
+    shot("bord-a-bord")
+    seen = nodes()
+    menu = next((node for node in seen if node[0] == "Menu"), None)
+    assert menu and menu[2] < 200, f"la barre n'est pas en haut de l'écran : {menu}"
+    # Un menu est une fenêtre à part : la barre d'état ne doit pas revenir.
+    tap("Menu")
+    wait("Réglages", 10)
+    time.sleep(1)
+    shot("bord-menu")
+    status_bar(False)
+    press_back()
+    # L'application quittée puis rouverte.
+    adb("shell", "input", "keyevent", "HOME")
+    status_bar(True)
+    open_url(f"{LOCAL}/")
+    wait("Page locale affichée")
+    status_bar(False)
+    absent("Nouveau : bord à bord")
+    shot("bord-retour")
+
+
+def declined():
+    """« Non merci » : la barre d'état reste, et la question ne revient pas."""
+    adb("shell", "cmd", "overlay", "disable", "com.android.internal.display.cutout.emulation.hole", check=False)
+    open_url(f"{LOCAL}/")
+    wait("Nouveau : bord à bord")
+    tap("Non merci")
+    time.sleep(1)
+    absent("Nouveau : bord à bord")
+    status_bar(True)
+
+
 def report(name):
     """Où en est l'application : fenêtres, journal, et ce que fait son fil principal."""
     def shell(command):
@@ -382,19 +441,10 @@ def start_sync_server():
 sync_server = None
 
 
-def main():
-    global sync_server
-    server = http.server.ThreadingHTTPServer(("0.0.0.0", 8123), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    adb("install", "-r", "-g", APK)
-    install_addon()
-    adb("logcat", "-c", check=False)
+def run(steps):
+    """Lance les étapes l'une après l'autre ; renvoie le nombre d'échecs."""
     failures = 0
-    optimize_steps = ()
-    if SYNC:
-        sync_server = start_sync_server()
-        optimize_steps = (sync_account, optimized_images, many_slow_images, without_the_server)
-    for step in (local_network, back_after_a_link, back_after_a_link_with_result, insecure_site, accepted_site_opens_again, redirect_to_http, bad_certificate, unknown_site, page_after_an_error, addon_changes_the_page, *optimize_steps):
+    for step in steps:
         start = time.time()
         try:
             step()
@@ -404,6 +454,25 @@ def main():
             print(f"ÉCHEC  {step.__name__} : {error}", flush=True)
             shot(f"echec-{step.__name__}")
             report(step.__name__)
+    return failures
+
+
+def main():
+    global sync_server
+    server = http.server.ThreadingHTTPServer(("0.0.0.0", 8123), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    adb("install", "-r", "-g", APK)
+    adb("logcat", "-c", check=False)
+    failures = run((edge_to_edge,))
+    # La suite avec une application neuve, sans ce mode.
+    adb("uninstall", PACKAGE)
+    adb("install", "-g", APK)
+    install_addon()
+    optimize_steps = ()
+    if SYNC:
+        sync_server = start_sync_server()
+        optimize_steps = (sync_account, optimized_images, many_slow_images, without_the_server)
+    failures += run((declined, local_network, back_after_a_link, back_after_a_link_with_result, insecure_site, accepted_site_opens_again, redirect_to_http, bad_certificate, unknown_site, page_after_an_error, addon_changes_the_page, *optimize_steps))
     crashes = adb("logcat", "-d", "-b", "crash", check=False).stdout.decode("utf-8", "replace")
     if PACKAGE in crashes:
         failures += 1

@@ -16,6 +16,8 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import io.github.loicdelaunay.titanfox.AppModel
 
 /** Racine de l'interface : le navigateur, les écrans posés dessus, les dialogues. */
@@ -60,13 +62,23 @@ fun BrowserApp(model: AppModel, posture: Posture, onExit: () -> Unit, ui: UiStat
         }
     }
 
+    // Bord à bord : la barre d'état s'efface ; glisser depuis le haut la rappelle un instant.
+    LaunchedEffect(ui.statusHidden, view) {
+        browser.statusHidden = ui.statusHidden
+        val window = (view.context as? Activity)?.window ?: return@LaunchedEffect
+        WindowCompat.getInsetsController(window, view).apply {
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (ui.statusHidden) hide(WindowInsetsCompat.Type.statusBars()) else if (!browser.fullscreen) show(WindowInsetsCompat.Type.statusBars())
+        }
+    }
+
     // Grille des onglets, réglages… : la page est cachée, pas d'aperçu à en prendre.
     SideEffect { browser.pageCovered = { ui.screen != null } }
 
     // Navigation privée (onglet affiché, ou onglets privés de la grille) : clavier en mode privé.
     val incognitoKeyboard = browser.active?.incognito == true || (ui.screen == Screen.TABS && ui.privateTabs)
 
-    CompositionLocalProvider(LocalAppModel provides model) { IncognitoKeyboard(incognitoKeyboard) { Box(Modifier.fillMaxSize()) {
+    CompositionLocalProvider(LocalAppModel provides model, LocalStatusHidden provides ui.statusHidden) { IncognitoKeyboard(incognitoKeyboard) { Box(Modifier.fillMaxSize()) {
         BrowserLayout(model, ui, posture)
         AnimatedVisibility(ui.screen != null, enter = fadeIn() + slideInVertically { it / 12 }, exit = fadeOut() + slideOutVertically { it / 12 }) {
             val close = { ui.screen = null }
@@ -84,6 +96,7 @@ fun BrowserApp(model: AppModel, posture: Posture, onExit: () -> Unit, ui: UiStat
                 }
             }
         }
+        EdgePrompt(model, ui, Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.safeDrawing))
         UpdateToast(model, Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.safeDrawing))
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(bottom = 64.dp))
         Dialogs(model, ui)

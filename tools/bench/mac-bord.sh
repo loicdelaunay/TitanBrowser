@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Essai sous un vrai macOS du mode « bord à bord » : la fenêtre couvre tout
+# l'écran, barre des menus comprise, puis rend l'écran tel quel. L'encoche est
+# simulée (`TITANFOX_ENCOCHE`) : les machines d'essai n'en ont pas.
+# Utilisation : mac-bord.sh <TitanFox.app> <dossier des captures>
+set -uo pipefail
+app="$(cd "$1" && pwd)"
+out="$2"
+mkdir -p "$out"
+profile="$(mktemp -d)"
+port=8135
+cat > "$profile/settings.json" <<JSON
+{"mcp_enabled": true, "mcp_port": $port, "mcp_notice": false, "check_updates": false, "addons_auto_update": false, "background_prompt_done": true, "restore_session": false}
+JSON
+failures=0
+check() { if [ "$2" = 0 ]; then echo "ok     $1"; else echo "ÉCHEC  $1"; failures=$((failures + 1)); fi; }
+wait_for() { local end=$((SECONDS + $1)); shift; until "$@"; do [ $SECONDS -ge $end ] && return 1; sleep 0.5; done; }
+call() {
+  curl -s -m 10 "http://127.0.0.1:$port/mcp" -H "Authorization: Bearer $(cat "$profile/mcp-token")" -H "Content-Type: application/json" \
+    -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":$2}}" |
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["content"][0]["text"])' 2> /dev/null
+}
+# État : « true 1920 1080 ».
+state() { call get_state '{}' | python3 -c 'import json,sys; s=json.load(sys.stdin); print(str(s["edge_to_edge"]).lower(), *(round(v) for v in s["window_size"]))' 2> /dev/null; }
+screen="$(osascript -l JavaScript -e 'ObjC.import("AppKit"); const f = $.NSScreen.mainScreen.frame.size; `${f.width} ${f.height}`')"
+echo "écran : $screen"
+covers() { [ "$(state)" = "true $screen" ]; }
+ready() { [ -n "$(state)" ]; }
+back() { [ "$(state)" = "$before" ]; }
+page() { call list_tabs '{}' | grep -q "Bord à bord"; }
+
+echo '<!doctype html><meta charset=utf-8><title>Bord à bord</title><body style="margin:0;background:#cde"><h1>Haut de la page</h1>' > "$profile/page.html"
+TITANFOX_ENCOCHE=$(( ${screen%% *} / 2 - 100 )),200,33 TITANFOX_PROFILE_DIR="$profile" "$app/Contents/MacOS/titanfox" "file://$profile/page.html" > "$out/bord.log" 2>&1 &
+pid=$!
+wait_for 60 ready; check "TitanFox est lancé" $?
+wait_for 20 page; check "la page est ouverte" $?
+sleep 2
+before="$(state)"
+echo "fenêtre : $before"
+screencapture -x "$out/bord-proposition.png"
+call shortcut '{"name":"edge_to_edge"}' > /dev/null
+wait_for 15 covers; check "la fenêtre couvre tout l'écran ($(state))" $?
+sleep 3
+screencapture -x "$out/bord-a-bord.png"
+wait_for 5 covers; check "elle y reste" $?
+call shortcut '{"name":"fullscreen"}' > /dev/null; sleep 2
+screencapture -x "$out/bord-plein-ecran.png"
+covers; check "F11 garde tout l'écran" $?
+call shortcut '{"name":"fullscreen"}' > /dev/null; sleep 1
+call shortcut '{"name":"edge_to_edge"}' > /dev/null
+wait_for 15 back; check "la fenêtre retrouve sa taille ($(state))" $?
+sleep 2
+screencapture -x "$out/bord-sortie.png"
+call shortcut '{"name":"edge_to_edge"}' > /dev/null
+wait_for 15 covers; check "le mode se remet" $?
+call open_tab '{}' > /dev/null; sleep 1
+kill -0 $pid; check "TitanFox tourne toujours" $?
+kill $pid; wait $pid 2> /dev/null
+# Relancé, il reprend le mode tout seul.
+TITANFOX_PROFILE_DIR="$profile" "$app/Contents/MacOS/titanfox" >> "$out/bord.log" 2>&1 &
+pid=$!
+wait_for 60 covers; check "au lancement suivant, tout l'écran" $?
+sleep 2
+screencapture -x "$out/bord-sans-encoche.png"
+kill $pid; wait $pid 2> /dev/null
+tail -5 "$out/bord.log"
+rm -rf "$profile"
+if [ "$failures" -gt 0 ]; then echo "$failures ÉCHEC(S)"; exit 1; fi
+echo "Tout va bien."

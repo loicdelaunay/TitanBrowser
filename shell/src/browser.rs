@@ -9,6 +9,7 @@ mod db;
 mod dialogs;
 mod extensions_page;
 mod downloads;
+mod edge;
 mod media_session;
 mod find;
 mod groups;
@@ -82,6 +83,7 @@ actions!(
         FocusAddressBar,
         Reload,
         HardReload,
+        ToggleEdge,
         GoBack,
         GoForward,
         ToggleBookmark,
@@ -121,7 +123,7 @@ actions!(
 /// [`EngineMsg::Shortcut`].
 pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
     // « secondary » : Commande sur macOS, Ctrl ailleurs.
-    let bindings: [(&str, Box<dyn Action>); 49] = [
+    let bindings: [(&str, Box<dyn Action>); 50] = [
         ("secondary-t", Box::new(NewTab)),
         ("secondary-w", Box::new(CloseTab)),
         ("secondary-f4", Box::new(CloseTab)),
@@ -171,6 +173,8 @@ pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
         ("secondary-shift-n", Box::new(NewPrivateWindow)),
         ("secondary-j", Box::new(ShowDownloads)),
         ("f9", Box::new(ToggleReader)),
+        // Macs seulement (sans effet ailleurs).
+        ("ctrl-cmd-e", Box::new(ToggleEdge)),
     ];
     bindings
         .into_iter()
@@ -716,7 +720,8 @@ pub struct Browser {
     tab_rail_scroll: gpui::ScrollHandle,
     /// Onglet amené dans la partie visible de la barre (on n'y revient qu'au
     /// changement d'onglet, pour laisser défiler librement).
-    tab_strip_revealed: Cell<Option<TabId>>,
+    /// Onglet amené à la vue, et si les flèches prenaient alors de la place.
+    tab_strip_revealed: Cell<Option<(TabId, bool)>>,
     /// Carte au survol des onglets : onglet survolé, aperçus et mesures.
     hover_cards: hover_card::HoverCards,
     /// Onglets affichés deux par deux (`split.rs`), et place mesurée des deux pages.
@@ -785,6 +790,7 @@ pub struct Browser {
     /// Optimisation réseau : compte utilisé et raison d'un arrêt.
     optimizing: optimize::Optimizing,
     engine_downloads: downloads::EngineDownloads,
+    edge: edge::Edge,
     /// Synchronisation : champs du compte, formulaire choisi, confirmation de suppression.
     sync_inputs: sync_ui::SyncInputs,
     /// Agent utilisateur personnalisé (réglages, moteur de rendu).
@@ -1129,6 +1135,7 @@ impl Browser {
             power_saving: crate::platform::power_saving(),
             optimizing: optimize::Optimizing::default(),
             engine_downloads: downloads::EngineDownloads::new(cx),
+            edge: edge::Edge::default(),
             sync_inputs,
             user_agent_input,
             sync_form: sync_ui::AccountForm::default(),
@@ -2404,6 +2411,7 @@ impl Browser {
             Shortcut::ZoomReset => self.zoom(None, cx),
             Shortcut::Reload => self.reload(cx),
             Shortcut::HardReload => self.hard_reload(false, cx),
+            Shortcut::EdgeToEdge => self.toggle_edge(cx),
             Shortcut::Back => self.go_back(cx),
             Shortcut::Forward => self.go_forward(cx),
             Shortcut::SelectTab(index) => self.select_tab(index as usize, window, cx),
@@ -2475,7 +2483,8 @@ impl Browser {
             None => {
                 self.fullscreen = Some(Fullscreen::Browser);
                 self.chrome_revealed = false;
-                if !window.is_fullscreen() {
+                // Bord à bord : la fenêtre couvre déjà l'écran.
+                if !window.is_fullscreen() && !self.edge.shown {
                     window.toggle_fullscreen();
                 }
             },
@@ -2505,7 +2514,7 @@ impl Browser {
         if fullscreen {
             self.fullscreen = Some(Fullscreen::Page);
             self.close_overlay(cx);
-            if !window.is_fullscreen() {
+            if !window.is_fullscreen() && !self.edge.shown {
                 window.toggle_fullscreen();
             }
         } else if self.fullscreen == Some(Fullscreen::Page) {
@@ -3912,6 +3921,7 @@ impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(target_os = "macos")]
         self.adopt_native_pages(window, cx);
+        self.sync_edge(window, cx);
         self.render_window(window, cx)
             .key_context("Browser")
             .track_focus(&self.focus_handle)
@@ -3935,6 +3945,7 @@ impl Render for Browser {
             }))
             .on_action(cx.listener(|this, _: &Reload, _, cx| this.reload(cx)))
             .on_action(cx.listener(|this, _: &HardReload, _, cx| this.hard_reload(false, cx)))
+            .on_action(cx.listener(|this, _: &ToggleEdge, _, cx| this.toggle_edge(cx)))
             .on_action(cx.listener(|this, _: &GoBack, _, cx| this.go_back(cx)))
             .on_action(cx.listener(|this, _: &GoForward, _, cx| this.go_forward(cx)))
             .on_action(cx.listener(|this, _: &ToggleBookmark, window, cx| this.toggle_bookmark(window, cx)))

@@ -210,7 +210,7 @@ fun <T> ChoiceRow(title: String, options: List<Pair<T, String>>, selected: T, on
             }
             TfIcon(R.drawable.ic_expand_more, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        TfDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             options.forEach { (value, label) ->
                 DropdownMenuItem(
                     text = { Text(label) },
@@ -376,6 +376,14 @@ private fun LayoutSection(s: AppSettings, update: ((AppSettings) -> AppSettings)
             update { it.copy(privateOwnLayout = v, privateLayout = it.privateLayout ?: it.layoutSettings()) }
             if (!v) privateTab = false
         }
+    }
+    Group("Haut de l'écran") {
+        SwitchRow(
+            "Bord à bord",
+            "TitanFox prend la place de la barre d'état, autour de la caméra, avec l'heure et la batterie ; glissez depuis le haut " +
+                "pour voir vos notifications",
+            s.edgeToEdge,
+        ) { v -> update { it.copy(edgeToEdge = v, edgePromptDone = true) } }
     }
     val editingPrivate = s.privateOwnLayout && privateTab
     if (s.privateOwnLayout) {

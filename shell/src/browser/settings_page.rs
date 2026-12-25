@@ -452,6 +452,17 @@ impl Browser {
                         .keywords("largeur partage")
                         .control(share)
                 }),
+                super::edge::supported().then(|| {
+                    Row::new(
+                        "Bord à bord",
+                        "Tout l'écran pour TitanFox, à la place de la barre des menus : l'adresse et les onglets de part et d'autre de \
+                         l'encoche, l'heure et la batterie à droite. Le Dock est caché tant que TitanFox est devant (⌃⌘E).",
+                    )
+                    .keywords("encoche notch plein ecran hauteur barre des menus dock mac")
+                    .control(switch("edge-to-edge", settings.edge_to_edge, theme).on_click(cx.listener(
+                        |this, _: &ClickEvent, _, cx| this.toggle_edge(cx),
+                    )))
+                }),
                 Some(Row::new("Rouvrir les onglets au démarrage", "Les onglets reviennent en veille et se chargent quand on les affiche.")
                     .keywords("session restaurer")
                     .control(switch("restore-session", settings.restore_session, theme).on_click(cx.listener(

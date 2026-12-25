@@ -43,6 +43,8 @@ Adresse, outils et onglets partagent la même ligne : la page gagne toute une ba
 
 > **Ailleurs** : Chrome, Edge, Firefox et Brave proposent des onglets en haut ou sur le côté, pas sur la ligne de l'adresse. TitanFox fait les trois.
 
+**Sur Mac**, le mode *bord à bord* va plus loin : la barre prend la place de celle des menus, l'adresse d'un côté de l'encoche et les onglets de l'autre, avec l'heure et la batterie.
+
 ## 2. Des onglets qui se rangent et se retrouvent
 
 <p align="center">

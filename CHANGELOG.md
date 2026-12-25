@@ -3,6 +3,25 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.27 — 2026-12-25
+
+Sur Android aussi, TitanFox peut prendre la place de la barre d'état, autour de la caméra : la page gagne cette hauteur.
+
+### Nouveautés
+- Android : **bord à bord** (*Réglages › Disposition et pliables*). L'adresse d'un côté de la caméra, l'heure, la batterie et les onglets de l'autre. Glisser depuis le haut de l'écran montre vos notifications.
+- Android : le mode est proposé une fois, au premier lancement après la mise à jour.
+
+## 0.5.26 — 2026-12-25
+
+Sur Mac, TitanFox peut occuper tout l'écran, autour de l'encoche : l'adresse d'un côté, les onglets de l'autre, et plus de place pour la page.
+
+### Nouveautés
+- Mac : **bord à bord** (*Réglages › Onglets*, menu ⋮ ou ⌃⌘E). La barre de TitanFox prend la place de la barre des menus, de part et d'autre de l'encoche, avec l'heure et la batterie à droite. La barre des menus et le Dock sont cachés tant que TitanFox est devant.
+- Mac : le mode est proposé une fois, au premier lancement après la mise à jour.
+
+### Corrections
+- Ordinateur : quand les flèches de la barre d'onglets apparaissent, l'onglet actif reste visible.
+
 ## 0.5.25 — 2026-12-25
 
 Un clic droit sur Actualiser vide le cache ou les données du site. Un téléchargement classique, comme dans Chrome, pour les sites qui refusent ceux de TitanFox. Retirer un téléchargement de la liste ne l'ouvre plus.

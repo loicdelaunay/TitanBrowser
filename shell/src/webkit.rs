@@ -80,6 +80,7 @@ const PAGE_BRIDGE_JS: &str = r#"(() => {
     if (e.metaKey && e.altKey && key === 'i') name = 'dev_tools';
     else if (e.metaKey && e.shiftKey) name = shifted[key] || null;
     else if (e.metaKey && /^[1-9]$/.test(key)) name = 'select_tab:' + key;
+    else if (e.metaKey && e.ctrlKey) name = key === 'e' ? 'edge_to_edge' : null;
     else if (e.metaKey) name = plain[key] || null;
     else if (e.ctrlKey && key === 'tab') name = e.shiftKey ? 'previous_tab' : 'next_tab';
     else if (key === 'f9' && !e.shiftKey && !e.altKey && !e.ctrlKey) name = 'reader_mode';
@@ -155,6 +156,7 @@ fn shortcut(name: &str) -> Option<Shortcut> {
         "toggle_bookmarks_bar" => Shortcut::ToggleBookmarksBar,
         "dev_tools" => Shortcut::DevTools,
         "reader_mode" => Shortcut::ReaderMode,
+        "edge_to_edge" => Shortcut::EdgeToEdge,
         _ => return None,
     })
 }

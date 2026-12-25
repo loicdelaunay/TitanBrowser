@@ -95,40 +95,63 @@ fun Toolbar(
     showTabsButton: Boolean,
     position: BarPosition,
     modifier: Modifier = Modifier,
+    /** Bord à bord : la barre est en haut de l'écran, autour de la caméra. */
+    edge: EdgeTop? = null,
 ) {
     val browser = model.browser
-    Box(modifier.fillMaxWidth().background(colors.frame)) {
-        CompositionLocalProvider(LocalContentColor provides colors.onFrame) {
-            Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (wide && !ui.editing) {
-                    TfIconButton(R.drawable.ic_arrow_back, "Précédente", { browser.back() }, enabled = tab?.canGoBack == true || tab?.openerId != null)
-                    TfIconButton(R.drawable.ic_arrow_forward, "Suivante", { browser.forward() }, enabled = tab?.canGoForward == true)
-                    if (tab?.loading == true) {
-                        TfIconButton(R.drawable.ic_close, "Arrêter", { browser.stop() })
-                    } else {
-                        TfIconButton(R.drawable.ic_refresh, "Recharger", { browser.reload() })
-                    }
-                } else if (!ui.editing && tab != null && !tab.isNewTab && position == BarPosition.BOTTOM) {
-                    // Barre en bas : « accueil » à portée du pouce, comme Chrome.
-                    TfIconButton(R.drawable.ic_home, "Nouvel onglet", { browser.load(tab, io.github.loicdelaunay.titanfox.browser.NEW_TAB_URL) })
-                } else {
-                    Spacer(Modifier.width(8.dp))
+    // Saisie : toute la largeur, sous la caméra.
+    val split = edge?.takeIf { it.split && !ui.editing }
+    val under = if (edge != null && edge.split && ui.editing) edge.bottom else 0.dp
+    val leading: @Composable RowScope.() -> Unit = {
+        if (wide && !ui.editing) {
+            TfIconButton(R.drawable.ic_arrow_back, "Précédente", { browser.back() }, enabled = tab?.canGoBack == true || tab?.openerId != null)
+            TfIconButton(R.drawable.ic_arrow_forward, "Suivante", { browser.forward() }, enabled = tab?.canGoForward == true)
+            if (tab?.loading == true) {
+                TfIconButton(R.drawable.ic_close, "Arrêter", { browser.stop() })
+            } else {
+                TfIconButton(R.drawable.ic_refresh, "Recharger", { browser.reload() })
+            }
+        } else if (!ui.editing && tab != null && !tab.isNewTab && position == BarPosition.BOTTOM) {
+            // Barre en bas : « accueil » à portée du pouce, comme Chrome.
+            TfIconButton(R.drawable.ic_home, "Nouvel onglet", { browser.load(tab, io.github.loicdelaunay.titanfox.browser.NEW_TAB_URL) })
+        } else {
+            Spacer(Modifier.width(8.dp))
+        }
+        AddressField(model, ui, tab, colors, wide, compact = split != null, modifier = Modifier.weight(1f).swipeBetweenTabs(model, ui, tab))
+    }
+    val trailing: @Composable RowScope.() -> Unit = {
+        if (!ui.editing) {
+            if (edge != null) EdgeStatus(colors, Modifier.padding(start = 8.dp))
+            if (showTabsButton) {
+                TabsCountButton(browser.tabs.count { it.incognito == (tab?.incognito == true) }, Modifier.swipeUpToClose(model, tab)) {
+                    tab?.let(browser::captureThumbnail)
+                    ui.privateTabs = tab?.incognito == true
+                    ui.open(Screen.TABS)
                 }
-                AddressField(model, ui, tab, colors, wide, Modifier.weight(1f).swipeBetweenTabs(model, ui, tab))
-                if (!ui.editing) {
-                    if (showTabsButton) {
-                        TabsCountButton(browser.tabs.count { it.incognito == (tab?.incognito == true) }, Modifier.swipeUpToClose(model, tab)) {
-                            tab?.let(browser::captureThumbnail)
-                            ui.privateTabs = tab?.incognito == true
-                            ui.open(Screen.TABS)
-                        }
-                    }
-                    Box {
-                        TfIconButton(R.drawable.ic_more_vert, "Menu", { ui.menuOpen = true })
-                        BrowserMenu(model, ui, tab, wide)
-                    }
+            }
+            Box {
+                TfIconButton(R.drawable.ic_more_vert, "Menu", { ui.menuOpen = true })
+                BrowserMenu(model, ui, tab, wide)
+            }
+        } else {
+            TextButton(onClick = { ui.editing = false }) { Text("Annuler", color = colors.onFrame) }
+        }
+    }
+    Box(modifier.fillMaxWidth().background(colors.frame).padding(top = under)) {
+        CompositionLocalProvider(LocalContentColor provides colors.onFrame) {
+            // Les boutons et l'espace avant l'adresse ont déjà leur marge.
+            val start = if (edge == null || split != null || edge.start == CORNER) 4.dp else edge.start
+            val end = if (edge == null || split != null || edge.end == CORNER) 4.dp else edge.end
+            val height = if (edge != null && under == 0.dp) maxOf(56.dp, edge.bottom) else 56.dp
+            Row(Modifier.fillMaxWidth().height(height).padding(start = start, end = end), verticalAlignment = Alignment.CenterVertically) {
+                val hole = split?.hole
+                if (hole != null) {
+                    Row(Modifier.width(hole.left - AROUND_HOLE - start), verticalAlignment = Alignment.CenterVertically, content = leading)
+                    Spacer(Modifier.width(hole.right - hole.left + AROUND_HOLE * 2))
+                    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically, content = trailing)
                 } else {
-                    TextButton(onClick = { ui.editing = false }) { Text("Annuler", color = colors.onFrame) }
+                    leading()
+                    trailing()
                 }
             }
         }
@@ -145,9 +168,9 @@ fun Toolbar(
     }
 }
 
-/** Champ d'adresse : affiche l'adresse ; un appui passe en saisie. */
+/** Champ d'adresse : affiche l'adresse ; un appui passe en saisie. `compact` : peu de place, à côté de la caméra. */
 @Composable
-private fun AddressField(model: AppModel, ui: UiState, tab: Tab?, colors: FrameColors, wide: Boolean, modifier: Modifier) {
+private fun AddressField(model: AppModel, ui: UiState, tab: Tab?, colors: FrameColors, wide: Boolean, compact: Boolean, modifier: Modifier) {
     val settings by model.settings.settings.collectAsState()
     val shape = RoundedCornerShape(24.dp)
     Row(
@@ -208,7 +231,7 @@ private fun AddressField(model: AppModel, ui: UiState, tab: Tab?, colors: FrameC
                 else -> Address.pretty(tab.url)
             }
             if (text.isEmpty()) {
-                Text("Rechercher ou saisir une adresse", Modifier.weight(1f), color = colors.onFrameVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                Text(if (compact) "Rechercher" else "Rechercher ou saisir une adresse", Modifier.weight(1f), color = colors.onFrameVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
             } else {
                 // Le domaine en clair, le reste atténué (lisibilité, sécurité).
                 val host = tab?.host.orEmpty()
@@ -220,7 +243,10 @@ private fun AddressField(model: AppModel, ui: UiState, tab: Tab?, colors: FrameC
                         withStyle(SpanStyle(color = colors.onFrame)) { append(text) }
                     }
                 }
-                Text(styled, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    styled, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
+                )
             }
             // Mode lecture : proposé sur les articles.
             if (tab != null && (tab.readerable || tab.readerMode)) {

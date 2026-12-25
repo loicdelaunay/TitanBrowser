@@ -56,6 +56,9 @@ class Browser(
 
     /** Barres masquées pendant le défilement de la page. */
     var barsHidden by mutableStateOf(false)
+    /** Bord à bord : la barre d'état reste cachée en sortant d'une vidéo en plein écran. */
+    var statusHidden = false
+
     var fullscreen by mutableStateOf(false)
 
     /** Économie de mémoire active : moins de pages gardées en mémoire. */

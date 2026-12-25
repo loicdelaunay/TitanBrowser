@@ -34,6 +34,11 @@ fn local_date_time(timestamp: i64) -> Option<(Date, String)> {
     Some((zoned.date(), format!("{:02}:{:02}", zoned.hour(), zoned.minute())))
 }
 
+/// Heure locale, « 10:42 ».
+pub(super) fn clock() -> String {
+    local_date_time(super::now_secs()).map(|(_, time)| time).unwrap_or_default()
+}
+
 /// Intitulé d'un jour dans l'historique.
 fn day_label(date: Date, today: Date) -> String {
     if date == today {
