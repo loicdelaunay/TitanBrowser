@@ -59,13 +59,22 @@ pages > "$out/pages.json"; cat "$out/pages.json"; echo
 
 # Application d'essai, qui note les liens reçus.
 received="$site/recus.txt"; touch "$received"
-helper="$site/Essai.app"
+# Rangée comme une vraie : macOS peut ignorer celles des dossiers temporaires.
+mkdir -p "$HOME/Applications"
+helper="$HOME/Applications/TitanFoxEssai.app"
 osacompile -o "$helper" -e 'on open location lien' -e "do shell script \"echo \" & quoted form of lien & \" >> $received\"" -e 'end open location' -e 'on run' -e 'end run'
 /usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string io.github.loicdelaunay.titanfox.essai" -c "Add :CFBundleURLTypes array" -c "Add :CFBundleURLTypes:0 dict" \
   -c "Add :CFBundleURLTypes:0:CFBundleURLName string essai" -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" \
   -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string titanfox-essai" "$helper/Contents/Info.plist"
 codesign --force --sign - "$helper"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$helper"
+cat > "$site/ouvre.swift" <<'SWIFT'
+import AppKit
+print(NSWorkspace.shared.urlForApplication(toOpen: URL(string: "titanfox-essai://")!)?.path ?? "aucune")
+SWIFT
+swiftc "$site/ouvre.swift" -o "$site/ouvre"
+known() { "$site/ouvre" | grep -q TitanFoxEssai.app; }
+wait_for 20 known; check "macOS connaît l'application d'essai" $?
 got() { grep -q "$1" "$received"; }
 base="http://127.0.0.1:8123"
 permission() { sqlite3 "$data/titanfox.db" ".timeout 5000" "$1"; }
@@ -88,6 +97,7 @@ screencapture -x "$out/inconnue.png"
 cat "$received"
 
 pkill -x titanfox
+rm -rf "$helper"
 kill "$server"
 tail -40 "$data/logs/"*.log 2> /dev/null
 cp "$data/logs/"*.log "$out/" 2> /dev/null
