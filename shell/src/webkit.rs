@@ -23,6 +23,7 @@
 
 mod capture;
 mod delegates;
+mod external;
 mod extensions;
 mod popups;
 mod rules;
@@ -282,6 +283,8 @@ struct Shared {
     dialog: RefCell<Option<delegates::PendingDialog>>,
     /// Demandes de caméra et de micro en attente, par numéro.
     permissions: RefCell<HashMap<u64, Rc<delegates::MediaRequest>>>,
+    /// Liens vers d'autres applications, en attente de l'accord.
+    app_links: RefCell<HashMap<u64, external::AppLink>>,
     next_request: Cell<u64>,
     /// Listes de règles de TitanFox en place (bloqueur, protections) :
     /// ajoutées à chaque page, sauf sur les sites autorisés (voir `rules`).
@@ -456,6 +459,7 @@ impl WebKitEngine {
             allowed_once: RefCell::default(),
             dialog: RefCell::default(),
             permissions: RefCell::default(),
+            app_links: RefCell::default(),
             next_request: Cell::new(0),
             rule_lists: RefCell::default(),
             controllers: RefCell::default(),
@@ -713,6 +717,7 @@ impl State {
                     dialog.answer(ok, value);
                 }
             },
+            ShellMsg::PermissionResult { request, allow } if self.shared.answer_app_link(request, allow) => {},
             ShellMsg::PermissionResult { request, allow } => {
                 let pending = self.shared.permissions.borrow_mut().remove(&request);
                 if let Some(pending) = pending {
@@ -876,6 +881,7 @@ impl State {
             requests.iter().filter_map(|request| permissions.remove(request)).collect()
         };
         drop(dropped);
+        self.shared.forget_app_links(id);
         let frozen = self.watchdog.forget(id);
         let pid = self.pages.get(&id).filter(|_| frozen).and_then(|page| capture::web_process(&page.view.webview()));
         self.pages.remove(&id);
@@ -1186,9 +1192,13 @@ impl State {
                 on_page_message(&ipc_emit, id, request.body())
             })
             .with_new_window_req_handler(move |url, features| {
+                let opener_page = page_url(&features.opener.webview);
+                // Lien vers une autre application : pas d'onglet vide.
+                if popup_shared.hand_over(id, &opener_page, &url, true) {
+                    return NewWindowResponse::Deny;
+                }
                 // Fenêtre publicitaire (domaine des listes, site bloqué) :
                 // refusée avant d'ouvrir quoi que ce soit.
-                let opener_page = page_url(&features.opener.webview);
                 if popup_shared.blocks_popup(&url, &opener_page) {
                     popup_shared.count_blocked(id, &url);
                     popup_shared.emit(EngineMsg::WindowBlocked { id, url: url.clone(), known: true });

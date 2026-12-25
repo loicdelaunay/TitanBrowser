@@ -338,6 +338,40 @@ mod imp {
         variant
     }
 
+    /// WebView2 demande lui-même d'ouvrir une autre application.
+    pub fn app_for_scheme(_: &str) -> Option<String> {
+        None
+    }
+
+    /// Progression des téléchargements sur le bouton de la barre des tâches.
+    pub fn show_downloads(window: Option<isize>, count: usize, progress: Option<f32>) {
+        use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+        use windows::Win32::UI::Shell::{ITaskbarList3, TBPF_INDETERMINATE, TBPF_NOPROGRESS, TBPF_NORMAL, TaskbarList};
+        thread_local! {
+            // SAFETY: COM est initialisé sur le fil de l'interface par GPUI.
+            static TASKBAR: Option<ITaskbarList3> = unsafe {
+                CoCreateInstance::<_, ITaskbarList3>(&TaskbarList, None, CLSCTX_INPROC_SERVER)
+                    .and_then(|taskbar| taskbar.HrInit().map(|()| taskbar))
+                    .inspect_err(|error| log::warn!("progression dans la barre des tâches : {error}"))
+                    .ok()
+            };
+        }
+        let Some(window) = window else { return };
+        let hwnd = HWND(window as *mut core::ffi::c_void);
+        // SAFETY: fenêtre de ce processus ; un échec (barre des tâches
+        // relancée) est sans conséquence.
+        TASKBAR.with(|taskbar| unsafe {
+            let Some(taskbar) = taskbar else { return };
+            let _ = match (count, progress) {
+                (0, _) => taskbar.SetProgressState(hwnd, TBPF_NOPROGRESS),
+                (_, None) => taskbar.SetProgressState(hwnd, TBPF_INDETERMINATE),
+                (_, Some(progress)) => taskbar
+                    .SetProgressState(hwnd, TBPF_NORMAL)
+                    .and_then(|()| taskbar.SetProgressValue(hwnd, (progress * 1000.) as u64, 1000)),
+            };
+        });
+    }
+
     /// Fenêtre d'une application web : identité propre dans la barre des
     /// tâches (bouton séparé du navigateur, avec l'icône de l'application),
     /// et épinglage autonome : le raccourci épinglé relance l'application.
@@ -618,6 +652,14 @@ mod imp {
     }
 
     #[cfg(not(target_os = "macos"))]
+    pub fn app_for_scheme(_: &str) -> Option<String> {
+        None
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn show_downloads(_: Option<isize>, _: usize, _: Option<f32>) {}
+
+    #[cfg(not(target_os = "macos"))]
     pub fn is_default_browser() -> bool {
         false
     }
@@ -631,7 +673,72 @@ mod imp {
     }
 
     #[cfg(target_os = "macos")]
-    pub use super::mac_default_browser::{is_default_browser, open_default_apps_settings, refresh_default_browser_registration};
+    pub use super::mac_dock::show_downloads;
+    #[cfg(target_os = "macos")]
+    pub use super::mac_default_browser::{app_for_scheme, is_default_browser, open_default_apps_settings, refresh_default_browser_registration};
+}
+
+/// Icône du Dock pendant les téléchargements : leur nombre, et un cercle qui
+/// se remplit, comme Chrome.
+#[cfg(target_os = "macos")]
+mod mac_dock {
+    use std::cell::Cell;
+
+    use block2::RcBlock;
+    use objc2::MainThreadMarker;
+    use objc2::runtime::Bool;
+    use objc2_app_kit::{NSApplication, NSBezierPath, NSColor, NSImage, NSImageView, NSLineCapStyle};
+    use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+
+    const SIDE: f64 = 128.;
+
+    pub fn show_downloads(_: Option<isize>, count: usize, progress: Option<f32>) {
+        thread_local!(static SHOWN: Cell<(usize, i32)> = const { Cell::new((0, 0)) });
+        // Chaque fenêtre l'appelle : redessinée seulement si quelque chose change.
+        let state = if count == 0 { (0, 0) } else { (count, progress.map_or(-1, |progress| (progress * 100.) as i32)) };
+        let Some(mtm) = MainThreadMarker::new().filter(|_| SHOWN.replace(state) != state) else { return };
+        let app = NSApplication::sharedApplication(mtm);
+        let tile = app.dockTile();
+        if count == 0 {
+            tile.setContentView(None);
+            tile.setBadgeLabel(None);
+            tile.display();
+            return;
+        }
+        tile.setBadgeLabel(Some(&NSString::from_str(&count.to_string())));
+        // SAFETY: lecture d'une propriété sur le fil principal.
+        #[allow(unused_unsafe)]
+        let icon = unsafe { app.applicationIconImage() };
+        let draw = RcBlock::new(move |rect: NSRect| {
+            if let Some(icon) = &icon {
+                icon.drawInRect(rect);
+            }
+            let center = NSPoint::new(SIDE / 2., SIDE * 0.3);
+            let radius = SIDE * 0.19;
+            let disc = NSBezierPath::bezierPathWithOvalInRect(NSRect::new(
+                NSPoint::new(center.x - radius - 8., center.y - radius - 8.),
+                NSSize::new(2. * radius + 16., 2. * radius + 16.),
+            ));
+            NSColor::colorWithSRGBRed_green_blue_alpha(0., 0., 0., 0.6).setFill();
+            disc.fill();
+            let arc = |turns: f64, color: &NSColor| {
+                let path = NSBezierPath::bezierPath();
+                path.appendBezierPathWithArcWithCenter_radius_startAngle_endAngle_clockwise(center, radius, 90., 90. - 360. * turns, true);
+                path.setLineWidth(9.);
+                path.setLineCapStyle(NSLineCapStyle::Round);
+                color.setStroke();
+                path.stroke();
+            };
+            arc(0.9999, &NSColor::colorWithSRGBRed_green_blue_alpha(1., 1., 1., 0.3));
+            if let Some(progress) = progress.filter(|progress| *progress > 0.) {
+                arc(f64::from(progress).min(0.9999), &NSColor::colorWithSRGBRed_green_blue_alpha(1., 1., 1., 1.));
+            }
+            Bool::YES
+        });
+        let image = NSImage::imageWithSize_flipped_drawingHandler(NSSize::new(SIDE, SIDE), false, &draw);
+        tile.setContentView(Some(&NSImageView::imageViewWithImage(&image, mtm)));
+        tile.display();
+    }
 }
 
 /// Navigateur par défaut de macOS, par les Services de lancement : TitanFox y
@@ -657,6 +764,14 @@ mod mac_default_browser {
     /// Paquet TitanFox.app en cours d'exécution.
     fn bundle() -> Option<PathBuf> {
         crate::profile::app_bundle(&crate::profile::exe_dir()?)
+    }
+
+    /// Nom de l'application qui ouvre les liens de ce schéma (« Claude »).
+    pub fn app_for_scheme(scheme: &str) -> Option<String> {
+        let link = NSURL::URLWithString(&NSString::from_str(&format!("{scheme}://")))
+            .or_else(|| NSURL::URLWithString(&NSString::from_str(&format!("{scheme}:a"))))?;
+        let app = NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&link)?.path()?.to_string();
+        std::path::Path::new(&app).file_stem().map(|name| name.to_string_lossy().into_owned())
     }
 
     fn file_url(path: &std::path::Path) -> objc2::rc::Retained<NSURL> {
@@ -897,6 +1012,18 @@ pub fn find_window_at(
     exclude: Option<isize>,
 ) -> Option<(isize, (i32, i32))> {
     imp::find_window_at(screen_px, candidates, exclude)
+}
+
+/// Application qui ouvre les liens d'un schéma (macOS), par son nom.
+pub fn app_for_scheme(scheme: &str) -> Option<String> {
+    imp::app_for_scheme(scheme)
+}
+
+/// Téléchargements en cours sur l'icône du système : bouton de la barre des
+/// tâches (Windows), icône du Dock avec leur nombre (macOS). `progress` :
+/// inconnue si `None`.
+pub fn show_downloads(window: Option<isize>, count: usize, progress: Option<f32>) {
+    imp::show_downloads(window, count, progress);
 }
 
 /// Indique si TitanFox est actuellement le navigateur par défaut du système (`http` et `https`).

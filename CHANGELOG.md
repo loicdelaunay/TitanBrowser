@@ -3,6 +3,17 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.24 — 2026-12-25
+
+Sur Mac, les liens vers d'autres applications (Claude, Zoom…) s'ouvrent enfin. Les téléchargements montrent leur nombre et leur avancement.
+
+### Nouveautés
+- Ordinateur : **téléchargements en un coup d'œil**. Un cercle se remplit autour du bouton, avec le nombre de fichiers en cours. L'avancement s'affiche aussi sur l'icône du Dock (Mac, avec le nombre) et de la barre des tâches (Windows).
+
+### Corrections
+- Mac : **« Ouvrir l'application » ne faisait rien** (retour de connexion vers Claude, réunion Zoom, adresse e-mail…). TitanFox demande maintenant s'il peut ouvrir l'application, et retient la réponse pour le site.
+- **Une longue adresse copiée d'un terminal** (connexion à Google Cloud) partait en recherche : le terminal la coupe en plusieurs lignes. Elle est recollée et s'ouvre.
+
 ## 0.5.23 — 2026-12-24
 
 Avec une mauvaise connexion, votre serveur TitanFox peut réduire les images et les pages avant de les envoyer. Sur Mac, TitanFox peut devenir le navigateur par défaut.

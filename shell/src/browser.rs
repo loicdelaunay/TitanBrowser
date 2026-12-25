@@ -751,6 +751,8 @@ pub struct Browser {
     private_permissions: HashMap<(String, String), bool>,
     /// Un téléchargement a été lancé : le bouton reste dans la barre d'outils.
     downloads_seen: bool,
+    /// Un téléchargement s'est terminé depuis la dernière ouverture du panneau.
+    downloads_fresh: bool,
     /// Il y avait un téléchargement en cours au dernier passage.
     downloads_active_before: bool,
     /// Adresse à télécharger (page des téléchargements).
@@ -1106,6 +1108,7 @@ impl Browser {
             star_corner: Rc::default(),
             private_permissions: HashMap::new(),
             downloads_seen: false,
+            downloads_fresh: false,
             downloads_active_before: false,
             download_input,
             download_button_at: None,
@@ -1206,13 +1209,19 @@ impl Browser {
         self._download_refresh = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(downloads::REFRESH).await;
-                let alive = this.update(cx, |this, cx| {
+                let alive = this.update_in(cx, |this, window, cx| {
                     let showing = this.tabs.get(this.active).is_some_and(|tab| tab.content == TabContent::Page(InternalPage::Downloads))
                         || matches!(this.overlay.as_ref().map(|o| &o.kind), Some(overlay::OverlayKind::Downloads));
                     let active = cx.global::<crate::Downloads>().0.active_count() > 0;
                     if active {
                         this.downloads_seen = true;
                     }
+                    // Barre des tâches ou Dock, jusqu'à la fin du dernier.
+                    if active || this.downloads_active_before {
+                        let (count, progress) = downloads::summary(cx);
+                        crate::platform::show_downloads(crate::platform::window_id(window), count, progress);
+                    }
+                    this.downloads_fresh = !showing && !active && (this.downloads_fresh || this.downloads_active_before);
                     if showing || active || this.downloads_active_before {
                         cx.notify();
                     }

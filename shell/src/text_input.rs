@@ -493,8 +493,12 @@ impl TextInput {
     }
 }
 
-/// Un champ sur une ligne : les retours à la ligne collés deviennent des espaces.
+/// Un champ sur une ligne : les retours à la ligne collés deviennent des
+/// espaces, sauf au milieu d'une adresse (voir `omnibox::joined_address`).
 fn single_line(text: &str) -> String {
+    if let Some(address) = crate::omnibox::joined_address(text) {
+        return address;
+    }
     text.replace(['\r', '\n'], " ").trim().to_owned()
 }
 
@@ -920,6 +924,7 @@ mod tests {
     fn pasted_text_stays_on_one_line() {
         assert_eq!(single_line("  https://a.test/\r\n"), "https://a.test/");
         assert_eq!(single_line("a\nb"), "a b");
+        assert_eq!(single_line("https://a.test/x?b=1\n  &c=2\n"), "https://a.test/x?b=1&c=2");
     }
 
     #[test]
