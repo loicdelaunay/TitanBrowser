@@ -1074,6 +1074,41 @@ impl Browser {
 
     // --- Menu « ⋮ » d'une fenêtre d'application web --------------------------
 
+    /// Clic droit sur Actualiser.
+    pub(super) fn reload_menu(&self, confirm: bool, position: Point<Pixels>) -> Vec<MenuEntry> {
+        let tab = &self.tabs[self.active];
+        let site = super::permissions::origin_of(&tab.url).filter(|origin| origin.starts_with("http"));
+        if let (true, Some(origin)) = (confirm, site.clone()) {
+            let host = super::host_of(&tab.url).unwrap_or_default();
+            return vec![
+                MenuEntry::Header(format!("Effacer les données de « {host} » ?").into()),
+                MenuItem::new("Effacer (vous serez déconnecté de ce site)", move |this, _, cx| this.clear_site_data(origin.clone(), cx))
+                    .icon(Icon::Delete)
+                    .into(),
+                MenuItem::new("Annuler", |_, _, _| {}).icon(Icon::Close).into(),
+            ];
+        }
+        let mut entries: Vec<MenuEntry> = vec![
+            MenuItem::new("Actualiser", |this, _, cx| this.reload(cx)).icon(Icon::Refresh).shortcut("Ctrl+R").into(),
+            MenuItem::new("Actualiser sans le cache", |this, _, cx| this.hard_reload(false, cx))
+                .icon(Icon::Refresh)
+                .shortcut("Ctrl+Maj+R")
+                .into(),
+            MenuItem::new("Vider tout le cache et actualiser", |this, _, cx| this.hard_reload(true, cx)).icon(Icon::Delete).into(),
+        ];
+        if site.is_some() && self.settings().engine == crate::settings::EngineKind::System {
+            entries.push(MenuEntry::Separator);
+            entries.push(
+                MenuItem::new("Effacer les cookies et données du site…", move |this, _, cx| {
+                    this.open_overlay(OverlayKind::Reload { confirm: true }, position, gpui::Anchor::TopLeft, cx);
+                })
+                .icon(Icon::Delete)
+                .into(),
+            );
+        }
+        entries
+    }
+
     pub(super) fn app_window_menu(&self, confirm: bool, position: Point<Pixels>) -> Vec<MenuEntry> {
         let Mode::App(app) = &self.mode else { return Vec::new() };
         let name = app.name.clone();

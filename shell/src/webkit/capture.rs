@@ -23,7 +23,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSArray, NSDate, NSDictionary, NSError, NSHTTPCookie, NSNumber, NSPoint, NSRect, NSSet, NSSize, NSString};
 use objc2_web_kit::{
-    WKSnapshotConfiguration, WKWebView, WKWebsiteDataStore, WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache,
+    WKSnapshotConfiguration, WKWebView, WKWebsiteDataRecord, WKWebsiteDataStore, WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache,
 };
 use titanfox_ipc::{Cookie, EngineMsg, TabId, TabStat};
 use wry::WryWebView;
@@ -65,8 +65,13 @@ pub(super) fn tab_preview(webview: &WKWebView, id: TabId, emit: Emit) {
 /// Cookies que la page enverrait au site `origin`, dans son propre magasin
 /// (celui d'une fenêtre privée ne contient que les siens).
 pub(super) fn read_cookies(webview: &WKWebView, origin: &str, request: u64, emit: Emit) {
+    site_cookies(webview, origin, move |cookies| emit(EngineMsg::Cookies { request, result: Ok(cookies) }));
+}
+
+/// Remet à `done` les cookies que recevrait l'hôte de l'adresse `origin`.
+pub(super) fn site_cookies(webview: &WKWebView, origin: &str, done: impl Fn(Vec<Cookie>) + 'static) {
     let host = origin.split("://").nth(1).unwrap_or_default().split(['/', ':']).next().unwrap_or_default().to_ascii_lowercase();
-    let done = RcBlock::new(move |list: NonNull<NSArray<NSHTTPCookie>>| {
+    let handler = RcBlock::new(move |list: NonNull<NSArray<NSHTTPCookie>>| {
         // SAFETY: liste passée par WebKit, vivante pendant le rappel.
         let cookies = unsafe { list.as_ref() }
             .iter()
@@ -87,10 +92,10 @@ pub(super) fn read_cookies(webview: &WKWebView, origin: &str, request: u64, emit
                 expires: cookie.expiresDate().map(|date| date.timeIntervalSince1970() as i64),
             })
             .collect();
-        emit(EngineMsg::Cookies { request, result: Ok(cookies) });
+        done(cookies);
     });
     // SAFETY: objets WebKit sur le fil principal.
-    unsafe { webview.configuration().websiteDataStore().httpCookieStore().getAllCookies(&done) };
+    unsafe { webview.configuration().websiteDataStore().httpCookieStore().getAllCookies(&handler) };
 }
 
 /// Capture de la partie visible de la page, en PNG (base64).
@@ -203,6 +208,45 @@ pub(super) fn clear_cache(webviews: &[Retained<WryWebView>]) {
         for store in stores {
             store.removeDataOfTypes_modifiedSince_completionHandler(&types, &since, &done);
         }
+    }
+}
+
+/// Vide le cache du profil de la page, puis la recharge depuis le réseau.
+pub(super) fn clear_cache_then_reload(webview: &Retained<WryWebView>) {
+    let page = webview.clone();
+    // SAFETY: objets WebKit sur le fil principal, où WebKit rappelle.
+    unsafe {
+        let types: Retained<NSSet<NSString>> = NSSet::from_slice(&[WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache]);
+        let done = RcBlock::new(move || drop(page.reloadFromOrigin()));
+        webview.configuration().websiteDataStore().removeDataOfTypes_modifiedSince_completionHandler(&types, &NSDate::distantPast(), &done);
+    }
+}
+
+/// Efface cookies, cache et données du site `origin`, puis recharge la page.
+/// WebKit range les données par domaine (« exemple.fr » pour « www.exemple.fr »).
+pub(super) fn clear_site_data(webview: &Retained<WryWebView>, origin: &str) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some(host) = url::Url::parse(origin).ok().and_then(|url| url.host_str().map(str::to_owned)) else { return };
+    let page = webview.clone();
+    // SAFETY: objets WebKit sur le fil principal, où WebKit rappelle.
+    unsafe {
+        let store = webview.configuration().websiteDataStore();
+        let types = WKWebsiteDataStore::allWebsiteDataTypes(mtm);
+        let (owner, kinds) = (store.clone(), types.clone());
+        let found = RcBlock::new(move |records: NonNull<NSArray<WKWebsiteDataRecord>>| {
+            let records: Vec<_> = records
+                .as_ref()
+                .iter()
+                .filter(|record| {
+                    let domain = record.displayName().to_string();
+                    host == domain || host.strip_suffix(&domain).is_some_and(|start| start.ends_with('.'))
+                })
+                .collect();
+            let page = page.clone();
+            let done = RcBlock::new(move || drop(page.reloadFromOrigin()));
+            owner.removeDataOfTypes_forDataRecords_completionHandler(&kinds, &NSArray::from_retained_slice(&records), &done);
+        });
+        store.fetchDataRecordsOfTypes_completionHandler(&types, &found);
     }
 }
 

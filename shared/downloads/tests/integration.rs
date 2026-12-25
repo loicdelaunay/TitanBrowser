@@ -300,3 +300,54 @@ fn torrent_magnet_invalide_sans_panique() {
     let _ = std::fs::remove_dir_all(&state);
     let _ = std::fs::remove_dir_all(&dl);
 }
+
+/// Téléchargement classique : le moteur écrit, le gestionnaire range et suit.
+#[test]
+fn a_file_written_by_the_engine_is_followed() {
+    let root = temp("moteur");
+    let (state, target) = (root.join("etat"), root.join("Téléchargements"));
+    std::fs::create_dir_all(&state).unwrap();
+    let manager = Manager::new(state.clone(), target.clone());
+    let blob = "blob:https://shell.cloud.google.com";
+    let (first, path) = manager.add_browser(blob, "cle.json", Some(8), None).unwrap();
+    assert_eq!(path, target.join("cle.json"));
+    // Même nom demandé avant que le premier soit écrit.
+    let (second, other) = manager.add_browser(blob, "cle.json", None, None).unwrap();
+    assert_eq!(other, target.join("cle (1).json"));
+    assert_eq!(manager.active_count(), 2);
+    assert!(manager.browser_progress(first, 3, None));
+    assert_eq!((get(&manager, first).received, get(&manager, first).total), (3, Some(8)));
+    std::fs::write(&path, "contenu!").unwrap();
+    manager.browser_ended(first, None);
+    assert_eq!((get(&manager, first).state, get(&manager, first).received), (State::Completed, 8));
+    // Ni pause ni reprise : seul le site peut le redonner.
+    manager.pause(second);
+    assert_eq!(get(&manager, second).state, State::Running);
+    // Interrompu : le morceau est effacé, et un voisin du même nom reste.
+    std::fs::write(&other, "mor").unwrap();
+    manager.browser_ended(second, Some("réseau coupé".into()));
+    assert_eq!(get(&manager, second).state, State::Failed("réseau coupé".into()));
+    assert!(!other.exists());
+    std::fs::write(&other, "autre logiciel").unwrap();
+    manager.cancel(second, true);
+    assert!(other.exists());
+    assert!(!manager.browser_progress(second, 5, None));
+    // Endroit choisi, puis annulé : le morceau part aussi.
+    let chosen = root.join("choisi.json");
+    std::fs::write(&chosen, "ancien").unwrap();
+    let (third, path) = manager.add_browser("data:", "cle.json", None, Some(chosen.clone())).unwrap();
+    assert!(path == chosen && !chosen.exists());
+    std::fs::write(&chosen, "mor").unwrap();
+    manager.cancel(third, true);
+    assert!(!chosen.exists());
+    // TitanFox fermé pendant un téléchargement.
+    let (fourth, path) = manager.add_browser(blob, "gros.zip", None, None).unwrap();
+    std::fs::write(&path, "mor").unwrap();
+    manager.shutdown();
+    let manager = Manager::new(state, target);
+    assert!(matches!(get(&manager, fourth).state, State::Failed(_)));
+    assert!(!path.exists());
+    assert_eq!(get(&manager, first).state, State::Completed);
+    manager.shutdown();
+    std::fs::remove_dir_all(root).unwrap();
+}

@@ -2,6 +2,7 @@
 //! rapide et page `titanfox://downloads` (gestionnaire façon Free Download
 //! Manager : segments, pause et reprise, torrents).
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -11,7 +12,8 @@ use gpui::{
 };
 use serde_json::{Value, json};
 use titanfox_addons::{MediaAsk, Reply};
-use titanfox_downloads::{DownloadInfo, HttpRequest, Kind, Manager, MediaRequest, Session, State, TorrentSource, wants_account};
+use titanfox_downloads::{DownloadId, DownloadInfo, HttpRequest, Kind, Manager, MediaRequest, Session, State, TorrentSource, wants_account};
+use titanfox_ipc::ShellMsg;
 
 use super::Browser;
 use super::TabId;
@@ -22,7 +24,10 @@ use crate::assets::Icon;
 use crate::omnibox::InternalPage;
 use crate::platform;
 use crate::theme::{Theme, Typography, ic, shape, sp};
-use crate::ui::{filled_button, icon, icon_button, progress_ring, text_button};
+use crate::ui::{filled_button, icon, icon_button, progress_ring, switch, text_button};
+
+pub(super) const CLASSIC_HELP: &str = "La page télécharge elle-même le fichier, en une seule fois, comme dans Chrome : à activer si un site \
+    refuse les téléchargements de TitanFox. Sans découpage, ni pause, ni reprise.";
 
 /// Rafraîchissement de l'affichage pendant un téléchargement.
 pub(super) const REFRESH: Duration = Duration::from_millis(500);
@@ -110,17 +115,59 @@ pub(super) fn summary(cx: &gpui::App) -> (usize, Option<f32>) {
     (active.len(), overall(&active))
 }
 
+/// Téléchargements que le moteur de la fenêtre écrit lui-même : ticket du
+/// moteur et numéro dans la liste.
+pub(super) struct EngineDownloads {
+    manager: Manager,
+    active: HashMap<u64, DownloadId>,
+}
+
+impl EngineDownloads {
+    pub(super) fn new(cx: &gpui::App) -> Self {
+        Self { manager: manager(cx), active: HashMap::new() }
+    }
+
+    /// Le moteur s'est arrêté : plus personne ne les écrit.
+    pub(super) fn interrupt(&mut self) {
+        for (_, id) in self.active.drain() {
+            self.manager.browser_interrupted(id);
+        }
+    }
+}
+
+impl Drop for EngineDownloads {
+    fn drop(&mut self) {
+        self.interrupt();
+    }
+}
+
+fn is_torrent(url: &str) -> bool {
+    url.get(..7).is_some_and(|scheme| scheme.eq_ignore_ascii_case("magnet:"))
+        || url::Url::parse(url).is_ok_and(|url| url.path().to_ascii_lowercase().ends_with(".torrent"))
+}
+
+/// Adresse affichée. Les données elles-mêmes, ou l'identifiant interne d'un
+/// fichier de la page, n'apprennent rien : le site suffit.
+fn shown_url(url: &str) -> String {
+    match url.strip_prefix("blob:") {
+        Some(inner) => format!("blob:{}", super::permissions::origin_of(inner).unwrap_or_default()),
+        None if url.starts_with("data:") => "data:".to_owned(),
+        None => url.to_owned(),
+    }
+}
+
+/// Qui télécharge : le moteur (classique), ou le gestionnaire de TitanFox ?
+fn by_engine(url: &str, engine_only: bool, classic: bool) -> bool {
+    (engine_only || classic) && !is_torrent(url)
+}
+
 impl Browser {
     /// Le moteur a intercepté un téléchargement : il passe au gestionnaire.
     pub(super) fn start_download(&mut self, request: HttpRequest, window: &Window, cx: &mut Context<Self>) {
         let manager = manager(cx);
-        let lower = request.url.to_ascii_lowercase();
-        let is_torrent_file =
-            url::Url::parse(&request.url).is_ok_and(|u| u.path().to_ascii_lowercase().ends_with(".torrent"));
-        if lower.starts_with("magnet:") {
-            manager.add_torrent(TorrentSource::Magnet(request.url), None);
-        } else if is_torrent_file {
-            manager.add_torrent(TorrentSource::Url(request.url), None);
+        if is_torrent(&request.url) {
+            let magnet = request.url.get(..7).is_some_and(|scheme| scheme.eq_ignore_ascii_case("magnet:"));
+            manager.add_torrent(if magnet { TorrentSource::Magnet(request.url) } else { TorrentSource::Url(request.url) }, None);
         } else if self.settings().download_ask && request.dir.is_none() {
             // « Toujours demander où enregistrer » : boîte « Enregistrer sous » du système.
             self.ask_download_path(request, cx);
@@ -229,6 +276,88 @@ impl Browser {
             });
         })
         .detach();
+    }
+
+    /// Le moteur attend de savoir quoi faire d'un téléchargement (`ticket`).
+    pub(super) fn on_engine_download(
+        &mut self,
+        ticket: u64,
+        engine_only: bool,
+        size: Option<u64>,
+        request: HttpRequest,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !by_engine(&request.url, engine_only, self.settings().download_classic) {
+            self.send(ShellMsg::SaveDownload { ticket, path: None });
+            self.start_download(request, window, cx);
+            return;
+        }
+        let url = shown_url(&request.url);
+        let name = request.filename.unwrap_or_default();
+        if !self.settings().download_ask {
+            self.save_by_engine(ticket, &url, &name, size, None, cx);
+            self.open_downloads_panel(window, cx);
+            return;
+        }
+        let folder = self.settings().download_dir.as_ref().map(PathBuf::from).unwrap_or_else(platform::downloads_dir);
+        let receiver = cx.prompt_for_new_path(&folder, Some(&name).filter(|name| !name.is_empty()).map(String::as_str));
+        cx.spawn(async move |this, cx| {
+            let target = receiver.await.ok().and_then(Result::ok).flatten();
+            let _ = this.update(cx, |this, cx| match target {
+                Some(target) => this.save_by_engine(ticket, &url, &name, size, Some(target), cx),
+                None => this.send(ShellMsg::SaveDownload { ticket, path: None }),
+            });
+        })
+        .detach();
+    }
+
+    /// Réserve la place du fichier, l'ajoute à la liste et laisse le moteur l'écrire.
+    fn save_by_engine(&mut self, ticket: u64, url: &str, name: &str, size: Option<u64>, target: Option<PathBuf>, cx: &mut Context<Self>) {
+        let path = match manager(cx).add_browser(url, name, size, target) {
+            Ok((id, path)) => {
+                self.engine_downloads.active.insert(ticket, id);
+                Some(path.to_string_lossy().into_owned())
+            },
+            Err(error) => {
+                log::warn!("téléchargement classique impossible : {error}");
+                manager(cx).add_failed(url, name, &format!("Enregistrement impossible : {error}"));
+                None
+            },
+        };
+        self.send(ShellMsg::SaveDownload { ticket, path });
+        self.downloads_seen = true;
+        cx.notify();
+    }
+
+    pub(super) fn on_download_progress(&mut self, ticket: u64, received: u64, total: Option<u64>) {
+        let Some(id) = self.engine_downloads.active.get(&ticket) else { return };
+        // Retiré de la liste, peut-être depuis une autre fenêtre.
+        if !self.engine_downloads.manager.browser_progress(*id, received, total) {
+            self.engine_downloads.active.remove(&ticket);
+            self.send(ShellMsg::CancelDownload { ticket });
+        }
+    }
+
+    pub(super) fn on_download_ended(&mut self, ticket: u64, error: Option<String>) {
+        if let Some(id) = self.engine_downloads.active.remove(&ticket) {
+            self.engine_downloads.manager.browser_ended(id, error);
+        }
+    }
+
+    /// Retire de la liste ; ce qui n'est pas fini est arrêté et effacé.
+    fn remove_download(&mut self, id: DownloadId, finished: bool, cx: &mut Context<Self>) {
+        let ticket = self.engine_downloads.active.iter().find(|(_, active)| **active == id).map(|(ticket, _)| *ticket);
+        if let Some(ticket) = ticket {
+            self.engine_downloads.active.remove(&ticket);
+            self.send(ShellMsg::CancelDownload { ticket });
+        }
+        manager(cx).cancel(id, !finished);
+        cx.notify();
+    }
+
+    pub(super) fn toggle_classic_downloads(&mut self, cx: &mut Context<Self>) {
+        self.update_settings(cx, |s| s.download_classic = !s.download_classic);
     }
 
     /// Adresse ou lien magnet saisi sur la page des téléchargements.
@@ -406,8 +535,8 @@ impl Browser {
         let glyph = match info.kind {
             Kind::Torrent => Icon::Sensors,
             Kind::Media => Icon::PlayArrow,
-            Kind::Http if info.name.to_ascii_lowercase().ends_with(".pdf") => Icon::Pdf,
-            Kind::Http => Icon::Description,
+            Kind::Http | Kind::Browser if info.name.to_ascii_lowercase().ends_with(".pdf") => Icon::Pdf,
+            Kind::Http | Kind::Browser => Icon::Description,
         };
         let status = status_line(info);
         let status_color = if matches!(info.state, State::Failed(_)) { theme.error } else { theme.on_surface_variant };
@@ -432,11 +561,21 @@ impl Browser {
             bar
         });
 
-        let mut actions = div().flex().items_center().gap(sp(2.)).flex_none();
+        // Un clic sur ces boutons, ou entre eux, s'arrête là : la ligne
+        // ouvrirait le fichier (« Retirer de la liste » le lançait).
+        let mut actions = div()
+            .id(("download-actions", id))
+            .flex()
+            .items_center()
+            .gap(sp(2.))
+            .flex_none()
+            .on_click(|_: &ClickEvent, _, cx| cx.stop_propagation());
         let small = |id: (&'static str, u64), glyph: Icon, tip: &'static str| {
             icon_button(id, glyph, &theme).size(sp(32.)).tooltip(crate::ui::tooltip(tip))
         };
         match &info.state {
+            // Écrit par le moteur : ni pause, ni reprise.
+            _ if info.kind == Kind::Browser => {},
             State::Running | State::Queued | State::Seeding => {
                 actions = actions.child(small(("download-pause", id), Icon::Pause, "Mettre en pause").on_click(cx.listener(
                     move |_, _: &ClickEvent, _, cx| {
@@ -463,7 +602,7 @@ impl Browser {
             },
             State::Completed => {},
         }
-        if finished || !compact {
+        if finished || (!compact && !path.as_os_str().is_empty()) {
             let reveal = path.clone();
             actions = actions.child(small(("download-folder", id), Icon::FolderOpen, "Afficher dans le dossier").on_click(
                 move |_: &ClickEvent, _, _| platform::reveal_file(&reveal),
@@ -475,10 +614,7 @@ impl Browser {
             } else {
                 "Annuler et supprimer le fichier partiel"
             })
-            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                manager(cx).cancel(id, !finished);
-                cx.notify();
-            })),
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.remove_download(id, finished, cx))),
         );
 
         let hover = theme.hover(theme.on_surface);
@@ -576,6 +712,23 @@ impl Browser {
             .child(text_button("download-torrent-file", "Fichier .torrent…", theme.primary).on_click(cx.listener(
                 |this, _: &ClickEvent, _, cx| this.add_torrent_file(cx),
             )));
+        let classic = self.settings().download_classic;
+        let mode = div()
+            .w_full()
+            .pb(px(16.))
+            .flex()
+            .items_center()
+            .gap(px(16.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().body_medium().text_color(theme.on_surface).child("Téléchargement classique"))
+                    .child(div().body_small().text_color(theme.on_surface_variant).child(CLASSIC_HELP)),
+            )
+            .child(switch("downloads-classic", classic, &theme).on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| this.toggle_classic_downloads(cx),
+            )));
         let mut rows = div().w_full().flex().flex_col().gap(px(2.)).pb(px(24.));
         if list.is_empty() {
             rows = rows.child(Self::empty_state(&theme, Icon::Download, "Aucun téléchargement pour l'instant."));
@@ -583,15 +736,19 @@ impl Browser {
         for info in &list {
             rows = rows.child(self.render_download_row(info, false, cx));
         }
-        let footer = div().w_full().pb(px(16.)).body_small().text_color(theme.on_surface_variant).child(format!(
-            "Dossier : {} · {} connexions par fichier · {} téléchargements à la fois. Réglages › Téléchargements pour les changer.",
-            folder.display(),
-            self.settings().download_segments,
-            self.settings().download_concurrent
-        ));
+        let (segments, concurrent) = (self.settings().download_segments, self.settings().download_concurrent);
+        let folder = folder.display();
+        let footer = div().w_full().pb(px(16.)).body_small().text_color(theme.on_surface_variant).child(if classic {
+            format!("Dossier : {folder}. Réglages › Téléchargements pour le changer.")
+        } else {
+            format!(
+                "Dossier : {folder} · {segments} connexions par fichier · {concurrent} téléchargements à la fois. \
+                 Réglages › Téléchargements pour les changer."
+            )
+        });
         div().size_full().child(
             div().id("downloads-page").size_full().overflow_y_scroll().flex().justify_center().child(
-                div().w_full().max_w(px(920.)).px(px(24.)).flex().flex_col().child(header).child(add).child(rows).child(footer),
+                div().w_full().max_w(px(920.)).px(px(24.)).flex().flex_col().child(header).child(add).child(mode).child(rows).child(footer),
             ),
         )
     }

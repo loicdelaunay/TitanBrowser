@@ -48,6 +48,8 @@ pub enum Kind {
     Torrent,
     /// Vidéo ou musique d'un site, convertie.
     Media,
+    /// Écrit par le moteur web lui-même (téléchargement classique).
+    Browser,
 }
 
 /// Étape sans octets à compter (installation, conversion).
@@ -57,6 +59,10 @@ pub struct Stage {
     /// De 0 à 1.
     pub fraction: f32,
 }
+
+/// Un fichier fabriqué par une page ne se retélécharge pas de l'extérieur.
+pub const PAGE_FILE: &str = "Ce fichier est fabriqué par la page : relancez le téléchargement depuis le site.";
+const INTERRUPTED: &str = "Interrompu à la fermeture de la page ou de TitanFox : relancez-le depuis le site.";
 
 /// État d'un téléchargement.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,7 +199,7 @@ impl JobData {
     pub(crate) fn received_total(&self, kind: Kind) -> u64 {
         match kind {
             Kind::Http => self.segments.iter().map(|s| s.received).sum(),
-            Kind::Torrent | Kind::Media => self.received,
+            Kind::Torrent | Kind::Media | Kind::Browser => self.received,
         }
     }
 
@@ -322,6 +328,83 @@ impl Manager {
         id
     }
 
+    /// Téléchargement classique : le moteur web écrit lui-même le fichier au
+    /// chemin rendu (réservé ici, ou `target` choisi par l'utilisateur).
+    /// Suivi ensuite par [`Self::browser_progress`] et [`Self::browser_ended`].
+    pub fn add_browser(&self, url: &str, name: &str, total: Option<u64>, target: Option<PathBuf>) -> std::io::Result<(DownloadId, PathBuf)> {
+        let id = self.inner.next_id.fetch_add(1, Ordering::SeqCst);
+        let name = names::sanitize(name);
+        let mut data = JobData::new(url.to_owned(), name.clone(), State::Running);
+        data.total = total;
+        let job = Arc::new(Job { id, kind: Kind::Browser, data: Mutex::new(data) });
+        let path = match target {
+            Some(path) => {
+                // Remplacement accepté dans la boîte « Enregistrer sous ».
+                if path.is_file() {
+                    fs::remove_file(&path)?;
+                }
+                let mut data = lock(&job.data);
+                data.name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or(name);
+                data.path = path.clone();
+                path
+            }
+            None => {
+                let dir = lock(&self.inner.config).default_dir.clone();
+                fs::create_dir_all(&dir)?;
+                self.inner.reserve_path(&job, &dir, &name)
+            }
+        };
+        lock(&self.inner.jobs).push(job);
+        self.inner.save_now();
+        Ok((id, path))
+    }
+
+    /// Octets reçus par le moteur ; `false` : retiré de la liste, à annuler.
+    pub fn browser_progress(&self, id: DownloadId, received: u64, total: Option<u64>) -> bool {
+        let Some(job) = self.inner.find(id) else { return false };
+        let mut data = lock(&job.data);
+        data.received = received;
+        data.total = total.or(data.total);
+        true
+    }
+
+    /// Le moteur a fini, ou renoncé (`error`) : le reste est effacé.
+    pub fn browser_ended(&self, id: DownloadId, error: Option<String>) {
+        let Some(job) = self.inner.find(id) else { return };
+        {
+            let mut data = lock(&job.data);
+            if data.state != State::Running {
+                return;
+            }
+            match (error, fs::metadata(&data.path)) {
+                (None, Ok(file)) => {
+                    data.received = file.len();
+                    data.total = Some(file.len());
+                    data.state = State::Completed;
+                }
+                (error, _) => {
+                    let _ = fs::remove_file(std::mem::take(&mut data.path));
+                    data.state = State::Failed(error.unwrap_or_else(|| "Le fichier n'a pas été écrit.".into()));
+                }
+            }
+        }
+        self.inner.save_now();
+    }
+
+    /// Le moteur (ou sa fenêtre) s'est arrêté pendant le téléchargement.
+    pub fn browser_interrupted(&self, id: DownloadId) {
+        self.browser_ended(id, Some(INTERRUPTED.into()));
+    }
+
+    /// Échec avant même le début, visible dans la liste.
+    pub fn add_failed(&self, url: &str, name: &str, reason: &str) -> DownloadId {
+        let id = self.inner.next_id.fetch_add(1, Ordering::SeqCst);
+        let data = JobData::new(url.to_owned(), names::sanitize(name), State::Failed(reason.to_owned()));
+        lock(&self.inner.jobs).push(Arc::new(Job { id, kind: Kind::Browser, data: Mutex::new(data) }));
+        self.inner.save_now();
+        id
+    }
+
     /// Ajoute un torrent (magnet, URL de .torrent ou fichier local).
     pub fn add_torrent(&self, source: TorrentSource, dir: Option<PathBuf>) -> DownloadId {
         let id = self.inner.next_id.fetch_add(1, Ordering::SeqCst);
@@ -390,7 +473,7 @@ impl Manager {
 
     /// Met en pause (la progression est conservée).
     pub fn pause(&self, id: DownloadId) {
-        let Some(job) = self.inner.find(id) else { return };
+        let Some(job) = self.inner.find(id).filter(|job| job.kind != Kind::Browser) else { return };
         let mut d = lock(&job.data);
         match (job.kind, &d.state) {
             (_, State::Running | State::Queued) => d.state = State::Paused,
@@ -411,6 +494,8 @@ impl Manager {
     pub fn resume(&self, id: DownloadId) {
         let Some(job) = self.inner.find(id) else { return };
         match job.kind {
+            // Seul le site peut le redonner.
+            Kind::Browser => {},
             Kind::Http | Kind::Media => {
                 let mut d = lock(&job.data);
                 if !matches!(d.state, State::Paused | State::Failed(_)) {
@@ -468,6 +553,13 @@ impl Manager {
                     } else if d.workers == 0 {
                         let _ = fs::remove_file(names::part_path(&d.path));
                     }
+                }
+                drop(d);
+            }
+            Kind::Browser => {
+                // `path` est vide après un échec : rien à effacer.
+                if (d.state != State::Completed || delete_files) && !d.path.as_os_str().is_empty() {
+                    let _ = fs::remove_file(&d.path);
                 }
                 drop(d);
             }
@@ -588,7 +680,7 @@ fn info(job: &Job) -> DownloadInfo {
                 (s.start, end, s.received)
             })
             .collect(),
-        Kind::Torrent | Kind::Media => d.total.map(|t| vec![(0, t, received.min(t))]).unwrap_or_default(),
+        Kind::Torrent | Kind::Media | Kind::Browser => d.total.map(|t| vec![(0, t, received.min(t))]).unwrap_or_default(),
     };
     let speed = if matches!(d.state, State::Running | State::Seeding) { d.speed } else { 0 };
     DownloadInfo {
@@ -628,6 +720,11 @@ fn job_from_saved(s: SavedDownload) -> Job {
         dir: s.dir.clone(),
     };
     data.media = s.media;
+    if s.kind == Kind::Browser && !matches!(data.state, State::Completed | State::Failed(_)) {
+        // Le moteur qui l'écrivait n'est plus là.
+        let _ = fs::remove_file(std::mem::take(&mut data.path));
+        data.state = State::Failed(INTERRUPTED.into());
+    }
     if s.kind != Kind::Torrent && data.state == State::Running {
         data.state = State::Queued;
     }
@@ -730,7 +827,7 @@ impl Inner {
             let c = lock(&self.config);
             (c.max_concurrent, c.max_segments, c.default_dir.clone())
         };
-        let jobs: Vec<Arc<Job>> = self.snapshot().into_iter().filter(|j| j.kind != Kind::Torrent).collect();
+        let jobs: Vec<Arc<Job>> = self.snapshot().into_iter().filter(|j| matches!(j.kind, Kind::Http | Kind::Media)).collect();
         let mut running = jobs.iter().filter(|j| lock(&j.data).state == State::Running).count();
         for job in jobs {
             if running >= max {

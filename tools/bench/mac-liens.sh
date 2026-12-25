@@ -21,7 +21,36 @@ echo "<!doctype html><title>Retour</title><script>setTimeout(() => { location.hr
 echo "<!doctype html><title>Cadre</title><iframe hidden src='titanfox-essai://cadre'></iframe>" > "$site/cadre.html"
 echo "<!doctype html><title>Fenetre</title><script>setTimeout(() => window.open('titanfox-essai://fenetre'), 500)</script>" > "$site/fenetre.html"
 echo "<!doctype html><title>Inconnue</title><script>location.href = 'titanfox-inconnu://rien'</script>" > "$site/inconnue.html"
-(cd "$site" && exec python3 -u -m http.server 8123 --bind 127.0.0.1) > "$out/serveur.log" 2>&1 &
+# Fichier fabriqué par la page (comme Google Cloud Shell), et fichier réservé
+# à qui a le cookie du site.
+echo "<!doctype html><title>Export</title><script>setTimeout(() => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['fabrique'])); a.download = 'titanfox-export.json'; document.body.append(a); a.click(); }, 500)</script>" > "$site/export.html"
+echo "<!doctype html><title>Reserve</title><script>document.cookie = 'session=ouverte; path=/'; setTimeout(() => { location.href = '/titanfox-reserve.bin' }, 500)</script>" > "$site/reserve.html"
+echo "<!doctype html><title>Formulaire</title><form method=post action=/titanfox-reponse.csv><input name=mois value=mars></form><script>setTimeout(() => document.forms[0].submit(), 500)</script>" > "$site/formulaire.html"
+cat > "$site/serveur.py" <<'PYTHON'
+import http.server
+class Site(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if not self.path.startswith("/titanfox-reserve.bin"):
+            return super().do_GET()
+        allowed = "session=ouverte" in (self.headers.get("Cookie") or "")
+        body = b"reserve" if allowed else b"refuse"
+        self.send_response(200 if allowed else 403)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Disposition", 'attachment; filename="titanfox-reserve.bin"')
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Disposition", 'attachment; filename="titanfox-reponse.csv"')
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+http.server.ThreadingHTTPServer(("127.0.0.1", 8123), Site).serve_forever()
+PYTHON
+(cd "$site" && exec python3 -u serveur.py) > "$out/serveur.log" 2>&1 &
 server=$!
 failures=0
 check() { if [ "$2" = 0 ]; then echo "ok     $1"; else echo "ÉCHEC  $1"; failures=$((failures + 1)); fi; }
@@ -95,6 +124,17 @@ open -a "$app" "$base/inconnue.html"
 sleep 4
 screencapture -x "$out/inconnue.png"
 cat "$received"
+
+holds() { [ "$(cat "$HOME/Downloads/$1" 2> /dev/null)" = "$2" ]; }
+open -a "$app" "$base/export.html"
+wait_for 20 holds titanfox-export.json fabrique; check "un fichier fabriqué par la page est enregistré" $?
+open -a "$app" "$base/reserve.html"
+wait_for 20 holds titanfox-reserve.bin reserve; check "un fichier réservé aux connectés est téléchargé" $?
+open -a "$app" "$base/formulaire.html"
+wait_for 20 holds titanfox-reponse.csv mois=mars; check "la réponse à un formulaire est enregistrée" $?
+sleep 1
+screencapture -x "$out/telechargements.png"
+rm -f "$HOME/Downloads/"titanfox-export*.json "$HOME/Downloads/"titanfox-reserve*.bin "$HOME/Downloads/"titanfox-reponse*.csv
 
 pkill -x titanfox
 rm -rf "$helper"

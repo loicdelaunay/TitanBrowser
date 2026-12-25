@@ -25,7 +25,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     BrowserExtensionRemoveCompletedHandler, CallDevToolsProtocolMethodCompletedHandler,
-    CapturePreviewCompletedHandler, ClearBrowsingDataCompletedHandler, ContextMenuRequestedEventHandler,
+    CapturePreviewCompletedHandler, ContextMenuRequestedEventHandler,
     CustomItemSelectedEventHandler,
     ContainsFullScreenElementChangedEventHandler, DownloadStartingEventHandler,
     ExecuteScriptCompletedHandler, FaviconChangedEventHandler, FocusChangedEventHandler,
@@ -63,8 +63,10 @@ use crate::loads::{Loads, Page};
 use crate::{popup, scripts};
 
 mod cdp;
+mod downloads;
 mod native_blocker;
 mod optimize;
+mod reload;
 use cdp::{Driven, PageDialog};
 use native_blocker::{NativeBlocker, NativeEvent};
 mod translator;
@@ -311,6 +313,7 @@ struct Shared {
     native_fast: Cell<bool>,
     /// Optimisation réseau (voir `optimize`).
     optimizing: optimize::Optimizing,
+    downloads: downloads::Downloads,
     /// Dialogue JavaScript ouvert dans chaque page pilotée (voir `cdp`).
     page_dialogs: RefCell<HashMap<TabId, PageDialog>>,
     /// Pages qui ne répondent plus.
@@ -1562,6 +1565,7 @@ impl Engine {
             native_wanted: config.adblock_native && !(config.private && config.webview_folder.is_none()),
             native_fast: Cell::new(false),
             optimizing: optimize::Optimizing::new(&config.profile_dir),
+            downloads: downloads::Downloads::default(),
             page_dialogs: RefCell::default(),
             frozen: RefCell::default(),
             shown_dialog: Cell::new(None),
@@ -3183,73 +3187,13 @@ impl Engine {
                 &mut token,
             )?;
 
-            // --- Téléchargements : confiés au gestionnaire du shell, avec les
-            // cookies de la page (téléchargements réservés aux connectés).
+            // --- Téléchargements : le shell choisit qui s'en charge (voir `downloads`).
             if let Ok(core4) = core.cast::<ICoreWebView2_4>() {
                 let shared = shared_ref.clone();
                 core4.add_DownloadStarting(
                     &DownloadStartingEventHandler::create(Box::new(move |sender, args| {
                         let (Some(core), Some(args)) = (sender, args) else { return Ok(()) };
-                        let operation = args.DownloadOperation()?;
-                        let mut uri = PWSTR::null();
-                        operation.Uri(&mut uri)?;
-                        let url = take_pwstr(uri);
-                        // Les téléchargements blob:/data: (exports côté page) restent dans WebView2.
-                        let lower = url.to_ascii_lowercase();
-                        if !lower.starts_with("http://") && !lower.starts_with("https://") {
-                            return Ok(());
-                        }
-                        let mut path = PWSTR::null();
-                        args.ResultFilePath(&mut path)?;
-                        let filename = PathBuf::from(take_pwstr(path))
-                            .file_name()
-                            .map(|name| name.to_string_lossy().into_owned());
-                        let mut total = 0i64;
-                        let _ = operation.TotalBytesToReceive(&mut total);
-                        args.SetCancel(true)?;
-                        let _ = args.SetHandled(true);
-                        let referrer = Some(source(&core)).filter(|s| !s.is_empty());
-                        let user_agent = core.Settings().ok().and_then(|settings| {
-                            let settings = settings.cast::<ICoreWebView2Settings2>().ok()?;
-                            let mut agent = PWSTR::null();
-                            settings.UserAgent(&mut agent).ok()?;
-                            Some(take_pwstr(agent))
-                        });
-                        let size = (total > 0).then_some(total as u64);
-                        let send = {
-                            let shared = shared.clone();
-                            let (url, referrer, filename, user_agent) = (url.clone(), referrer.clone(), filename.clone(), user_agent.clone());
-                            move |cookies: Option<String>| {
-                                shared.send(&EngineMsg::Download {
-                                    id,
-                                    url: url.clone(),
-                                    referrer: referrer.clone(),
-                                    cookies,
-                                    user_agent: user_agent.clone(),
-                                    filename: filename.clone(),
-                                    size,
-                                });
-                            }
-                        };
-                        let manager = core.cast::<ICoreWebView2_2>().and_then(|core2| core2.CookieManager());
-                        match manager {
-                            Ok(manager) => {
-                                let send_with = send.clone();
-                                let started = manager.GetCookies(
-                                    &HSTRING::from(url.as_str()),
-                                    &GetCookiesCompletedHandler::create(Box::new(move |result, list| {
-                                        let cookies = result.ok().and(list).map(|list| cookie_header(&list)).filter(|c| !c.is_empty());
-                                        send_with(cookies);
-                                        Ok(())
-                                    })),
-                                );
-                                if started.is_err() {
-                                    send(None);
-                                }
-                            },
-                            Err(_) => send(None),
-                        }
-                        Ok(())
+                        shared.download_starting(id, &core, &args)
                     })),
                     &mut token,
                 )?;
@@ -3278,11 +3222,24 @@ impl Engine {
             let starting = shared_ref.clone();
             core.add_NavigationStarting(
                 &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                    if let Some(args) = &args {
+                        starting.downloads.navigation(args);
+                    }
                     let mut navigation = 0;
                     if let Some(args) = args
                         && args.NavigationId(&mut navigation).is_ok()
                     {
                         starting.navigations.borrow_mut().insert(id, navigation);
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+            let frames = shared_ref.clone();
+            core.add_FrameNavigationStarting(
+                &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                    if let Some(args) = &args {
+                        frames.downloads.navigation(args);
                     }
                     Ok(())
                 })),
@@ -3708,6 +3665,10 @@ impl Engine {
                     let _ = unsafe { tab.core.GoForward() };
                 }
             },
+            ShellMsg::HardReload { id, clear } => self.hard_reload(id, clear),
+            ShellMsg::ClearSiteData { id, origin } => self.clear_site_data(id, &origin),
+            ShellMsg::SaveDownload { ticket, path } => self.shared.save_download(ticket, path),
+            ShellMsg::CancelDownload { ticket } => self.shared.cancel_download(ticket),
             ShellMsg::Reload { id } => {
                 if self.native_defers_reload(id) {
                     return;
@@ -3799,22 +3760,7 @@ impl Engine {
             ShellMsg::ClearCache => {
                 self.shared.optimizing.clear_cache();
                 if let Some(tab) = self.tabs.values().next() {
-                    // SAFETY: appels COM sur une WebView vivante.
-                    let result = unsafe {
-                        tab.core
-                            .cast::<ICoreWebView2_13>()
-                            .and_then(|core| core.Profile())
-                            .and_then(|profile| profile.cast::<ICoreWebView2Profile2>())
-                            .and_then(|profile| {
-                                profile.ClearBrowsingData(
-                                    COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE,
-                                    &ClearBrowsingDataCompletedHandler::create(Box::new(|_| Ok(()))),
-                                )
-                            })
-                    };
-                    if let Err(error) = result {
-                        eprintln!("titanfox-webview : cache non vidé : {error}");
-                    }
+                    reload::clear_cache(&tab.core, || {});
                 }
             },
             ShellMsg::SetAddons { scripts, live } => {
@@ -4191,6 +4137,8 @@ impl Engine {
                     user_agent: None,
                     filename: None,
                     size: None,
+                    ticket: None,
+                    engine_only: false,
                 });
             },
             UserEvent::Eval { request, result } => {

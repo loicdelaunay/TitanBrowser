@@ -1,52 +1,29 @@
 name: Captures
-
-# Captures du README, prises sur la version publiée, sous un vrai Windows.
-# Le résultat est à télécharger et à trier : rien n'est ajouté au dépôt.
 on:
-  push:
-    branches: [develop]
-    paths: ["tools/captures/**", ".github/workflows/captures.yml"]
   workflow_dispatch:
-    inputs:
-      scenes:
-        description: "Scènes, séparées par des virgules (vide : toutes)"
-        default: ""
-
-concurrency:
-  group: captures
-  cancel-in-progress: true
-
 permissions:
   contents: read
-
+  actions: read
 jobs:
-  captures:
-    name: Windows
+  sonde:
+    name: Sonde (${{ matrix.partie }})
+    strategy:
+      fail-fast: false
+      matrix:
+        partie: [telechargements, telechargements-classiques]
     runs-on: windows-latest
-    timeout-minutes: 20
-    defaults:
-      run:
-        shell: bash
-    env:
-      GH_TOKEN: ${{ github.token }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      # `version.txt` : exécution de la CI à photographier ;
-      # vide : la dernière version publiée.
-      - name: Version
-        run: |
-          run=$(tr -d '[:space:]' < tools/captures/version.txt)
-          if [ -n "$run" ]; then
-            gh run download "$run" -n TitanFox-windows-x64 -D version/TitanFox
-          else
-            gh release download -p TitanFox-windows-x64.zip
-            7z x TitanFox-windows-x64.zip -oversion > /dev/null
-          fi
-      - name: Captures
-        run: node tools/captures/captures.mjs "$(find version -name titanfox.exe | head -1)" captures "$(tr -d '[:space:]' < tools/captures/scenes.txt)"
+      - uses: actions/download-artifact@v4
+        with:
+          name: TitanFox-windows-x64
+          path: titanfox
+          run-id: 51769305232
+          github-token: ${{ github.token }}
+      - run: node tools/bench/onglets.mjs titanfox/titanfox.exe ${{ matrix.partie }} essai-onglets
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: captures
-          path: captures
-          if-no-files-found: ignore
+          name: sonde-${{ matrix.partie }}
+          path: essai-onglets

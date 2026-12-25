@@ -1298,7 +1298,7 @@ impl Browser {
                 None => icon(Icon::Web, ic(20.), theme.primary).into_any_element(),
             })
             .child(Self::nav_button(&theme, "back", Icon::ArrowBack, can_back, cx.listener(|this, _, _, cx| this.go_back(cx))))
-            .child(Self::nav_button(&theme, "reload", Icon::Refresh, can_reload, cx.listener(|this, _, _, cx| this.reload(cx))))
+            .child(self.reload_button(&theme, can_reload, cx))
             .child(div().flex_1().min_w_0().truncate().title_small().text_color(theme.on_surface).child(title))
             // Comme dans le navigateur : extensions épinglées, extensions,
             // mode sombre et bloqueur (même moteur, mêmes réglages).
@@ -1537,7 +1537,7 @@ impl Browser {
                 can_forward,
                 cx.listener(|this, _, _, cx| this.go_forward(cx)),
             ))
-            .child(Self::nav_button(&theme, "reload", Icon::Refresh, can_reload, cx.listener(|this, _, _, cx| this.reload(cx))))
+            .child(self.reload_button(&theme, can_reload, cx))
             .children((optional >= 2).then_some(home_btn))
             .children((optional >= 1).then_some(side_btn))
             .child(self.render_address_bar(window, cx))
@@ -1615,6 +1615,26 @@ impl Browser {
         } else {
             icon_button_disabled(glyph, theme).occlude().into_any_element()
         }
+    }
+
+    /// Clic : actualise ; clic droit : sans le cache, vider le cache…
+    fn reload_button(&self, theme: &Theme, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
+        if !enabled {
+            return icon_button_disabled(Icon::Refresh, theme).occlude().into_any_element();
+        }
+        icon_button("reload", Icon::Refresh, theme)
+            .occlude()
+            // Sous le menu ouvert, l'infobulle en cacherait la première ligne.
+            .when(self.overlay.is_none(), |button| button.tooltip(crate::ui::tooltip("Actualiser (clic droit : vider le cache…)")))
+            .on_click(cx.listener(|this, _, _, cx| this.reload(cx)))
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.open_overlay(OverlayKind::Reload { confirm: false }, event.position, Anchor::TopLeft, cx);
+                }),
+            )
+            .into_any_element()
     }
 
     fn render_address_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
