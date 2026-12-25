@@ -9,6 +9,7 @@ use titanfox_ipc::{Rect, ShellMsg, TabId};
 
 use super::overlay::{MenuEntry, MenuItem};
 use super::{Browser, now};
+use crate::app_links;
 use crate::assets::Icon;
 use crate::settings::EngineKind;
 use crate::theme::{Theme, Typography, ic, sp};
@@ -22,9 +23,16 @@ pub(super) struct PermissionPrompt {
     pub kind: String,
 }
 
+/// Lien qu'aucune application installée n'ouvre : simple information.
+const NO_APP: &str = "sans-app:";
+
 /// Libellé et icône d'une autorisation.
-pub(super) fn describe(kind: &str) -> (&'static str, Icon) {
-    match kind {
+pub(super) fn describe(kind: &str) -> (String, Icon) {
+    if let Some(scheme) = app_links::scheme_of(kind) {
+        let app = crate::platform::app_for_scheme(scheme);
+        return (app.map_or_else(|| format!("ouvrir une autre application (liens « {scheme}: »)"), |app| format!("ouvrir {app}")), Icon::OpenInNew);
+    }
+    let (what, glyph) = match kind {
         "camera" => ("utiliser votre caméra", Icon::Videocam),
         "microphone" => ("utiliser votre micro", Icon::Mic),
         "geolocation" => ("connaître votre position", Icon::LocationOn),
@@ -38,11 +46,15 @@ pub(super) fn describe(kind: &str) -> (&'static str, Icon) {
         "file_access" => ("modifier des fichiers de votre ordinateur", Icon::Folder),
         "bluetooth" => ("utiliser le Bluetooth", Icon::Sensors),
         _ => ("utiliser une fonction de votre appareil", Icon::Info),
-    }
+    };
+    (what.to_owned(), glyph)
 }
 
 /// Nom court d'une autorisation (réglages, panneau du cadenas).
-pub(super) fn kind_name(kind: &str) -> &'static str {
+pub(super) fn kind_name(kind: &str) -> String {
+    if let Some(scheme) = app_links::scheme_of(kind) {
+        return format!("Liens {scheme}:");
+    }
     match kind {
         "camera" => "Caméra",
         "microphone" => "Micro",
@@ -58,6 +70,7 @@ pub(super) fn kind_name(kind: &str) -> &'static str {
         "bluetooth" => "Bluetooth",
         _ => "Autre",
     }
+    .to_owned()
 }
 
 /// Réponse immédiate, sans demander : `Some(autorisé)`.
@@ -68,6 +81,7 @@ fn automatic_answer(kind: &str, engine: EngineKind) -> Option<bool> {
         "autoplay" | "storage" | "gamepad" | "wake_lock" => Some(true),
         // Servo ne sait pas encore fournir caméra, micro ni position : refus.
         _ if engine == EngineKind::Servo => Some(false),
+        _ if app_links::scheme_of(kind).is_some() => None,
         "camera" | "microphone" | "geolocation" | "notifications" | "clipboard" | "midi" | "sensors"
         | "downloads" | "window_management" | "local_fonts" | "file_access" => None,
         _ => Some(false),
@@ -91,6 +105,16 @@ impl Browser {
         let engine = self.settings().engine;
         if let Some(allow) = automatic_answer(&kind, engine) {
             self.send(ShellMsg::PermissionResult { request, allow });
+            return;
+        }
+        // Rien à autoriser si aucune application n'ouvre ce lien.
+        if let Some(scheme) = app_links::scheme_of(&kind)
+            && cfg!(target_os = "macos")
+            && crate::platform::app_for_scheme(scheme).is_none()
+        {
+            let kind = format!("{NO_APP}{scheme}");
+            self.permission_prompts.push(PermissionPrompt { tab, request, origin, kind });
+            cx.notify();
             return;
         }
         let remembered = if self.is_private() {
@@ -160,8 +184,36 @@ impl Browser {
         };
         let theme = Theme::get(cx);
         let request = prompt.request;
-        let (what, glyph) = describe(&prompt.kind);
-        let host = origin_host(&prompt.origin);
+        let missing = prompt.kind.strip_prefix(NO_APP).map(str::to_owned);
+        // Page sans adresse (fenêtre vide) : rien à retenir pour elle.
+        let nameless = prompt.origin.is_empty();
+        let (what, glyph) = match &missing {
+            Some(scheme) => (format!("Aucune application de cet ordinateur n'ouvre les liens « {scheme}: »."), Icon::OpenInNew),
+            None => {
+                let (what, glyph) = describe(&prompt.kind);
+                (format!("souhaite {what}"), glyph)
+            },
+        };
+        let host = if nameless { "Cette page".to_owned() } else { origin_host(&prompt.origin) };
+        let buttons = div().flex().justify_end().gap(sp(8.));
+        let buttons = if missing.is_some() {
+            buttons.child(filled_button("permission-close", "Fermer", &theme).on_click(cx.listener(
+                move |this, _: &ClickEvent, _, cx| this.answer_permission(request, false, false, cx),
+            )))
+        } else {
+            buttons
+                .child(text_button("permission-block", "Bloquer", theme.primary).on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| this.answer_permission(request, false, !nameless, cx),
+                )))
+                .child(text_button("permission-once", "Autoriser cette fois", theme.primary).on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| this.answer_permission(request, true, false, cx),
+                )))
+                .children((!nameless).then(|| {
+                    filled_button("permission-allow", "Toujours", &theme).on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| this.answer_permission(request, true, true, cx),
+                    ))
+                }))
+        };
         let panel = div()
             .w(px(380.))
             .p(sp(16.))
@@ -182,24 +234,10 @@ impl Browser {
                             .flex_col()
                             .gap(sp(2.))
                             .child(div().title_small().child(host))
-                            .child(div().body_medium().text_color(theme.on_surface_variant).child(format!("souhaite {what}"))),
+                            .child(div().body_medium().text_color(theme.on_surface_variant).child(what)),
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(sp(8.))
-                    .child(text_button("permission-block", "Bloquer", theme.primary).on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| this.answer_permission(request, false, true, cx),
-                    )))
-                    .child(text_button("permission-once", "Autoriser cette fois", theme.primary).on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| this.answer_permission(request, true, false, cx),
-                    )))
-                    .child(filled_button("permission-allow", "Toujours", &theme).on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| this.answer_permission(request, true, true, cx),
-                    ))),
-            );
+            .child(buttons);
         let slot: Rc<Cell<Option<Rect>>> = self.permission_rect.clone();
         let panel = self.floating(panel, slot, window, cx);
         // Sous le cadenas de la barre d'adresse.
@@ -314,6 +352,8 @@ mod tests {
         assert_eq!(automatic_answer("camera", EngineKind::System), None);
         assert_eq!(automatic_answer("autoplay", EngineKind::System), Some(true));
         assert_eq!(automatic_answer("bluetooth", EngineKind::System), Some(false));
+        assert_eq!(automatic_answer("app:claude", EngineKind::System), None);
+        assert_eq!(kind_name("app:claude"), "Liens claude:");
     }
 
     #[test]

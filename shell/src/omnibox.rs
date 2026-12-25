@@ -78,6 +78,32 @@ pub enum Destination {
 /// est absent : collé par mégarde, il s'exécuterait dans la page courante.
 const ALLOWED_SCHEMES: [&str; 6] = ["http", "https", "file", "about", "data", "blob"];
 
+/// La saisie commence-t-elle par `http://` ou `https://` ?
+fn is_web_address(input: &str) -> bool {
+    ["http://", "https://"].iter().any(|scheme| input.get(..scheme.len()).is_some_and(|start| start.eq_ignore_ascii_case(scheme)))
+}
+
+/// Adresse coupée en plusieurs lignes, recollée : un terminal étroit coupe
+/// ainsi les longues adresses de connexion (`gcloud auth login`). `None` si le
+/// texte n'est pas une seule adresse sur plusieurs lignes.
+pub fn joined_address(text: &str) -> Option<String> {
+    let lines: Vec<&str> = text.split(['\r', '\n']).map(str::trim).filter(|line| !line.is_empty()).collect();
+    let (first, rest) = lines.split_first()?;
+    let one = is_web_address(first)
+        && !rest.is_empty()
+        && lines.iter().all(|line| !line.contains(char::is_whitespace))
+        && !rest.iter().any(|line| is_web_address(line));
+    one.then(|| lines.concat())
+}
+
+/// Espaces d'une adresse web : ceux d'un terminal (plusieurs de suite, ou au
+/// milieu d'une très longue adresse) n'en font pas partie ; un seul, tapé dans
+/// un chemin, en fait partie et sera encodé.
+fn without_terminal_spaces(input: &str) -> String {
+    let parts: Vec<&str> = input.split_whitespace().collect();
+    if input.len() > 200 || parts.join(" ") != input { parts.concat() } else { input.to_owned() }
+}
+
 /// `None` si la saisie est vide.
 pub fn resolve(input: &str, engine: SearchEngine) -> Option<Destination> {
     let input = input.trim();
@@ -90,6 +116,15 @@ pub fn resolve(input: &str, engine: SearchEngine) -> Option<Destination> {
 
     if let Some(url) = local_file(input, cfg!(windows)) {
         return Some(Destination::Url(url));
+    }
+
+    // Une adresse complète s'ouvre toujours : partie en recherche, elle
+    // livrerait au moteur les codes de connexion qu'elle contient.
+    if is_web_address(input)
+        && input.contains(char::is_whitespace)
+        && let Ok(url) = Url::parse(&without_terminal_spaces(input))
+    {
+        return Some(Destination::Url(url.into()));
     }
 
     let has_whitespace = input.contains(char::is_whitespace);
@@ -223,6 +258,28 @@ mod tests {
             Some(Destination::Url(url)) => url,
             other => panic!("{input:?} → {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_long_address_cut_by_a_terminal_still_opens() {
+        let address = "https://accounts.google.com/o/oauth2/auth?response_type=code&client_id=32555940559.apps.googleusercontent.com&redirect_uri=http%3A%2F%2Flocalhost%3A8085%2F&scope=openid+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email&state=ENa7&access_type=offline&code_challenge=wLuo";
+        let opened = Some(Destination::Url(address.into()));
+        let (a, rest) = address.split_at(80);
+        let (b, c) = rest.split_at(80);
+        for text in [format!("{a}\n{b}\n{c}"), format!("    {a}\r\n    {b}\r\n    {c}\r\n")] {
+            assert_eq!(joined_address(&text).as_deref(), Some(address));
+        }
+        // Coupures déjà changées en espaces.
+        for text in [format!("{a} {b} {c}"), format!("{a}    {b}    {c}")] {
+            assert_eq!(resolve(&text, SearchEngine::Google), opened);
+        }
+        // Deux adresses, ou du texte autour : rien n'est recollé.
+        for text in ["https://a.fr/\nhttps://b.fr/", "https://a.fr/x\nle lien promis", "bonjour\nhttps://a.fr/", "https://a.fr/"] {
+            assert_eq!(joined_address(text), None, "{text}");
+        }
+        assert_eq!(resolve("https://a.fr/mon fichier.pdf", SearchEngine::Google), Some(Destination::Url("https://a.fr/mon%20fichier.pdf".into())));
+        // Pas une adresse : recherche, comme avant.
+        assert!(matches!(resolve("https://a b", SearchEngine::Google), Some(Destination::Url(url)) if url.contains("google")));
     }
 
     #[test]

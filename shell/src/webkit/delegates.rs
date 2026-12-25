@@ -7,7 +7,7 @@
 //! autres à ceux de wry, intacts (`forwardingTargetForSelector:`) :
 //! - navigation : pages entières bloquées (« Bloquer ce site »), fenêtres
 //!   publicitaires redirigées, liens ouverts en arrière-plan (Cmd+clic, clic
-//!   molette), liens magnet, début de chargement et compteur du bouclier ;
+//!   molette), liens magnet ou vers une autre application, début de chargement et compteur du bouclier ;
 //! - interface : `alert()`, `confirm()`, `prompt()` (que wry laisse sans
 //!   réponse) et caméra / micro (que wry accorde sans demander), confiés aux
 //!   dialogues de TitanFox ;
@@ -65,7 +65,7 @@ define_class!(
             action: &WKNavigationAction,
             handler: &Block<dyn Fn(WKNavigationActionPolicy)>,
         ) {
-            if self.intercept(action) {
+            if self.intercept(webview, action) {
                 handler.call((WKNavigationActionPolicy::Cancel,));
                 return;
             }
@@ -209,7 +209,7 @@ impl Navigation {
     }
 
     /// Navigation traitée par TitanFox (et annulée côté WebKit) ?
-    fn intercept(&self, action: &WKNavigationAction) -> bool {
+    fn intercept(&self, webview: &WKWebView, action: &WKNavigationAction) -> bool {
         let NavigationIvars { shared, id, .. } = self.ivars();
         let id = *id;
         // SAFETY: objets passés par WebKit, vivants pendant le rappel.
@@ -236,6 +236,11 @@ impl Navigation {
                 filename: None,
                 size: None,
             });
+            return true;
+        }
+        // Une autre application (`claude://`, `mailto:`…), dans la page comme
+        // dans un cadre invisible.
+        if shared.hand_over(id, &page_url(webview), &url, kind == WKNavigationType::LinkActivated) {
             return true;
         }
         // Cmd+clic ou clic molette sur un lien : nouvel onglet, en arrière-plan

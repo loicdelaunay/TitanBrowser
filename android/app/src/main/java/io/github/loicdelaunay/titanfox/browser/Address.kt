@@ -11,7 +11,7 @@ object Address {
 
     /** Adresse à charger ; `searchPrefix` sert quand le texte n'est pas une adresse. */
     fun resolve(input: String, searchPrefix: String): String {
-        val text = input.trim()
+        val text = withoutTerminalSpaces(input.trim())
         if (text.isEmpty()) return NEW_TAB_URL
         val scheme = text.substringBefore(':', "").lowercase()
         if (scheme in schemes && text.contains(':')) return text
@@ -20,6 +20,18 @@ object Address {
             if (hostLike.matches(text)) return "https://$text"
         }
         return searchPrefix + Uri.encode(text)
+    }
+
+    /**
+     * Une longue adresse copiée d'un terminal arrive coupée en lignes (changées
+     * en espaces par le champ) : recollée. Un seul espace dans une adresse
+     * courte en fait partie. Comme sur ordinateur.
+     */
+    private fun withoutTerminalSpaces(text: String): String {
+        val web = text.startsWith("http://", ignoreCase = true) || text.startsWith("https://", ignoreCase = true)
+        if (!web || text.none(Char::isWhitespace)) return text
+        val parts = text.split(Regex("""\s+"""))
+        return if (text.length > 200 || parts.joinToString(" ") != text) parts.joinToString("") else text.replace(" ", "%20")
     }
 
     /** Adresse lisible : sans « https:// » ni « www. », ni barre finale. */

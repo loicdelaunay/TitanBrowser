@@ -22,7 +22,7 @@ use crate::assets::Icon;
 use crate::omnibox::InternalPage;
 use crate::platform;
 use crate::theme::{Theme, Typography, ic, shape, sp};
-use crate::ui::{filled_button, icon, icon_button, text_button};
+use crate::ui::{filled_button, icon, icon_button, progress_ring, text_button};
 
 /// Rafraîchissement de l'affichage pendant un téléchargement.
 pub(super) const REFRESH: Duration = Duration::from_millis(500);
@@ -89,6 +89,25 @@ fn progress(info: &DownloadInfo) -> Option<f32> {
 
 fn is_active(info: &DownloadInfo) -> bool {
     matches!(info.state, State::Running | State::Queued)
+}
+
+/// Avancement de l'ensemble des téléchargements en cours : en octets quand
+/// leurs tailles sont connues, sinon la moyenne de ceux qui en annoncent un.
+fn overall(active: &[&DownloadInfo]) -> Option<f32> {
+    let sizes: Option<u64> = active.iter().map(|info| info.total.filter(|total| *total > 0 && info.stage.is_none())).sum();
+    if let Some(total) = sizes.filter(|total| *total > 0) {
+        let received: u64 = active.iter().map(|info| info.received).sum();
+        return Some((received as f64 / total as f64).clamp(0., 1.) as f32);
+    }
+    let known: Vec<f32> = active.iter().filter_map(|info| progress(info)).collect();
+    (!known.is_empty()).then(|| known.iter().sum::<f32>() / known.len() as f32)
+}
+
+/// Téléchargements en cours et leur avancement, pour l'icône du système.
+pub(super) fn summary(cx: &gpui::App) -> (usize, Option<f32>) {
+    let list = manager(cx).list();
+    let active: Vec<&DownloadInfo> = list.iter().filter(|info| is_active(info)).collect();
+    (active.len(), overall(&active))
 }
 
 impl Browser {
@@ -271,12 +290,15 @@ impl Browser {
         }
         let theme = Theme::get(cx);
         let active: Vec<&DownloadInfo> = list.iter().filter(|info| is_active(info)).collect();
-        let (received, total) = active
-            .iter()
-            .fold((0u64, 0u64), |(r, t), info| (r + info.received, t + info.total.unwrap_or(0)));
-        let fraction = (total > 0).then(|| (received as f32 / total as f32).clamp(0., 1.));
+        let count = active.len();
         let failed = list.iter().take(5).any(|info| matches!(info.state, State::Failed(_)));
-        let color = if failed && active.is_empty() { theme.error } else if active.is_empty() { theme.on_surface_variant } else { theme.primary };
+        // Terminé depuis la dernière ouverture du panneau : cercle plein.
+        let fresh = count == 0 && self.downloads_fresh;
+        let color = match count {
+            0 if failed => theme.error,
+            0 if !fresh => theme.on_surface_variant,
+            _ => theme.primary,
+        };
         let hover = theme.hover(theme.on_surface_variant);
         // Place du bouton : le panneau s'ouvre dessous, même sans clic.
         let browser = cx.entity().downgrade();
@@ -289,16 +311,35 @@ impl Browser {
         )
         .absolute()
         .size_full();
-        let bar = (!active.is_empty()).then(|| {
+        // Cercle qui se remplit ; taille inconnue : un arc qui tourne.
+        let ring = (count > 0 || (fresh && !failed)).then(|| {
+            let (start, sweep) = match (count, overall(&active)) {
+                (0, _) => (0., 1.),
+                (_, Some(fraction)) => (0., fraction.max(0.03)),
+                (_, None) => {
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+                    ((now.as_millis() % 4000) as f32 / 4000., 0.25)
+                },
+            };
+            div().absolute().inset(sp(4.)).child(progress_ring(theme.surface_container_highest, theme.primary, start, sweep))
+        });
+        let badge = (count > 0).then(|| {
             div()
                 .absolute()
-                .bottom(px(3.))
-                .left(px(8.))
-                .right(px(8.))
-                .h(px(3.))
+                .top(px(0.))
+                .right(px(0.))
+                .min_w(px(16.))
+                .h(px(16.))
+                .px(px(4.))
+                .flex()
+                .items_center()
+                .justify_center()
                 .rounded_full()
-                .bg(theme.surface_container_highest)
-                .child(div().h_full().rounded_full().bg(theme.primary).w(relative(fraction.unwrap_or(0.1).max(0.05))))
+                .bg(theme.primary)
+                .text_color(theme.on_primary)
+                .text_size(px(10.))
+                .line_height(px(16.))
+                .child(if count > 99 { "99+".to_owned() } else { count.to_string() })
         });
         Some(
             div()
@@ -315,15 +356,17 @@ impl Browser {
                 .tooltip(crate::ui::tooltip(if active.is_empty() {
                     "Téléchargements (Ctrl+J)".to_owned()
                 } else {
-                    format!("{} téléchargement(s) en cours", active.len())
+                    let progress = overall(&active).map(|fraction| format!(" ({} %)", (fraction * 100.) as u32));
+                    format!("{count} téléchargement(s) en cours{}", progress.unwrap_or_default())
                 }))
                 .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
                     let position = this.download_button_at.unwrap_or(event.position());
                     this.toggle_overlay(OverlayKind::Downloads, position, Anchor::TopRight, cx);
                 }))
                 .child(measure)
-                .child(icon(Icon::Download, ic(22.), color))
-                .children(bar),
+                .children(ring)
+                .child(icon(Icon::Download, if count > 0 || fresh { ic(18.) } else { ic(22.) }, color))
+                .children(badge),
         )
     }
 
@@ -593,6 +636,18 @@ mod tests {
             created_at: 0,
             resumable: true,
         }
+    }
+
+    #[test]
+    fn the_ring_follows_every_running_download() {
+        let half = info(State::Running, 50, Some(100), 0);
+        let empty = info(State::Queued, 0, Some(300), 0);
+        let unknown = info(State::Running, 10, None, 0);
+        assert_eq!(overall(&[&half]), Some(0.5));
+        assert_eq!(overall(&[&half, &empty]), Some(0.125), "selon les octets");
+        assert_eq!(overall(&[&half, &unknown]), Some(0.5), "seule taille connue");
+        assert_eq!(overall(&[&unknown]), None);
+        assert_eq!(overall(&[]), None);
     }
 
     #[test]

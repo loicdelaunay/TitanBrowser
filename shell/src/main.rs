@@ -6,6 +6,7 @@
 // dans data/logs/shell.log.
 #![windows_subsystem = "windows"]
 
+mod app_links;
 mod apps;
 mod assets;
 mod browser;

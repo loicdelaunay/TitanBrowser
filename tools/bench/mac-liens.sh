@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Essai sous un vrai macOS : TitanFox reçoit les liens des autres applications,
 # qu'il soit fermé ou déjà ouvert, et figure parmi les navigateurs du système.
+# Dans l'autre sens, une page ouvre une application (`claude://`…), avec
+# l'accord de l'utilisateur. Enfin, un téléchargement s'affiche sur le Dock.
 # Utilisation : mac-liens.sh <TitanFox.app> <dossier des captures>
 set -uo pipefail
 app="$(cd "$1" && pwd)"
@@ -13,6 +15,12 @@ echo '{"mcp_enabled": true, "mcp_notice": false, "check_updates": false, "addons
 
 site="$(mktemp -d)"
 for page in froid chaud fichier; do echo "<!doctype html><meta charset=utf-8><title>Page $page</title><h1>Page $page</h1>" > "$site/$page.html"; done
+# Une page qui rend la main à une application, comme après une connexion :
+# par un script, par un cadre invisible et par une nouvelle fenêtre.
+echo "<!doctype html><title>Retour</title><script>setTimeout(() => { location.href = 'titanfox-essai://script?code=1' }, 500)</script>" > "$site/script.html"
+echo "<!doctype html><title>Cadre</title><iframe hidden src='titanfox-essai://cadre'></iframe>" > "$site/cadre.html"
+echo "<!doctype html><title>Fenetre</title><script>setTimeout(() => window.open('titanfox-essai://fenetre'), 500)</script>" > "$site/fenetre.html"
+echo "<!doctype html><title>Inconnue</title><script>location.href = 'titanfox-inconnu://rien'</script>" > "$site/inconnue.html"
 (cd "$site" && exec python3 -u -m http.server 8123 --bind 127.0.0.1) > "$out/serveur.log" 2>&1 &
 server=$!
 failures=0
@@ -49,7 +57,47 @@ pages > "$out/pages.json"; cat "$out/pages.json"; echo
 [ "$(pages | grep -o "8123/froid.html" | wc -l | tr -d ' ')" = 1 ]; check "aucun lien ouvert deux fois" $?
 [ "$(pgrep -x titanfox | wc -l | tr -d ' ')" = 1 ]; check "un seul TitanFox tourne" $?
 
+# Application d'essai, qui note les liens reçus.
+received="$site/recus.txt"; touch "$received"
+# Rangée comme une vraie : macOS peut ignorer celles des dossiers temporaires.
+mkdir -p "$HOME/Applications"
+helper="$HOME/Applications/TitanFoxEssai.app"
+osacompile -o "$helper" -e 'on open location lien' -e "do shell script \"echo \" & quoted form of lien & \" >> $received\"" -e 'end open location' -e 'on run' -e 'end run'
+/usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string io.github.loicdelaunay.titanfox.essai" -c "Add :CFBundleURLTypes array" -c "Add :CFBundleURLTypes:0 dict" \
+  -c "Add :CFBundleURLTypes:0:CFBundleURLName string essai" -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" \
+  -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string titanfox-essai" "$helper/Contents/Info.plist"
+codesign --force --sign - "$helper"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$helper"
+cat > "$site/ouvre.swift" <<'SWIFT'
+import AppKit
+print(NSWorkspace.shared.urlForApplication(toOpen: URL(string: "titanfox-essai://")!)?.path ?? "aucune")
+SWIFT
+swiftc "$site/ouvre.swift" -o "$site/ouvre"
+known() { "$site/ouvre" | grep -q TitanFoxEssai.app; }
+wait_for 20 known; check "macOS connaît l'application d'essai" $?
+got() { grep -q "$1" "$received"; }
+base="http://127.0.0.1:8123"
+permission() { sqlite3 "$data/titanfox.db" ".timeout 5000" "$1"; }
+
+open -a "$app" "$base/script.html"
+sleep 5
+screencapture -x "$out/demande.png"
+if got script; then check "sans accord, aucune application n'est lancée" 1; else check "sans accord, aucune application n'est lancée" 0; fi
+# La réponse « Toujours », comme si l'utilisateur l'avait donnée.
+permission "INSERT OR REPLACE INTO site_permissions (origin, kind, allow, updated) VALUES ('$base', 'app:titanfox-essai', 1, 1)"
+open -a "$app" "$base/script.html?accord"
+wait_for 20 got "titanfox-essai://script"; check "avec accord, la page ouvre l'application" $?
+open -a "$app" "$base/cadre.html"
+wait_for 20 got "titanfox-essai://cadre"; check "depuis un cadre invisible" $?
+open -a "$app" "$base/fenetre.html"
+wait_for 20 got "titanfox-essai://fenetre"; check "depuis une nouvelle fenêtre" $?
+open -a "$app" "$base/inconnue.html"
+sleep 4
+screencapture -x "$out/inconnue.png"
+cat "$received"
+
 pkill -x titanfox
+rm -rf "$helper"
 kill "$server"
 tail -40 "$data/logs/"*.log 2> /dev/null
 cp "$data/logs/"*.log "$out/" 2> /dev/null

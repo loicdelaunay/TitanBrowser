@@ -216,7 +216,7 @@ En cas d'écritures concurrentes, la dernière révision l'emporte, sauf pour
 ## 7. Optimisation réseau
 
 `POST /api/v1/optimize` (appareil connecté). Disponible si `optimize` vaut
-`true` dans `/api/v1/info` ; absent sur les serveurs antérieurs à la 0.5.24.
+`true` dans `/api/v1/info` ; absent sur les serveurs antérieurs à la 0.5.23.
 
 ```json
 { "url": "https://exemple.fr/photo.jpg", "kind": "image", "userAgent": "…", "acceptLanguage": "fr",

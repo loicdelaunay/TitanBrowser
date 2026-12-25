@@ -141,6 +141,22 @@ def find(text, seen):
     return next((node for node in seen if text.lower() in node[0].lower()), None)
 
 
+def close_system_dialog(seen):
+    """Ferme « … ne répond pas » (émulateur lent), qui couvre l'application et reçoit ses touches."""
+    node = next((node for node in seen if node[0] in ("Wait", "Attendre")), None)
+    if node:
+        adb("shell", "input", "tap", str(node[1]), str(node[2]))
+    return node is not None
+
+
+def press_back():
+    """Touche Retour, une fois sûr que c'est l'application qui la recevra."""
+    end = time.time() + 30
+    while time.time() < end and close_system_dialog(nodes()):
+        time.sleep(1.5)
+    adb("shell", "input", "keyevent", "BACK")
+
+
 def wait(text, seconds=45):
     """Attend un texte à l'écran ; renvoie tout ce qui s'y trouve."""
     end = time.time() + seconds
@@ -149,10 +165,7 @@ def wait(text, seconds=45):
         seen = nodes()
         if find(text, seen):
             return seen
-        # Fenêtres d'Android qui peuvent couvrir l'application (émulateur lent).
-        for button in ("Wait", "Attendre"):
-            if node := find(button, seen):
-                adb("shell", "input", "tap", str(node[1]), str(node[2]))
+        close_system_dialog(seen)
         time.sleep(1.5)
     raise AssertionError(f"« {text} » absent de l'écran, qui montre : {[n[0][:60] for n in seen]}")
 
@@ -296,7 +309,7 @@ def back_to_the_other_app(button):
     tap(button)
     wait("Page locale affichée")
     time.sleep(2)
-    adb("shell", "input", "keyevent", "BACK")
+    press_back()
     # Elle revient, et elle reste.
     wait("Autre application", 15)
     time.sleep(3)
