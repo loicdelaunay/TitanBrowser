@@ -3,6 +3,14 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.27 — 2026-12-25
+
+Sur Android aussi, TitanFox peut prendre la place de la barre d'état, autour de la caméra : la page gagne cette hauteur.
+
+### Nouveautés
+- Android : **bord à bord** (*Réglages › Disposition et pliables*). L'adresse d'un côté de la caméra, l'heure, la batterie et les onglets de l'autre. Glisser depuis le haut de l'écran montre vos notifications.
+- Android : le mode est proposé une fois, au premier lancement après la mise à jour.
+
 ## 0.5.26 — 2026-12-25
 
 Sur Mac, TitanFox peut occuper tout l'écran, autour de l'encoche : l'adresse d'un côté, les onglets de l'autre, et plus de place pour la page.

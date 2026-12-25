@@ -79,7 +79,7 @@ fun groupSwatch(color: GroupColor): Color = color.swatch(MaterialTheme.colorSche
 fun TabMenu(model: AppModel, ui: UiState, tab: Tab, expanded: Boolean, onDismiss: () -> Unit) {
     val browser = model.browser
     val beside = canShowBeside(model)
-    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+    TfDropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
         if (beside && tab.id != browser.activeId && browser.splitTab?.id != tab.id) {
             DropdownMenuItem(text = { Text("Afficher à côté") }, leadingIcon = { TfIcon(R.drawable.ic_dock_to_left, null) }, onClick = {
                 onDismiss()
@@ -128,7 +128,7 @@ fun TabMenu(model: AppModel, ui: UiState, tab: Tab, expanded: Boolean, onDismiss
 @Composable
 fun GroupMenu(model: AppModel, ui: UiState, group: TabGroup, expanded: Boolean, onDismiss: () -> Unit) {
     val browser = model.browser
-    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+    TfDropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
         DropdownMenuItem(text = { Text("Nom et couleur…") }, leadingIcon = { TfIcon(R.drawable.ic_edit, null) }, onClick = {
             onDismiss()
             ui.editGroupId = group.id

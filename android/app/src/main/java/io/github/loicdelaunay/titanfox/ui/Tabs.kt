@@ -419,7 +419,7 @@ fun TabGrid(model: AppModel, ui: UiState, modifier: Modifier = Modifier) {
                     Spacer(Modifier.weight(1f))
                     Box {
                         TfIconButton(R.drawable.ic_more_vert, "Menu", { menu = true })
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        TfDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             DropdownMenuItem(text = { Text("Fermer tous les onglets") }, leadingIcon = { TfIcon(R.drawable.ic_close, null) }, onClick = {
                                 menu = false
                                 browser.closeAll(private)

@@ -313,6 +313,13 @@ data class AppSettings(
     val optimizeLevel: OptimizeLevel = OptimizeLevel.BALANCED,
     /** Masquer les barres en faisant défiler la page vers le bas. */
     val hideBarsOnScroll: Boolean = true,
+    /**
+     * Bord à bord : la barre d'état cachée, celle de TitanFox à sa place, de
+     * part et d'autre de la caméra. Propre à cet appareil, jamais synchronisé.
+     */
+    val edgeToEdge: Boolean = false,
+    /** Le mode a été proposé (une seule fois). */
+    val edgePromptDone: Boolean = false,
     val restoreSession: Boolean = true,
     val thirdPartyCookies: Boolean = false,
     /** Bloqueur de publicités et de traqueurs. */
