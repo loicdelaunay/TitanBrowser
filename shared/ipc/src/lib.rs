@@ -743,6 +743,8 @@ pub enum Shortcut {
     Escape,
     /// F9.
     ReaderMode,
+    /// ⌃⌘E, sur Mac.
+    EdgeToEdge,
 }
 
 /// Messages du moteur vers le shell.

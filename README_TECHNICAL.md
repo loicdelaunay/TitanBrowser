@@ -115,6 +115,11 @@ La couleur du site actif teinte légèrement, d'une couleur unie, le cadre de la
 
 ---
 
+### Bord à bord sur Mac (`shell/src/browser/edge.rs`)
+- macOS ne laisse ni une fenêtre ordinaire ni son plein écran occuper la bande de l'encoche : la fenêtre passe dans le « plein écran simple » de GPUI (sans bordure, à la taille de l'écran), et TitanFox cache la barre des menus et le Dock (`NSApplicationPresentationOptions`) tant qu'il est devant.
+- L'encoche vient de `NSScreen` (`safeAreaInsets`, `auxiliaryTopLeftArea`, `auxiliaryTopRightArea`) ; sans elle, la barre unique est d'un seul tenant.
+- `TITANFOX_ENCOCHE=gauche,largeur,hauteur` simule une encoche, et active la mise en page sur tous les systèmes. Essai sur un vrai Mac : `tools/bench/mac-bord.sh`.
+
 ### Mots de passe (`shell/src/passwords/`, ordinateur)
 
 - Coffre : `<données>/passwords.db`, à part de `titanfox.db`. Chaque enregistrement est scellé seul et en entier (AES-256-GCM, nonce aléatoire, taille arrondie) ; les données authentifiées portent version, coffre, genre et numéro. Clé de 32 octets protégée par DPAPI (Windows) ou rangée dans le Trousseau (macOS) ; ailleurs, le coffre refuse de s'ouvrir. Un profil copié sur un autre ordinateur donne donc un coffre illisible : l'interface propose de le mettre de côté, sans l'effacer.

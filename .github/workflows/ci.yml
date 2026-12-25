@@ -351,6 +351,10 @@ jobs:
       # et une page ouvre une autre application.
       - name: Liens reçus du système
         run: bash tools/bench/mac-liens.sh dist/TitanFox.app essai-mac
+      # Fenêtre sur tout l'écran, autour d'une encoche simulée.
+      - name: Bord à bord
+        if: ${{ !cancelled() }}
+        run: bash tools/bench/mac-bord.sh dist/TitanFox.app essai-mac
       - uses: actions/upload-artifact@v4
         if: always()
         with:
