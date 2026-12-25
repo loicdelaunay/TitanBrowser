@@ -372,6 +372,8 @@ impl Browser {
                     "adblock_enabled": self.settings().adblock_enabled,
                     "adblock_rules": self.adblock_rules,
                     "tab_layout": self.settings().tab_layout,
+                    "edge_to_edge": self.edge.shown,
+                    "window_size": [f32::from(window.viewport_size().width), f32::from(window.viewport_size().height)],
                     "beside": self.beside_index().map(|index| self.tabs[index].id),
                     "dark": Theme::get(cx).dark,
                     "tab_count": self.tabs.len(),

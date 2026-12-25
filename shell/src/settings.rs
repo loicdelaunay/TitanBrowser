@@ -411,6 +411,10 @@ pub struct Settings {
     /// Onglets en haut sur la même ligne que la barre d'adresse. À part de
     /// `tab_layout` : les versions plus anciennes l'ignorent sans rien perdre.
     pub tabs_in_toolbar: bool,
+    /// Mac : fenêtre sur tout l'écran, autour de l'encoche. Propre à cet
+    /// appareil, comme `edge_prompt_done` (proposé une seule fois).
+    pub edge_to_edge: bool,
+    pub edge_prompt_done: bool,
     pub tabs_side: TabsSide,
     /// Part de la largeur donnée aux onglets, en pour cent.
     pub tabs_share: u8,
@@ -607,6 +611,8 @@ impl Default for Settings {
             contrast: Contrast::default(),
             tab_layout: TabLayout::default(),
             tabs_in_toolbar: false,
+            edge_to_edge: false,
+            edge_prompt_done: false,
             tabs_side: TabsSide::default(),
             tabs_share: 45,
             rail_collapsed: false,

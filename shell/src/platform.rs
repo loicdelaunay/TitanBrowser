@@ -741,6 +741,74 @@ mod mac_dock {
     }
 }
 
+/// Écran de la fenêtre, encoche et barre des menus (bord à bord).
+#[cfg(target_os = "macos")]
+mod mac_screen {
+    use dispatch2::{DispatchQueue, MainThreadBound};
+    use objc2::rc::Retained;
+    use objc2::runtime::NSObjectProtocol;
+    use objc2::{MainThreadMarker, sel};
+    use objc2_app_kit::{NSApplication, NSApplicationPresentationOptions, NSView, NSWindow};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    use super::{Battery, Notch, Window};
+
+    fn native(window: &Window) -> Option<Retained<NSWindow>> {
+        let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw() else { return None };
+        // SAFETY: vue de la fenêtre de GPUI, vivante, sur le fil principal.
+        let view: &NSView = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
+        view.window()
+    }
+
+    pub fn notch(window: &Window) -> Option<Notch> {
+        let screen = native(window)?.screen()?;
+        // macOS 12 et suivants ; aucun Mac à encoche n'est plus ancien.
+        if !screen.respondsToSelector(sel!(auxiliaryTopLeftArea)) {
+            return None;
+        }
+        let (height, left, right) = (screen.safeAreaInsets().top, screen.auxiliaryTopLeftArea(), screen.auxiliaryTopRightArea());
+        let start = left.size.width;
+        let end = right.origin.x - screen.frame().origin.x;
+        (height > 0. && start > 0. && end > start).then_some(Notch {
+            left: start as f32,
+            width: (end - start) as f32,
+            height: height as f32,
+        })
+    }
+
+    pub fn fill_screen(window: &Window) {
+        let (Some(window), Some(mtm)) = (native(window), MainThreadMarker::new()) else { return };
+        let Some(frame) = window.screen().map(|screen| screen.frame()) else { return };
+        if window.frame() == frame {
+            return;
+        }
+        // Hors de l'affichage en cours : GPUI suit le changement de taille.
+        let window = MainThreadBound::new(window, mtm);
+        DispatchQueue::main().exec_async(move || {
+            if let Some(mtm) = MainThreadMarker::new() {
+                window.get(mtm).setFrame_display(frame, true);
+            }
+        });
+    }
+
+    /// GPUI laisse la barre des menus revenir quand la souris touche le haut
+    /// de l'écran, où sont les onglets : cachée pour de bon (macOS impose
+    /// d'en faire autant du Dock). GPUI rétablit les deux à la sortie.
+    pub fn hide_menu_bar() {
+        DispatchQueue::main().exec_async(|| {
+            if let Some(mtm) = MainThreadMarker::new() {
+                NSApplication::sharedApplication(mtm)
+                    .setPresentationOptions(NSApplicationPresentationOptions::HideDock | NSApplicationPresentationOptions::HideMenuBar);
+            }
+        });
+    }
+
+    pub fn battery() -> Option<Battery> {
+        let output = std::process::Command::new("/usr/bin/pmset").args(["-g", "batt"]).output().ok()?;
+        super::parse_battery(&String::from_utf8_lossy(&output.stdout))
+    }
+}
+
 /// Navigateur par défaut de macOS, par les Services de lancement : TitanFox y
 /// est inscrit avec les adresses et documents de son `Info.plist`.
 #[cfg(target_os = "macos")]
@@ -969,6 +1037,48 @@ pub fn engine_for_gpu(engine: &Path, data_dir: &Path, gpu: GpuPreference) -> Pat
     }
 }
 
+/// Encoche de l'écran, en points depuis son coin haut gauche.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Notch {
+    pub left: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Battery {
+    pub percent: u8,
+    pub charging: bool,
+}
+
+/// Réponse de `pmset -g batt` ; `None` : pas de batterie.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn parse_battery(text: &str) -> Option<Battery> {
+    let line = text.lines().find(|line| line.contains("InternalBattery"))?;
+    let percent = line.split('%').next()?.rsplit(|c: char| !c.is_ascii_digit()).next()?.parse::<u8>().ok()?;
+    Some(Battery { percent: percent.min(100), charging: text.contains("'AC Power'") })
+}
+
+#[cfg(target_os = "macos")]
+pub use mac_screen::{battery, fill_screen, hide_menu_bar, notch};
+
+#[cfg(not(target_os = "macos"))]
+pub fn notch(_: &Window) -> Option<Notch> {
+    None
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn fill_screen(_: &Window) {}
+
+#[cfg(not(target_os = "macos"))]
+pub fn hide_menu_bar() {}
+
+/// Ailleurs, le mode n'existe que simulé (voir `browser::edge`).
+#[cfg(not(target_os = "macos"))]
+pub fn battery() -> Option<Battery> {
+    Some(Battery { percent: 82, charging: false })
+}
+
 /// Raison d'économiser la mémoire et l'énergie.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -1088,6 +1198,16 @@ pub fn open_folder(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn battery_of_a_mac() {
+        let text = |source: &str, line: &str| format!("Now drawing from '{source}'\n -InternalBattery-0 (id=21364835)\t{line} present: true\n");
+        let parsed = |percent, charging| Some(super::Battery { percent, charging });
+        assert_eq!(super::parse_battery(&text("Battery Power", "85%; discharging; 4:32 remaining")), parsed(85, false));
+        assert_eq!(super::parse_battery(&text("AC Power", "100%; charged; 0:00 remaining")), parsed(100, true));
+        // Mac de bureau.
+        assert_eq!(super::parse_battery("Now drawing from 'AC Power'\n"), None);
+    }
 
     #[test]
     fn low_memory_follows_chrome_thresholds() {

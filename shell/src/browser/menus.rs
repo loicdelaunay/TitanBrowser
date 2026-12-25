@@ -140,6 +140,15 @@ impl Browser {
             .shortcut("F11")
             .into(),
         );
+        if super::edge::supported() && !self.is_app() {
+            entries.push(
+                MenuItem::new("Bord à bord", |this, _, cx| this.toggle_edge(cx))
+                    .icon(Icon::Fullscreen)
+                    .checked(self.settings().edge_to_edge)
+                    .shortcut("⌃⌘E")
+                    .into(),
+            );
+        }
         // Synchronisation : les onglets des autres appareils, et l'envoi de celui-ci.
         entries.push(
             MenuItem::new("Onglets synchronisés", |this, window, cx| this.show_page(InternalPage::SyncedTabs, window, cx))
