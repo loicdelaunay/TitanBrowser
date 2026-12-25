@@ -341,7 +341,14 @@ jobs:
           bash .github/scripts/macos_app.sh "$version-test" dist target/release/titanfox
           (cd dist && ditto -c -k --keepParent TitanFox.app ../TitanFox-macos-test.zip)
 
-      # Une autre application ouvre un lien : TitanFox fermé, puis ouvert.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TitanFox-macos-test
+          path: TitanFox-macos-test.zip
+          if-no-files-found: error
+
+      # Une autre application ouvre un lien : TitanFox fermé, puis ouvert ;
+      # et une page ouvre une autre application.
       - name: Liens reçus du système
         run: bash tools/bench/mac-liens.sh dist/TitanFox.app essai-mac
       - uses: actions/upload-artifact@v4
@@ -350,9 +357,3 @@ jobs:
           name: essai-mac
           path: essai-mac
           if-no-files-found: ignore
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: TitanFox-macos-test
-          path: TitanFox-macos-test.zip
-          if-no-files-found: error
