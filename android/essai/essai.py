@@ -354,12 +354,22 @@ def status_bar(visible, seconds=10):
     raise AssertionError(f"barre d'état {'absente' if visible else 'encore là'}")
 
 
+def proposal():
+    """La proposition attend que l'avis de mise à jour soit fermé (l'application d'essai se croit ancienne)."""
+    open_url(f"{LOCAL}/")
+    try:
+        wait("Plus tard", 25)
+        tap("Plus tard")
+    except AssertionError:
+        pass
+    wait("Nouveau : bord à bord", 20)
+
+
 def edge_to_edge():
     """La proposition, puis la barre de TitanFox autour de la caméra (découpe simulée par Android)."""
     adb("shell", "cmd", "overlay", "enable", "com.android.internal.display.cutout.emulation.hole", check=False)
     time.sleep(4)
-    open_url(f"{LOCAL}/")
-    wait("Nouveau : bord à bord")
+    proposal()
     status_bar(True)
     shot("bord-proposition")
     tap("Essayer")
@@ -376,8 +386,8 @@ def edge_to_edge():
     shot("bord-menu")
     status_bar(False)
     press_back()
-    # L'application quittée puis rouverte.
-    adb("shell", "input", "keyevent", "HOME")
+    # Une autre application, puis retour.
+    adb("shell", "am", "start", "-W", "-a", "android.settings.SETTINGS")
     status_bar(True)
     open_url(f"{LOCAL}/")
     wait("Page locale affichée")
@@ -388,9 +398,7 @@ def edge_to_edge():
 
 def declined():
     """« Non merci » : la barre d'état reste, et la question ne revient pas."""
-    adb("shell", "cmd", "overlay", "disable", "com.android.internal.display.cutout.emulation.hole", check=False)
-    open_url(f"{LOCAL}/")
-    wait("Nouveau : bord à bord")
+    proposal()
     tap("Non merci")
     time.sleep(1)
     absent("Nouveau : bord à bord")
@@ -463,16 +471,16 @@ def main():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     adb("install", "-r", "-g", APK)
     adb("logcat", "-c", check=False)
-    failures = run((edge_to_edge,))
-    # La suite avec une application neuve, sans ce mode.
-    adb("uninstall", PACKAGE)
-    adb("install", "-g", APK)
     install_addon()
     optimize_steps = ()
     if SYNC:
         sync_server = start_sync_server()
         optimize_steps = (sync_account, optimized_images, many_slow_images, without_the_server)
-    failures += run((declined, local_network, back_after_a_link, back_after_a_link_with_result, insecure_site, accepted_site_opens_again, redirect_to_http, bad_certificate, unknown_site, page_after_an_error, addon_changes_the_page, *optimize_steps))
+    failures = run((declined, local_network, back_after_a_link, back_after_a_link_with_result, insecure_site, accepted_site_opens_again, redirect_to_http, bad_certificate, unknown_site, page_after_an_error, addon_changes_the_page, *optimize_steps))
+    # Application neuve : la proposition revient, acceptée cette fois.
+    adb("uninstall", PACKAGE)
+    adb("install", "-g", APK)
+    failures += run((edge_to_edge,))
     crashes = adb("logcat", "-d", "-b", "crash", check=False).stdout.decode("utf-8", "replace")
     if PACKAGE in crashes:
         failures += 1
