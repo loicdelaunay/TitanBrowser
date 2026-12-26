@@ -3,6 +3,15 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.28 — 2026-12-26
+
+Sur Mac, le bord à bord a ses boutons fermer, réduire et rétablir, et chaque application web retient le sien.
+
+### Nouveautés
+- Mac : **boutons de la fenêtre en bord à bord**, à gauche comme d'habitude : fermer, réduire dans le Dock, et la pastille verte pour revenir à une fenêtre normale.
+- Mac : **bord à bord pour les applications web** (menu ⋮ de l'application ou ⌃⌘E). Chaque application retient son choix, séparément du navigateur.
+- Mac : la barre des menus et le Dock suivent la fenêtre qui est devant.
+
 ## 0.5.27 — 2026-12-25
 
 Sur Android aussi, TitanFox peut prendre la place de la barre d'état, autour de la caméra : la page gagne cette hauteur.

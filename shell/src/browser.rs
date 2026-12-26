@@ -953,6 +953,7 @@ impl Browser {
                 }
             }),
             cx.observe_window_appearance(window, |this, window, cx| this.apply_theme(window, cx)),
+            cx.observe_window_activation(window, |this, window, cx| this.on_window_activation(window, cx)),
             cx.on_app_quit(|this, _| {
                 // Écritures en file (visites, icônes…) avant la sortie, même
                 // pour une fenêtre sans session (application web).

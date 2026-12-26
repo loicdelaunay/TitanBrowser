@@ -4,7 +4,10 @@
 //! macOS n'y laisse entrer ni une fenêtre ordinaire (la barre des menus passe
 //! devant), ni son plein écran : c'est le « plein écran simple » de GPUI, sans
 //! bureau à part. La barre des menus et le Dock restent cachés tant que
-//! TitanFox est devant ; l'heure et la batterie passent dans la barre.
+//! la fenêtre est devant ; l'heure, la batterie et les trois boutons de la
+//! fenêtre passent dans la barre.
+//!
+//! Un seul réglage pour le navigateur, et un par application web (PWA).
 //!
 //! `TITANFOX_ENCOCHE=gauche,largeur,hauteur` simule une encoche, sur tous les
 //! systèmes (essais) ; `0,0,0` : un écran qui n'en a pas.
@@ -13,7 +16,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{Anchor, AnyElement, Bounds, Context, Div, Pixels, Task, Window, anchored, deferred, div, point, prelude::*, px};
+use gpui::{Anchor, AnyElement, Bounds, Context, Div, Pixels, Stateful, Task, Window, anchored, deferred, div, point, prelude::*, px};
 use titanfox_ipc::Rect;
 
 use super::{Browser, Mode};
@@ -21,13 +24,15 @@ use crate::assets::Icon;
 use crate::platform::{self, Battery, Notch};
 use crate::settings::{TabLayout, TabsSide};
 use crate::theme::{Theme, Typography, ic, sp};
-use crate::ui::{filled_button, icon, icon_button, text_button};
+use crate::ui::{filled_button, icon, text_button};
 
 const TICK: Duration = Duration::from_secs(10);
 /// La batterie change lentement : relue une fois sur six.
 const BATTERY_TICKS: u32 = 6;
 /// Marge des bords : les coins de l'écran sont arrondis.
 const MARGIN: f32 = 12.;
+/// Fermer, réduire, quitter le mode : trois pastilles et leur marge.
+const LIGHTS: f32 = 3. * 12. + 2. * 8. + 10.;
 const PROMPT_WIDTH: f32 = 400.;
 
 #[derive(Default)]
@@ -56,16 +61,21 @@ fn notch(window: &Window) -> Option<Notch> {
     simulated().or_else(|| platform::notch(window)).filter(|notch| notch.width > 0.)
 }
 
-/// Largeurs de part et d'autre de l'encoche, marges et `status` (heure,
-/// batterie, à droite) déduites.
+/// Largeurs de part et d'autre de l'encoche ; marges, boutons de la fenêtre
+/// (à gauche) et `status` (heure, batterie, à droite) déduits.
 fn halves(room: f32, notch: Notch, status: f32) -> (f32, f32) {
     let right = room - notch.left - notch.width;
-    ((notch.left - 2. * MARGIN).max(0.), (right - 2. * MARGIN - status).max(0.))
+    ((notch.left - 2. * MARGIN - LIGHTS).max(0.), (right - 2. * MARGIN - status).max(0.))
 }
 
 impl Browser {
-    fn edge_wanted(&self) -> bool {
-        supported() && self.settings().edge_to_edge && matches!(self.mode, Mode::Main | Mode::Window | Mode::Private)
+    pub(super) fn edge_wanted(&self) -> bool {
+        supported()
+            && match &self.mode {
+                Mode::Main | Mode::Window | Mode::Private => self.settings().edge_to_edge,
+                Mode::App(app) => self.settings().edge_apps.contains(&app.start_url),
+                Mode::Viewer { .. } => false,
+            }
     }
 
     /// Accorde la fenêtre au réglage ; appelé à chaque affichage.
@@ -90,11 +100,12 @@ impl Browser {
         log::info!("bord à bord : {}", if shown { "activé" } else { "quitté" });
         if !shown {
             self.edge.ticker = None;
+            platform::hide_menu_bar(false);
             #[cfg(target_os = "macos")]
             self.mac_window_buttons_top.set(None);
             return;
         }
-        platform::hide_menu_bar();
+        platform::hide_menu_bar(true);
         self.edge.clock = super::pages::clock();
         self.edge.ticker = Some(cx.spawn(async move |this, cx| {
             for tick in 0u32.. {
@@ -126,10 +137,89 @@ impl Browser {
         if !supported() {
             return;
         }
+        if let Mode::App(app) = &self.mode {
+            let app = app.start_url.clone();
+            self.update_settings(cx, |s| {
+                if !s.edge_apps.remove(&app) {
+                    s.edge_apps.insert(app);
+                }
+            });
+            return;
+        }
         self.update_settings(cx, |s| {
             s.edge_to_edge = !s.edge_to_edge;
             s.edge_prompt_done = true;
         });
+    }
+
+    /// La fenêtre passe devant : la barre des menus et le Dock, communs à
+    /// toutes les fenêtres de TitanFox, suivent son mode.
+    pub(super) fn on_window_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.is_window_active() {
+            platform::hide_menu_bar(self.edge.shown);
+        }
+        // Couleur des boutons de la fenêtre.
+        if self.edge.shown {
+            cx.notify();
+        }
+    }
+
+    /// Boutons de la fenêtre : macOS retire les siens avec la bordure.
+    fn render_edge_lights(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = Theme::get(cx);
+        let active = window.is_window_active();
+        let light = |id: &'static str, color: u32, glyph: Icon, tip: &'static str| {
+            div()
+                .id(id)
+                // Zone de clic plus grande que la pastille.
+                .w(px(20.))
+                .h_full()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .tooltip(crate::ui::tooltip(tip))
+                .child(
+                    div()
+                        .size(px(12.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(if active { gpui::rgb(color).into() } else { theme.outline_variant })
+                        .group_hover("edge-lights", move |style| style.bg(gpui::rgb(color)))
+                        .child(div().opacity(0.).group_hover("edge-lights", |style| style.opacity(0.65)).child(icon(glyph, px(9.), gpui::black()))),
+                )
+        };
+        div()
+            .id("edge-lights")
+            // Masque la barre dessous ; les pastilles, elles, laissent le
+            // survol arriver jusqu'ici : leurs symboles s'affichent ensemble.
+            .occlude()
+            .group("edge-lights")
+            // Les zones débordent de 4 points autour des pastilles.
+            .ml(px(-4.))
+            .w(px(LIGHTS + 4.))
+            .h_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .child(light("edge-close", 0xFF5F57, Icon::Close, "Fermer la fenêtre").on_click(cx.listener(|this, _, window, cx| {
+                if this.should_close(window, cx) {
+                    window.remove_window();
+                }
+            })))
+            .child(light("edge-minimize", 0xFEBC2E, Icon::Minimize, "Réduire dans le Dock").on_click(cx.listener(|_, _, window, _| {
+                if cfg!(target_os = "macos") {
+                    platform::minimize_borderless(window);
+                } else {
+                    window.minimize_window();
+                }
+            })))
+            .child(
+                light("edge-exit", 0x28C840, Icon::FullscreenExit, "Quitter le bord à bord (rend la barre des menus et le Dock)")
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_edge(cx))),
+            )
     }
 
     /// Bande noire à hauteur de l'encoche, au-dessus d'une page affichée seule.
@@ -142,12 +232,12 @@ impl Browser {
         sp(40.)
     }
 
-    /// Heure, batterie et sortie du mode ; largeur fixe, déduite de la barre.
+    /// Heure et batterie ; largeur fixe, déduite de la barre.
     fn edge_status_width(&self) -> Pixels {
-        sp(if self.edge.battery.is_some() { 156. } else { 92. })
+        sp(if self.edge.battery.is_some() { 112. } else { 48. })
     }
 
-    fn render_edge_status(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn render_edge_status(&self, theme: &Theme) -> Div {
         let color = theme.on_surface_variant;
         let battery = self.edge.battery.map(|battery| {
             let level = f32::from(battery.percent) / 100.;
@@ -186,13 +276,6 @@ impl Browser {
             .text_color(color)
             .children(battery)
             .child(self.edge.clock.clone())
-            .child(
-                icon_button("edge-exit", Icon::FullscreenExit, theme)
-                    .size(sp(30.))
-                    .occlude()
-                    .tooltip(crate::ui::tooltip("Quitter le bord à bord (rend la barre des menus et le Dock)"))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_edge(cx))),
-            )
     }
 
     /// La barre du haut, coupée par l'encoche.
@@ -202,17 +285,19 @@ impl Browser {
         let tabs_first = !vertical && self.settings().tabs_side == TabsSide::Left;
         let room = window.viewport_size().width;
         let status_width = self.edge_status_width();
-        let status = self.render_edge_status(&theme, cx);
-        let row = |height: Pixels| div().h(height).w_full().flex_none().flex().items_center().px(px(MARGIN)).bg(self.frame_color(cx));
+        let status = self.render_edge_status(&theme);
+        let lights = self.render_edge_lights(window, cx);
+        let frame = self.frame_color(cx);
+        let row = move |height: Pixels| div().h(height).w_full().flex_none().flex().items_center().px(px(MARGIN)).bg(frame).child(lights);
         let Some(notch) = notch(window) else {
             // Écran sans encoche : la barre est d'un seul tenant.
             let row = row(Self::edge_bar_height());
             if vertical {
-                let tools = self.render_toolbar(Some(room - px(2. * MARGIN) - status_width), window, cx);
+                let tools = self.render_toolbar(Some(room - px(2. * MARGIN + LIGHTS) - status_width), window, cx);
                 return row.child(tools).child(status);
             }
-            let room = (room - px(2. * MARGIN) - status_width).max(px(1.));
-            return self.merged_halves(row, px(MARGIN), room, window, cx).child(status);
+            let room = (room - px(2. * MARGIN + LIGHTS) - status_width).max(px(1.));
+            return self.merged_halves(row, px(MARGIN + LIGHTS), room, window, cx).child(status);
         };
         let (left, right) = halves(f32::from(room), notch, f32::from(status_width));
         let row = row(Self::edge_bar_height().max(px(notch.height)));
@@ -230,6 +315,26 @@ impl Browser {
         } else {
             row.child(half(left).child(tools)).child(gap).child(half(right).child(tabs)).child(status)
         }
+    }
+
+    /// La même pour une application web : titre et navigation d'un côté de
+    /// l'encoche, outils de l'autre.
+    pub(super) fn render_edge_app_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let theme = Theme::get(cx);
+        let status = self.render_edge_status(&theme);
+        let lights = self.render_edge_lights(window, cx);
+        let start = self.app_bar_start(cx);
+        let tools = self.app_bar_tools(cx);
+        let row = div().w_full().flex_none().flex().items_center().px(px(MARGIN)).bg(self.frame_color(cx)).child(lights);
+        let Some(notch) = notch(window) else {
+            return row.h(Self::edge_bar_height()).child(start.flex_1().min_w_0()).child(tools).child(status);
+        };
+        let (left, right) = halves(f32::from(window.viewport_size().width), notch, f32::from(self.edge_status_width()));
+        row.h(Self::edge_bar_height().max(px(notch.height)))
+            .child(start.w(px(left)).flex_none().overflow_hidden())
+            .child(div().w(px(notch.width + 2. * MARGIN)).h_full().flex_none())
+            .child(div().w(px(right)).flex_none().flex().justify_end().overflow_hidden().child(tools))
+            .child(status)
     }
 
     /// Proposition affichée une seule fois, sur Mac.
@@ -271,7 +376,7 @@ impl Browser {
             .child(div().body_medium().text_color(theme.on_surface_variant).child(text))
             .child(div().body_small().text_color(theme.on_surface_variant).child(
                 "La barre des menus et le Dock sont cachés tant que TitanFox est devant ; l'heure et la batterie restent en haut à \
-                 droite. Pour revenir : le bouton à côté de l'heure, ⌃⌘E, ou Réglages › Onglets.",
+                 droite. Pour revenir : le bouton vert, ⌃⌘E, ou Réglages › Onglets.",
             ))
             .child(
                 div()
@@ -312,10 +417,10 @@ mod tests {
     fn nothing_goes_under_the_notch() {
         // Écran de 1470 points, encoche de 200 au milieu.
         let notch = Notch { left: 635., width: 200., height: 33. };
-        let (left, right) = halves(1470., notch, 156.);
-        assert_eq!((left, right), (611., 455.));
-        assert!(MARGIN + left <= notch.left);
-        assert_eq!(1470. - MARGIN - 156. - right, notch.left + notch.width + MARGIN);
-        assert_eq!(halves(300., Notch { left: 10., width: 200., height: 33. }, 156.), (0., 0.));
+        let (left, right) = halves(1470., notch, 112.);
+        assert_eq!((left, right), (549., 499.));
+        assert!(MARGIN + LIGHTS + left <= notch.left);
+        assert_eq!(1470. - MARGIN - 112. - right, notch.left + notch.width + MARGIN);
+        assert_eq!(halves(300., Notch { left: 10., width: 200., height: 33. }, 112.), (0., 0.));
     }
 }

@@ -1292,14 +1292,14 @@ impl Browser {
         )
     }
 
-    /// Barre de titre d'une application web : icône, titre, navigation.
+    /// Barre de titre d'une application web : icône, titre, navigation, outils.
     fn render_app_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        if self.edge.shown {
+            return self.render_edge_app_bar(window, cx);
+        }
         let theme = Theme::get(cx);
-        let Mode::App(app) = &self.mode else { return div() };
-        let tab = &self.tabs[self.active];
-        let title = if tab.title.trim().is_empty() { app.name.clone() } else { tab.title.clone() };
-        let (can_back, can_reload) = (tab.can_go_back, tab.is_web());
-        let icon_image = crate::ui::png_image(&app.icon_png);
+        let start = self.app_bar_start(cx);
+        let tools = self.app_bar_tools(cx);
         div()
             .h(sp(40.))
             .w_full()
@@ -1310,6 +1310,24 @@ impl Browser {
             .pl(Self::title_bar_start(window, sp(10.)))
             .window_control_area(WindowControlArea::Drag)
             .map(|bar| self.title_bar_gestures(bar))
+            .child(start.flex_1().min_w_0())
+            .child(tools)
+            .child(div().w(sp(24.)).flex_none())
+            .child(self.window_controls(&theme, window, sp(40.)))
+    }
+
+    /// Icône, retour, actualiser et titre d'une application web.
+    pub(super) fn app_bar_start(&mut self, cx: &mut Context<Self>) -> Div {
+        let theme = Theme::get(cx);
+        let Mode::App(app) = &self.mode else { return div() };
+        let tab = &self.tabs[self.active];
+        let title = if tab.title.trim().is_empty() { app.name.clone() } else { tab.title.clone() };
+        let (can_back, can_reload) = (tab.can_go_back, tab.is_web());
+        let icon_image = crate::ui::png_image(&app.icon_png);
+        div()
+            .flex()
+            .items_center()
+            .gap(sp(4.))
             .child(match icon_image {
                 Some(image) => img(image).size(ic(20.)).flex_none().into_any_element(),
                 None => icon(Icon::Web, ic(20.), theme.primary).into_any_element(),
@@ -1317,6 +1335,16 @@ impl Browser {
             .child(Self::nav_button(&theme, "back", Icon::ArrowBack, can_back, cx.listener(|this, _, _, cx| this.go_back(cx))))
             .child(self.reload_button(&theme, can_reload, cx))
             .child(div().flex_1().min_w_0().truncate().title_small().text_color(theme.on_surface).child(title))
+    }
+
+    /// Outils d'une application web.
+    pub(super) fn app_bar_tools(&mut self, cx: &mut Context<Self>) -> Div {
+        let theme = Theme::get(cx);
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(sp(4.))
             // Comme dans le navigateur : extensions épinglées, extensions,
             // mode sombre et bloqueur (même moteur, mêmes réglages).
             .children(self.render_pinned_extensions(cx))
@@ -1352,8 +1380,6 @@ impl Browser {
                         );
                     })),
             )
-            .child(div().w(sp(24.)).flex_none())
-            .child(self.window_controls(&theme, window, sp(40.)))
     }
 
     fn render_rail(&mut self, cx: &mut Context<Self>) -> Div {

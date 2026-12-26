@@ -415,6 +415,8 @@ pub struct Settings {
     /// appareil, comme `edge_prompt_done` (proposé une seule fois).
     pub edge_to_edge: bool,
     pub edge_prompt_done: bool,
+    /// Applications web (adresse de départ) affichées bord à bord.
+    pub edge_apps: std::collections::BTreeSet<String>,
     pub tabs_side: TabsSide,
     /// Part de la largeur donnée aux onglets, en pour cent.
     pub tabs_share: u8,
@@ -613,6 +615,7 @@ impl Default for Settings {
             tabs_in_toolbar: false,
             edge_to_edge: false,
             edge_prompt_done: false,
+            edge_apps: Default::default(),
             tabs_side: TabsSide::default(),
             tabs_share: 45,
             rail_collapsed: false,
