@@ -144,7 +144,7 @@ impl Browser {
             entries.push(
                 MenuItem::new("Bord à bord", |this, _, cx| this.toggle_edge(cx))
                     .icon(Icon::Fullscreen)
-                    .checked(self.settings().edge_to_edge)
+                    .checked(self.edge_wanted())
                     .shortcut("⌃⌘E")
                     .into(),
             );
@@ -1142,8 +1142,17 @@ impl Browser {
             .icon(Icon::ContentCopy)
             .into(),
             self.translate_menu_item().into(),
-            MenuEntry::Separator,
         ];
+        if super::edge::supported() {
+            entries.push(
+                MenuItem::new("Bord à bord", |this, _, cx| this.toggle_edge(cx))
+                    .icon(Icon::Fullscreen)
+                    .checked(self.edge_wanted())
+                    .shortcut("⌃⌘E")
+                    .into(),
+            );
+        }
+        entries.push(MenuEntry::Separator);
         let addons = self.addon_menu();
         if !addons.is_empty() {
             entries.extend(addons);

@@ -32,6 +32,14 @@ cat > "$profile/menus.swift" <<'SWIFT'
 import AppKit
 let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]]
 let menus = windows.filter { ($0[kCGWindowLayer as String] as? Int) == Int(CGWindowLevelForKey(.mainMenuWindow)) }
+// « fenetres » : taille des fenêtres ordinaires de TitanFox à l'écran.
+if CommandLine.arguments.contains("fenetres") {
+    for window in windows where window[kCGWindowOwnerName as String] as? String == "TitanFox" && window[kCGWindowLayer as String] as? Int == 0 {
+        let bounds = window[kCGWindowBounds as String] as! [String: Double]
+        print(Int(bounds["Width"]!), Int(bounds["Height"]!))
+    }
+    exit(0)
+}
 let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"
 print(menus.count, front)
 SWIFT
@@ -39,6 +47,14 @@ swiftc "$profile/menus.swift" -o "$profile/menus"
 menus() { "$profile/menus" | cut -d' ' -f1; }
 hidden() { [ "$(menus)" = 0 ]; }
 visible() { [ "$(menus)" -ge 1 ]; }
+# Fenêtres de TitanFox qui couvrent tout l'écran, et les autres.
+full() { [ "$("$profile/menus" fenetres | grep -cx "$screen")" = "$1" ]; }
+others() { [ "$("$profile/menus" fenetres | grep -vcx "$screen")" = "$1" ]; }
+# Vrai clic de souris, à $1,$2 du coin de l'écran.
+press() {
+  osascript -l JavaScript -e "ObjC.import('CoreGraphics'); const p = { x: $1, y: $2 };
+    for (const [kind, wait] of [[5, 0.4], [1, 0.1], [2, 0.1]]) { \$.CGEventPost(0, \$.CGEventCreateMouseEvent(\$(), kind, p, 0)); delay(wait); }" > /dev/null
+}
 front() { [ "$("$profile/menus" | cut -d' ' -f2-)" = "$1" ]; }
 page() { call list_tabs '{}' | grep -q "Bord à bord"; }
 
@@ -76,6 +92,21 @@ screencapture -x "$out/bord-sortie.png"
 call shortcut '{"name":"edge_to_edge"}' > /dev/null
 wait_for 15 covers; check "le mode se remet" $?
 call open_tab '{}' > /dev/null; sleep 1
+# Boutons de la fenêtre : réduire (pastille jaune), puis retour depuis le Dock.
+press 38 20
+wait_for 8 full 0; check "réduire range la fenêtre dans le Dock ($("$profile/menus" fenetres | tr '\n' ' '))" $?
+sleep 1
+visible; check "la barre des menus revient, fenêtre réduite ($("$profile/menus"))" $?
+screencapture -x "$out/bord-reduit.png"
+open -a "$app"
+wait_for 10 full 1; check "elle revient du Dock" $?
+wait_for 5 hidden; check "sans barre des menus ($("$profile/menus"))" $?
+covers; check "toujours tout l'écran ($(state))" $?
+# Pastille verte : quitter le mode.
+press 58 20
+wait_for 10 back; check "la pastille verte rend la fenêtre d'avant ($(state))" $?
+call shortcut '{"name":"edge_to_edge"}' > /dev/null
+wait_for 15 covers; check "et on y revient" $?
 kill -0 $pid; check "TitanFox tourne toujours" $?
 kill $pid; sleep 3
 # Relancé, il reprend le mode tout seul.
@@ -84,6 +115,25 @@ wait_for 60 covers; check "au lancement suivant, tout l'écran" $?
 sleep 2
 hidden; check "sans barre des menus non plus ($("$profile/menus"))" $?
 screencapture -x "$out/bord-sans-encoche.png"
+# Une application web, avec son propre réglage.
+sqlite3 "$profile/titanfox.db" ".timeout 5000" "INSERT INTO apps(id, name, start_url, icon_png, created) VALUES(77, 'Essai', 'file://$profile/page.html', x'', 0)"
+start --args --app=77
+wait_for 15 others 1; check "l'application web s'ouvre en fenêtre ordinaire" $?
+sleep 2
+visible; check "avec la barre des menus, même si le navigateur est bord à bord ($("$profile/menus"))" $?
+screencapture -x "$out/bord-application-avant.png"
+osascript -e 'tell application "System Events" to keystroke "e" using {control down, command down}'
+wait_for 10 full 2; check "⌃⌘E : elle passe bord à bord" $?
+sleep 2
+hidden; check "sans barre des menus ($("$profile/menus"))" $?
+screencapture -x "$out/bord-application.png"
+python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); s=s.get("settings", s); print(s["edge_apps"]); sys.exit(0 if len(s["edge_apps"])==1 and s["edge_to_edge"] else 1)' "$profile/settings.json"; check "son réglage est retenu" $?
+# Pastille rouge : fermer l'application, pas le navigateur.
+press 18 20
+wait_for 8 full 1; check "la pastille rouge la ferme" $?
+ready; check "le navigateur reste ouvert" $?
+start --args --app=77
+wait_for 15 full 2; check "rouverte, elle est bord à bord" $?
 pkill -x titanfox; sleep 2
 tail -5 "$out/bord.log"
 rm -rf "$profile"
