@@ -747,17 +747,21 @@ mod mac_screen {
     use dispatch2::{DispatchQueue, MainThreadBound};
     use objc2::rc::Retained;
     use objc2::runtime::NSObjectProtocol;
-    use objc2::{MainThreadMarker, sel};
-    use objc2_app_kit::{NSApplication, NSApplicationPresentationOptions, NSView, NSWindow};
+    use objc2::{MainThreadMarker, Message, sel};
+    use objc2_app_kit::{NSApplication, NSApplicationPresentationOptions, NSView, NSWindow, NSWindowStyleMask};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     use super::{Battery, Notch, Window};
 
-    fn native(window: &Window) -> Option<Retained<NSWindow>> {
+    fn native_view(window: &Window) -> Option<Retained<NSView>> {
         let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw() else { return None };
         // SAFETY: vue de la fenêtre de GPUI, vivante, sur le fil principal.
         let view: &NSView = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
-        view.window()
+        Some(view.retain())
+    }
+
+    fn native(window: &Window) -> Option<Retained<NSWindow>> {
+        native_view(window)?.window()
     }
 
     pub fn notch(window: &Window) -> Option<Notch> {
@@ -791,15 +795,43 @@ mod mac_screen {
         });
     }
 
+    fn set_menu_bar_hidden(app: &NSApplication, hidden: bool) {
+        let current = app.presentationOptions();
+        let ours = NSApplicationPresentationOptions::HideDock | NSApplicationPresentationOptions::HideMenuBar;
+        if hidden {
+            app.setPresentationOptions(ours);
+        } else if current.contains(ours) {
+            // Seulement ce que TitanFox a caché : macOS gère son plein écran.
+            app.setPresentationOptions(NSApplicationPresentationOptions::Default);
+        }
+    }
+
     /// GPUI laisse la barre des menus revenir quand la souris touche le haut
     /// de l'écran, où sont les onglets : cachée pour de bon (macOS impose
-    /// d'en faire autant du Dock). GPUI rétablit les deux à la sortie.
-    pub fn hide_menu_bar() {
-        DispatchQueue::main().exec_async(|| {
+    /// d'en faire autant du Dock).
+    pub fn hide_menu_bar(hidden: bool) {
+        DispatchQueue::main().exec_async(move || {
             if let Some(mtm) = MainThreadMarker::new() {
-                NSApplication::sharedApplication(mtm)
-                    .setPresentationOptions(NSApplicationPresentationOptions::HideDock | NSApplicationPresentationOptions::HideMenuBar);
+                set_menu_bar_hidden(&NSApplication::sharedApplication(mtm), hidden);
             }
+        });
+    }
+
+    /// Réduit dans le Dock une fenêtre sans bordure. macOS le refuse sans le
+    /// style correspondant, et le Dock doit revenir pour qu'on l'y retrouve :
+    /// TitanFox reste l'application active.
+    pub fn minimize_borderless(window: &Window) {
+        let (Some(view), Some(mtm)) = (native_view(window), MainThreadMarker::new()) else { return };
+        let view = MainThreadBound::new(view, mtm);
+        DispatchQueue::main().exec_async(move || {
+            let Some(mtm) = MainThreadMarker::new() else { return };
+            let view = view.get(mtm);
+            let Some(window) = view.window() else { return };
+            set_menu_bar_hidden(&NSApplication::sharedApplication(mtm), false);
+            window.setStyleMask(window.styleMask() | NSWindowStyleMask::Miniaturizable);
+            // Changer de style retire le clavier à la page.
+            window.makeFirstResponder(Some(view));
+            window.miniaturize(None);
         });
     }
 
@@ -1060,7 +1092,7 @@ fn parse_battery(text: &str) -> Option<Battery> {
 }
 
 #[cfg(target_os = "macos")]
-pub use mac_screen::{battery, fill_screen, hide_menu_bar, notch};
+pub use mac_screen::{battery, fill_screen, hide_menu_bar, minimize_borderless, notch};
 
 #[cfg(not(target_os = "macos"))]
 pub fn notch(_: &Window) -> Option<Notch> {
@@ -1071,7 +1103,10 @@ pub fn notch(_: &Window) -> Option<Notch> {
 pub fn fill_screen(_: &Window) {}
 
 #[cfg(not(target_os = "macos"))]
-pub fn hide_menu_bar() {}
+pub fn hide_menu_bar(_hidden: bool) {}
+
+#[cfg(not(target_os = "macos"))]
+pub fn minimize_borderless(_: &Window) {}
 
 /// Ailleurs, le mode n'existe que simulé (voir `browser::edge`).
 #[cfg(not(target_os = "macos"))]
