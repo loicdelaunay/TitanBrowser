@@ -19,16 +19,17 @@
       set: (_, key, value) => Reflect.set(api, key, value),
       has: (_, key) => key in api && get(key) !== undefined,
     });
-  for (const name of ["chrome", "browser"]) {
-    const api = globalThis[name];
-    const extension = api?.extension;
-    if (!extension || !hidden.some((key) => key in extension)) continue;
+  // `browser` reste tel quel : WebKit le retrouve par son nom dans la page pour
+  // livrer les messages et les événements ; enveloppé, plus rien n'arrive.
+  const { chrome } = globalThis;
+  const extension = chrome?.extension;
+  if (extension && hidden.some((key) => key in extension)) {
     const safe = wrap(extension, (key) => {
       if (hidden.includes(key)) return undefined;
       const value = extension[key];
       return typeof value === "function" ? value.bind(extension) : value;
     });
-    globalThis[name] = wrap(api, (key) => (key === "extension" ? safe : api[key]));
+    globalThis.chrome = wrap(chrome, (key) => (key === "extension" ? safe : chrome[key]));
   }
 
   // WebKit exécute ce fond sur le fil principal, et un WebSocket ouvert depuis
