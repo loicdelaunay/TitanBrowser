@@ -44,6 +44,10 @@
   };
   const tabs = new Proxy({}, { get: (_, key) => (key === "sendMessage" ? send : typeof seen.tabs[key] === "function" ? seen.tabs[key].bind(seen.tabs) : seen.tabs[key]), has: (_, key) => key in seen.tabs });
   globalThis.chrome = new Proxy({}, { get: (_, key) => (key === "tabs" ? tabs : seen[key]), has: (_, key) => key in seen });
+  chrome.runtime.onConnect.addListener((port) => {
+    note("port", port.name, port.sender?.url?.slice(-40) ?? "");
+    port.onDisconnect.addListener(() => note("port fermé", port.name));
+  });
   chrome.runtime.onMessage.addListener((message, sender) => {
     if (!sender.tab?.url?.startsWith("http")) return;
     note("message", message?.command ?? "?", sender.frameId ?? -1);
