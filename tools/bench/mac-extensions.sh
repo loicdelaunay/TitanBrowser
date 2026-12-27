@@ -153,6 +153,11 @@ wait_for 10 is FORMULAIRE "e['identifiant'] == 'renard' and e['secret'] == 'mot-
 state FORMULAIRE e
 echo "témoin : $(call eval_js '{"script": "document.documentElement.dataset.essai"}')"
 screencapture -x "$out/bitwarden-rempli.png"
+# Le popup au-dessus de ce site : la liste du coffre attend les champs de la page.
+press 770 91
+listed() { call eval_js '{"script": "document.documentElement.dataset.essai"}' | grep -q 'liste.*Essai TitanFox.*journal'; }
+wait_for 20 listed; check "le popup affiche le contenu du coffre" $?
+screencapture -x "$out/bitwarden-liste.png"
 kill $server
 stop
 cp "$profile"/logs/* "$out/" 2> /dev/null
