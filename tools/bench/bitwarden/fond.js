@@ -21,5 +21,5 @@
   } catch (error) {
     messages = String(error);
   }
-  setInterval(() => chrome.storage.local.set({ essai_fond: [Math.round((Date.now() - start) / 1000), messages, wasm()] }), 2000);
+  setInterval(() => chrome.storage.local.set({ essai_fond: [Math.round((Date.now() - start) / 1000), messages, wasm(), typeof chrome.extension?.getViews] }), 2000);
 }
