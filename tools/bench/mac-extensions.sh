@@ -72,5 +72,25 @@ for case in "premier lancement" "sans biométrie" "avec biométrie"; do
   stop
 done
 cp "$profile"/logs/*.log "$out/" 2> /dev/null
+# Plantages de la page ou de TitanFox pendant l'essai : où, et pourquoi.
+sleep 3
+python3 -I - "$HOME/Library/Logs/DiagnosticReports" "$out" "$profile/settings.json" <<'PYTHON'
+import json, pathlib, shutil, sys
+reports, out, since = map(pathlib.Path, sys.argv[1:])
+for report in sorted(reports.glob("*.ips")):
+    if report.stat().st_mtime < since.stat().st_mtime:
+        continue
+    try:
+        crash = json.loads(report.read_text().split("\n", 1)[1])
+        if not any(name in crash.get("procName", "") for name in ("WebKit", "titanfox")):
+            continue
+        shutil.copy(report, out)
+        print("plantage :", crash["procName"], crash.get("exception"), crash.get("termination"), crash.get("asi"))
+        images = crash["usedImages"]
+        for frame in crash["threads"][crash["faultingThread"]]["frames"][:14]:
+            print("   ", images[frame["imageIndex"]].get("name"), frame.get("symbol", hex(frame["imageOffset"])))
+    except Exception as error:
+        print("rapport illisible :", report.name, error)
+PYTHON
 rm -rf "$profile"
 if [ "$failures" = 0 ]; then echo "Tout va bien."; else echo "$failures ÉCHEC(S)"; exit 1; fi

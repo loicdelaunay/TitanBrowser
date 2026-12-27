@@ -34,29 +34,25 @@
   addEventListener("unhandledrejection", (event) => note("rejet", event.reason));
   const original = console.error;
   console.error = (...args) => (note("console", args.join(" ")), original(...args));
-  // Erreurs de WebAssembly au moment où Bitwarden vérifie s'il existe.
-  for (const kind of ["Module", "Instance"]) {
-    WebAssembly[kind] = new Proxy(WebAssembly[kind], {
-      construct(target, args, self) {
-        try {
-          return Reflect.construct(target, args, self);
-        } catch (error) {
-          note(`WebAssembly.${kind} à ${Date.now() - start} ms`, String(error));
-          throw error;
-        }
-      },
-    });
-  }
   const start = Date.now();
-  // WebAssembly (le chiffrement de Bitwarden en dépend) et règle de sécurité reçue.
+  // Le test que fait Bitwarden pour savoir si WebAssembly existe (son
+  // chiffrement en dépend), répété pendant le chargement ; et règle reçue.
   const wasm = () => {
     try {
-      new WebAssembly.Module(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0));
-      return "ok";
+      const module = new WebAssembly.Module(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0));
+      return new WebAssembly.Instance(module) instanceof WebAssembly.Instance ? "ok" : "instance étrangère";
     } catch (error) {
       return String(error).slice(0, 200);
     }
   };
+  const wasms = [];
+  const watch = () => {
+    const result = wasm();
+    if (wasms.at(-1)?.[1] !== result) wasms.push([Date.now() - start, result]);
+  };
+  watch();
+  const watching = setInterval(watch, 50);
+  setTimeout(() => clearInterval(watching), 8000);
   let policy = "?";
   fetch(location.href).then((reply) => (policy = reply.headers.get("content-security-policy") ?? "aucune"), (error) => (policy = String(error)));
   let sleep = "attente";
@@ -72,7 +68,7 @@
     const { essai, essai_fond, essai_popup } = await chrome.storage.local.get(["essai", "essai_fond", "essai_popup"]);
     const fields = [...document.querySelectorAll("input")].map((input) => input.type).join();
     const seconds = Math.round((Date.now() - start) / 1000);
-    document.title = "ESSAI " + JSON.stringify({ essai, seconds, route: location.hash, champs: fields, sleep, biometrie: status, fond: essai_fond, popup: essai_popup, wasm: wasm(), csp: policy, texte: document.body.innerText.replace(/\s+/g, " ").slice(0, 160), erreurs: errors });
+    document.title = "ESSAI " + JSON.stringify({ essai, seconds, route: location.hash, champs: fields, sleep, biometrie: status, fond: essai_fond, popup: essai_popup, wasm: wasms, csp: policy, texte: document.body.innerText.replace(/\s+/g, " ").slice(0, 160), erreurs: errors });
   }, 1000);
   if (!location.search) {
     (async () => {
