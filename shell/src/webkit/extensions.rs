@@ -17,8 +17,8 @@
 //!   changements (ouverture, fermeture, activation, adresse, titre).
 //! - Le popup de la barre d'outils est celui de WebKit (`NSPopover`), placé
 //!   sous le bouton de l'extension.
-//! - Ce que Chrome a et que WebKit n'a pas encore (`Symbol.dispose`) est ajouté
-//!   avant le code de l'extension (`crate::extensions::prepare_for_webkit`).
+//! - Ce qui manque à WebKit (`Symbol.dispose`, un `WebSocket` sûr dans le fond)
+//!   est ajouté avant le code de l'extension (`crate::extensions::prepare_for_webkit`).
 //! - Messages « natifs » de Bitwarden (presse-papiers, export) : traités ici,
 //!   comme le fait son application pour Safari.
 //!

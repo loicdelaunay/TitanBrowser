@@ -97,11 +97,9 @@ pub fn webkit_extension_url(url: &str) -> Option<String> {
 /// Complément ajouté aux extensions pour WebKit, dans leur dossier.
 const COMPAT_FILE: &str = "titanfox-compat.js";
 
-/// Nouveautés de Chrome que WebKit n'a pas encore et dont se servent les
-/// extensions du Chrome Web Store : sans `Symbol.dispose` (Chrome 134),
-/// Bitwarden ne propose jamais le mot de passe. Sans effet si le moteur les a.
-const COMPAT_JS: &str = "/* titanfox-compat */ for (const name of [\"dispose\", \"asyncDispose\"]) \
-     if (!Symbol[name]) Object.defineProperty(Symbol, name, { value: Symbol(\"Symbol.\" + name) });\n";
+/// Ce qui manque à WebKit pour les extensions du Chrome Web Store : une
+/// nouveauté de Chrome, et un `WebSocket` qui ne fige pas leur fond.
+const COMPAT_JS: &str = include_str!("extensions_compat.js");
 
 /// Prépare une extension pour WebKit : [`COMPAT_JS`] passe avant son propre
 /// code dans son fond, ses pages et ses scripts de contenu. Sans effet sur
@@ -163,7 +161,7 @@ fn compat_first(scripts: Option<&mut Value>) -> bool {
 /// Script de fond avec le complément en tête ; `None` s'il y est déjà.
 fn compat_worker(script: &str, module: bool) -> Option<String> {
     let script = script.trim_start_matches('\u{feff}');
-    if script.contains("titanfox-compat") {
+    if script.contains(COMPAT_FILE) {
         return None;
     }
     if module {
@@ -172,7 +170,7 @@ fn compat_worker(script: &str, module: bool) -> Option<String> {
     }
     // Un script en mode strict le reste : la directive doit venir en premier.
     let strict = ["\"use strict\"", "'use strict'"].iter().any(|directive| script.trim_start().starts_with(directive));
-    Some(format!("{}{COMPAT_JS}{script}", if strict { "\"use strict\";" } else { "" }))
+    Some(format!("{}importScripts(\"/{COMPAT_FILE}\");\n{script}", if strict { "\"use strict\";" } else { "" }))
 }
 
 /// Page avec le complément avant ses scripts ; `None` s'il y est déjà.
@@ -1074,7 +1072,7 @@ mod tests {
         assert_eq!(compat_html("<p>").unwrap(), format!("{tag}<p>"));
         // Fond : le mode strict et l'ordre des modules sont gardés.
         let strict = compat_worker("\"use strict\";let a", false).unwrap();
-        assert!(strict.starts_with("\"use strict\";/* titanfox-compat */") && strict.ends_with("\"use strict\";let a"));
+        assert_eq!(strict, "\"use strict\";importScripts(\"/titanfox-compat.js\");\n\"use strict\";let a");
         assert_eq!(compat_worker(&strict, false), None);
         assert_eq!(compat_worker("import './b.js'", true).unwrap(), "import \"/titanfox-compat.js\";\nimport './b.js'");
 
@@ -1094,7 +1092,8 @@ mod tests {
         prepare_for_webkit(&dir.0).unwrap();
         let read = |name: &str| fs::read_to_string(dir.0.join(name)).unwrap();
         let once = [read("fond.js"), read("popup/index.html"), read("manifest.json")];
-        assert_eq!(once[0], format!("{COMPAT_JS}fond()"));
+        assert_eq!(once[0], "importScripts(\"/titanfox-compat.js\");\nfond()");
+        assert_eq!(read("titanfox-compat.js"), COMPAT_JS);
         assert_eq!(once[1], format!("<head>{tag}</head>"));
         let manifest: Value = serde_json::from_str(&once[2]).unwrap();
         assert_eq!(manifest["content_scripts"][0]["js"], serde_json::json!(["titanfox-compat.js", "a.js"]));
