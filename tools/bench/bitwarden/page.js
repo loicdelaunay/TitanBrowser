@@ -31,6 +31,12 @@
     [`user_${U}_masterPasswordUnlock_masterPasswordUnlockKey`]: stored(COFFRE.deverrouillage),
     [`user_${U}_crypto_accountCryptographicState`]: stored({ V1: { private_key: COFFRE.cle } }),
     [`user_${U}_ciphers_ciphers`]: stored(COFFRE.identifiant),
+    // Ce que donne une première synchronisation : sans cela, Bitwarden n'ouvre pas la liste.
+    [`user_${U}_sync_lastSync`]: stored(new Date().toISOString()),
+    [`user_${U}_keyConnector_usesKeyConnector`]: stored(false),
+    [`user_${U}_organizations_organizations`]: stored({}),
+    [`user_${U}_policies_policies`]: stored({}),
+    [`user_${U}_folder_folders`]: stored({}),
   };
   // Suggestions dans les champs des sites : dans Chrome, Bitwarden les active
   // (2) en s'installant. Pas sur Mac, où l'utilisateur les active lui-même.
