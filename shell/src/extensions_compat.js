@@ -5,11 +5,36 @@
   for (const name of ["dispose", "asyncDispose"]) {
     if (!Symbol[name]) Object.defineProperty(Symbol, name, { value: Symbol("Symbol." + name) });
   }
-  // WebKit exécute le fond d'une extension sur le fil principal, et un
-  // WebSocket ouvert depuis un service worker attend ce même fil : il se fige
-  // pour toujours, avec toutes les pages de l'extension. Le serveur est donc
-  // donné pour injoignable, ce que les extensions savent gérer.
+  // La suite ne concerne que le fond de l'extension (service worker).
   if (typeof ServiceWorkerGlobalScope === "undefined" || !(globalThis instanceof ServiceWorkerGlobalScope)) return;
+
+  // Fenêtres de l'extension : absentes d'un service worker dans Chrome. WebKit
+  // les donne, puis plante dès que le fond y touche (Bitwarden, toutes les dix
+  // secondes). Ses objets ne se modifient pas : une enveloppe cache les deux
+  // fonctions, et passe tout le reste.
+  const hidden = ["getViews", "getBackgroundPage"];
+  const wrap = (api, get) =>
+    new Proxy({}, {
+      get: (_, key) => get(key),
+      set: (_, key, value) => Reflect.set(api, key, value),
+      has: (_, key) => key in api && get(key) !== undefined,
+    });
+  for (const name of ["chrome", "browser"]) {
+    const api = globalThis[name];
+    const extension = api?.extension;
+    if (!extension || !hidden.some((key) => key in extension)) continue;
+    const safe = wrap(extension, (key) => {
+      if (hidden.includes(key)) return undefined;
+      const value = extension[key];
+      return typeof value === "function" ? value.bind(extension) : value;
+    });
+    globalThis[name] = wrap(api, (key) => (key === "extension" ? safe : api[key]));
+  }
+
+  // WebKit exécute ce fond sur le fil principal, et un WebSocket ouvert depuis
+  // un service worker attend ce même fil : il se fige pour toujours, avec
+  // toutes les pages de l'extension. Le serveur est donc donné pour
+  // injoignable, ce que les extensions savent gérer.
   class WebSocket extends EventTarget {
     #state = 0;
     constructor(url) {

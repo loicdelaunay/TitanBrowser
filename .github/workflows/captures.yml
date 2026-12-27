@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           if [ ${{ matrix.app }} = publiee ]; then gh release download v0.5.28 -p TitanFox-macos-arm64.zip -O app.zip
-          else gh run download 52151429700 -n TitanFox-macos-test -D z && mv z/*.zip app.zip; fi
+          else gh run download 52159237478 -n TitanFox-macos-test -D z && mv z/*.zip app.zip; fi
           ditto -x -k app.zip dist
       - run: |
           for f in fond page; do { cat shell/src/extensions_compat.js tools/bench/bitwarden/$f.js; } > t.js; mv t.js tools/bench/bitwarden/$f.js; done
