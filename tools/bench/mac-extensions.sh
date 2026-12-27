@@ -151,6 +151,7 @@ screencapture -x "$out/bitwarden-suggestion.png"
 press $(at FORMULAIRE "e['champ'][2] + 26")
 wait_for 10 is FORMULAIRE "e['identifiant'] == 'renard' and e['secret'] == 'mot-de-passe-du-renard'"; check "coffre déverrouillé : la suggestion remplit l'identifiant et le mot de passe" $?
 state FORMULAIRE e
+echo "témoin : $(call eval_js '{"script": "document.documentElement.dataset.essai"}')"
 screencapture -x "$out/bitwarden-rempli.png"
 kill $server
 stop
