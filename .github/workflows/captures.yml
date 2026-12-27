@@ -23,7 +23,7 @@ jobs:
           else gh run download 52151429700 -n TitanFox-macos-test -D z && mv z/*.zip app.zip; fi
           ditto -x -k app.zip dist
       - run: |
-          for f in fond page; do { echo 'for (const n of ["dispose", "asyncDispose"]) if (!Symbol[n]) Object.defineProperty(Symbol, n, { value: Symbol("Symbol." + n) });'; cat tools/bench/bitwarden/$f.js; } > t.js; mv t.js tools/bench/bitwarden/$f.js; done
+          for f in fond page; do { cat shell/src/extensions_compat.js tools/bench/bitwarden/$f.js; } > t.js; mv t.js tools/bench/bitwarden/$f.js; done
       - run: bash tools/bench/mac-extensions.sh "$(find dist -maxdepth 2 -name TitanFox.app | head -1)" captures
       - uses: actions/upload-artifact@v4
         if: always()
