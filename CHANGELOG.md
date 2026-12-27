@@ -3,6 +3,16 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.29 — 2026-12-27
+
+Sur Mac, Bitwarden redemande bien le mot de passe : son écran de déverrouillage ne charge plus sans fin.
+
+### Corrections
+- Mac : **extensions récentes du Chrome Web Store** : TitanFox leur fournit ce que le moteur de Safari n'a pas encore (`Symbol.dispose`). Sans cela, Bitwarden n'affichait jamais le champ du mot de passe.
+- Mac : une extension qui ouvre une connexion en direct (`WebSocket`) depuis son code de fond **ne fige plus** ses pages. Elle se croit hors ligne pour cette connexion ; Bitwarden garde sa synchronisation périodique.
+- Mac : une extension **ne plante plus** quand son code de fond demande la liste de ses fenêtres (Bitwarden le fait pour savoir s'il doit se verrouiller).
+- Mac : **Bitwarden** attend dix secondes entre deux vérifications de son délai de verrouillage, comme dans Safari, au lieu de vérifier sans pause.
+
 ## 0.5.28 — 2026-12-26
 
 Sur Mac, le bord à bord a ses boutons fermer, réduire et rétablir, et chaque application web retient le sien.
