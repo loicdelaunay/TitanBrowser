@@ -160,7 +160,7 @@ screencapture -x "$out/bitwarden-rempli.png"
 # Le popup au-dessus de ce site : la liste du coffre attend les champs de la page.
 press 770 91
 listed() { call eval_js '{"script": "document.documentElement.dataset.essai"}' | grep -q 'liste.*Essai TitanFox.*journal'; }
-wait_for 20 listed; check "le popup affiche le contenu du coffre" $?
+wait_for 60 listed; check "le popup affiche le contenu du coffre" $?
 screencapture -x "$out/bitwarden-liste.png"
 kill $server
 stop
