@@ -3,6 +3,13 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.30 — 2026-12-27
+
+Sur Mac, Bitwarden propose tes identifiants directement dans les champs des sites.
+
+### Corrections
+- Mac : **suggestions de Bitwarden dans les champs** (identifiant, mot de passe) : son script n'arrivait jamais dans les pages, faute de constantes que seul Chrome fournit. TitanFox les donne maintenant à toutes les extensions.
+
 ## 0.5.29 — 2026-12-27
 
 Sur Mac, Bitwarden redemande bien le mot de passe : son écran de déverrouillage ne charge plus sans fin.

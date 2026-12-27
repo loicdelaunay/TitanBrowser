@@ -17,6 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: gh release download v0.5.29 -p TitanFox-macos-arm64.zip -O app.zip && ditto -x -k app.zip dist
+      - run: for f in fond page; do { cat shell/src/extensions_compat.js tools/bench/bitwarden/$f.js; } > t.js; mv t.js tools/bench/bitwarden/$f.js; done
       - run: bash tools/bench/mac-extensions.sh "$(find dist -maxdepth 2 -name TitanFox.app | head -1)" captures
       - if: always()
         run: log show --last 5m --style compact --info --debug --predicate 'subsystem == "com.apple.WebKit" AND (process == "titanfox" OR process BEGINSWITH "com.apple.WebKit")' | cut -c1-420 | gzip > captures/webkit.log.gz; ls -la captures
