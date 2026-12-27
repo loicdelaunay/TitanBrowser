@@ -73,7 +73,9 @@ for case in "premier lancement" "sans biométrie" "avec biométrie"; do
   screencapture -x "$out/bitwarden-$name-popup.png"
   # Une page figée ne revient jamais ; une machine chargée peut prendre son temps.
   opened=$SECONDS
-  if wait_for 60 shown "ESSAI"; then check "$case : Bitwarden s'ouvre dans un onglet ($((SECONDS - opened)) s)" 0; else check "$case : Bitwarden s'ouvre dans un onglet" 1; frozen "$name"; fi
+  # Lente : on regarde tout de suite ce que font les processus.
+  wait_for 10 shown "ESSAI" || frozen "$name"
+  if wait_for 60 shown "ESSAI"; then check "$case : Bitwarden s'ouvre dans un onglet ($((SECONDS - opened)) s)" 0; else check "$case : Bitwarden s'ouvre dans un onglet" 1; fi
   if [ "$name" = premier ]; then sleep 3; titles; stop; continue; fi
   if [ "$(sw_vers -productVersion | cut -d. -f1)" -lt 26 ]; then
     # Le WebKit de macOS 15 refuse WebAssembly aux extensions, malgré leur
@@ -124,21 +126,23 @@ sleep 1
 "$profile/taper" essai-titanfox
 sleep 1
 screencapture -x "$out/bitwarden-saisie.png"
-wait_for 30 is ESSAI "'/lock' not in e['route'] and e['route'] != ''"; check "le mot de passe déverrouille le coffre" $?
-state ESSAI "(e['route'], e['texte'], e['erreurs'])"
+# Sans serveur, Bitwarden reste sur cet écran, mais le coffre s'ouvre : c'est la
+# suggestion qui le prouve, plus bas.
+sleep 6
 screencapture -x "$out/bitwarden-coffre.png"
 cp "$here/bitwarden/connexion.html" "$profile/"
 (cd "$profile" && exec python3 -m http.server 8199 --bind 127.0.0.1) > /dev/null 2>&1 &
 server=$!
+wait_for 20 curl -sf -o /dev/null http://127.0.0.1:8199/connexion.html; check "le site d'essai répond" $?
 open -a "$app" "http://127.0.0.1:8199/connexion.html"
 wait_for 20 is FORMULAIRE True; check "la page de connexion s'ouvre" $?
 sleep 3
 press $(at FORMULAIRE "e['champ'][2] / 2")
 wait_for 15 is FORMULAIRE "e['bitwarden'] > 0"; check "Bitwarden s'affiche dans le champ" $?
-sleep 2
+sleep 3
 screencapture -x "$out/bitwarden-suggestion.png"
 press $(at FORMULAIRE "e['champ'][2] + 26")
-wait_for 10 is FORMULAIRE "e['identifiant'] == 'renard' and e['secret'] == 'mot-de-passe-du-renard'"; check "la suggestion remplit l'identifiant et le mot de passe" $?
+wait_for 10 is FORMULAIRE "e['identifiant'] == 'renard' and e['secret'] == 'mot-de-passe-du-renard'"; check "coffre déverrouillé : la suggestion remplit l'identifiant et le mot de passe" $?
 state FORMULAIRE e
 screencapture -x "$out/bitwarden-rempli.png"
 kill $server
