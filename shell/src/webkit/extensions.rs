@@ -27,6 +27,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::rc::Weak;
+use std::time::Duration;
 
 use block2::{Block, RcBlock};
 use dispatch2::DispatchQueue;
@@ -475,6 +476,12 @@ unsafe impl<T> Send for AssertSend<T> {}
 impl<T: FnOnce()> AssertSend<T> {
     fn run(self) {
         (self.0)()
+    }
+}
+
+impl<T> AssertSend<T> {
+    fn with(self, job: impl FnOnce(T)) {
+        job(self.0)
     }
 }
 
@@ -950,6 +957,12 @@ define_class!(
             context: &WKWebExtensionContext,
             reply: &Block<dyn Fn(*mut AnyObject, *mut NSError)>,
         ) {
+            if is_sleep(message) {
+                // Réponse dans dix secondes, pas avant : voir `SLEEP`.
+                let reply = AssertSend(reply.copy());
+                super::after(SLEEP, move || reply.with(|reply| reply.call((std::ptr::null_mut(), std::ptr::null_mut()))));
+                return;
+            }
             let answer = native_message(message, context);
             match answer {
                 Some(answer) => reply.call((Retained::as_ptr(&answer).cast_mut(), std::ptr::null_mut())),
@@ -991,6 +1004,22 @@ fn engine_of_window(window: &ProtocolObject<dyn WKWebExtensionWindow>) -> Option
             .find(|engine| std::ptr::eq(Retained::as_ptr(&engine.window).cast::<AnyObject>(), pointer))
             .map(|engine| engine.key)
     })
+}
+
+/// Durée du message « sleep » de Bitwarden. Dans Safari, il vérifie son délai
+/// de verrouillage en boucle, et c'est son application qui donne le rythme :
+/// elle attend dix secondes avant de répondre. Une réponse immédiate ferait
+/// tourner la boucle sans pause ; l'extension, saturée, ne répond plus à ses
+/// propres pages (coffre qui charge sans fin).
+const SLEEP: Duration = Duration::from_secs(10);
+
+/// Message « sleep » de Bitwarden ([`SLEEP`]) ?
+fn is_sleep(message: &AnyObject) -> bool {
+    message
+        .downcast_ref::<NSDictionary>()
+        .and_then(|message| message.objectForKey(&NSString::from_str("command")))
+        .and_then(|command| command.downcast_ref::<NSString>().map(|command| command.to_string() == "sleep"))
+        .unwrap_or(false)
 }
 
 /// Message « natif » d'une extension (`runtime.sendNativeMessage`). Ceux de
