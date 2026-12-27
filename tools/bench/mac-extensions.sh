@@ -33,7 +33,18 @@ crx, folder, extra = pathlib.Path(sys.argv[1]).read_bytes(), pathlib.Path(sys.ar
 zipfile.ZipFile(io.BytesIO(crx[crx.index(b"PK\x03\x04"):])).extractall(folder)
 background = folder / "background.js"
 background.write_bytes((extra / "fond.js").read_bytes() + b"\n" + background.read_bytes())
-(folder / "essai.js").write_bytes((extra / "page.js").read_bytes())
+(folder / "essai.js").write_bytes((extra / "coffre.js").read_bytes() + (extra / "page.js").read_bytes())
+(folder / "essai-contenu.js").write_bytes((extra / "contenu.js").read_bytes())
+(folder / "essai-injecte.js").write_text("globalThis.essaiInjecte = true;")
+manifest = json.loads((folder / "manifest.json").read_text())
+for script in manifest["content_scripts"]:
+    if "content/trigger-autofill-script-injection.js" in script["js"]:
+        script["js"].insert(0, "essai-contenu.js")
+(folder / "manifest.json").write_text(json.dumps(manifest))
+(folder / "essai-cadre.js").write_bytes((extra / "cadre.js").read_bytes())
+for frame in (folder / "overlay").glob("*.html"):
+    html = frame.read_text()
+    frame.write_text(html.replace("<head>", '<head><script src="../essai-cadre.js"></script>', 1))
 page = folder / "popup/index.html"
 html = page.read_text()
 assert "<head>" in html
@@ -73,7 +84,9 @@ for case in "premier lancement" "sans biométrie" "avec biométrie"; do
   screencapture -x "$out/bitwarden-$name-popup.png"
   # Une page figée ne revient jamais ; une machine chargée peut prendre son temps.
   opened=$SECONDS
-  if wait_for 60 shown "ESSAI"; then check "$case : Bitwarden s'ouvre dans un onglet ($((SECONDS - opened)) s)" 0; else check "$case : Bitwarden s'ouvre dans un onglet" 1; frozen "$name"; fi
+  # Lente : on regarde tout de suite ce que font les processus.
+  wait_for 10 shown "ESSAI" || frozen "$name"
+  if wait_for 60 shown "ESSAI"; then check "$case : Bitwarden s'ouvre dans un onglet ($((SECONDS - opened)) s)" 0; else check "$case : Bitwarden s'ouvre dans un onglet" 1; fi
   if [ "$name" = premier ]; then sleep 3; titles; stop; continue; fi
   if [ "$(sw_vers -productVersion | cut -d. -f1)" -lt 26 ]; then
     # Le WebKit de macOS 15 refuse WebAssembly aux extensions, malgré leur
@@ -86,8 +99,73 @@ for case in "premier lancement" "sans biométrie" "avec biométrie"; do
   titles
   ps -Ao pcpu,comm | sort -rn | grep -i "webkit\|titanfox" | head -4
   screencapture -x "$out/bitwarden-$name.png"
-  stop
+  [ "$name" = avec ] || stop
 done
+
+# Déverrouille le coffre, puis remplit une page de connexion en choisissant la
+# suggestion de Bitwarden sous le champ.
+# État d'un onglet, d'après son titre : <début du titre> <expression Python sur l'état « e »>.
+state() {
+  call list_tabs '{}' | python3 -c 'import json, sys
+tabs = json.load(sys.stdin)
+tabs = tabs if isinstance(tabs, list) else tabs["tabs"]
+found = [t["title"] for t in tabs if (t.get("title") or "").startswith(sys.argv[1] + " {")]
+e = json.loads(found[-1].split(" ", 1)[1])
+print(eval(sys.argv[2]))' "$1" "$2" 2> /dev/null
+}
+is() { [ "$(state "$1" "$2")" = True ]; }
+# Vraies frappes de clavier : le texte donné, puis Entrée.
+cat > "$profile/taper.swift" <<'SWIFT'
+import CoreGraphics
+import Foundation
+func press(_ code: CGKeyCode, _ text: [UniChar] = []) {
+    for down in [true, false] {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)!
+        if !text.isEmpty { event.keyboardSetUnicodeString(stringLength: text.count, unicodeString: text) }
+        event.post(tap: .cghidEventTap)
+        usleep(25_000)
+    }
+}
+for letter in CommandLine.arguments[1].utf16 { press(0, [letter]) }
+press(36)
+SWIFT
+swiftc "$profile/taper.swift" -o "$profile/taper"
+# Coin de la page à l'écran : bord de la fenêtre et barres de TitanFox.
+at() { state "$1" "' '.join(str(round(v)) for v in (6 + e['champ'][0] + 60, 153 + e['champ'][1] + $2))"; }
+press $(at ESSAI "e['champ'][2] / 2")
+sleep 1
+"$profile/taper" essai-titanfox
+sleep 1
+screencapture -x "$out/bitwarden-saisie.png"
+# Sans serveur, Bitwarden reste sur cet écran, mais le coffre s'ouvre : c'est la
+# suggestion qui le prouve, plus bas.
+sleep 6
+screencapture -x "$out/bitwarden-coffre.png"
+cp "$here/bitwarden/connexion.html" "$profile/"
+(cd "$profile" && exec python3 -m http.server 8199 --bind 127.0.0.1) > /dev/null 2>&1 &
+server=$!
+wait_for 20 curl -sf -o /dev/null http://127.0.0.1:8199/connexion.html; check "le site d'essai répond" $?
+open -a "$app" "http://127.0.0.1:8199/connexion.html"
+wait_for 20 is FORMULAIRE True; check "la page de connexion s'ouvre" $?
+sleep 3
+press $(at FORMULAIRE "e['champ'][2] / 2")
+wait_for 15 is FORMULAIRE "e['bitwarden'] > 0"; check "Bitwarden s'affiche dans le champ" $?
+sleep 3
+screencapture -x "$out/bitwarden-suggestion.png"
+press $(at FORMULAIRE "e['champ'][2] + 26")
+wait_for 10 is FORMULAIRE "e['identifiant'] == 'renard' and e['secret'] == 'mot-de-passe-du-renard'"; check "coffre déverrouillé : la suggestion remplit l'identifiant et le mot de passe" $?
+state FORMULAIRE e
+echo "témoin : $(call eval_js '{"script": "document.documentElement.dataset.essai"}')"
+screencapture -x "$out/bitwarden-rempli.png"
+# Le popup au-dessus de ce site : la liste du coffre attend les champs de la page.
+press 770 91
+listed() { call eval_js '{"script": "document.documentElement.dataset.essai"}' | grep -q 'liste.*Essai TitanFox.*journal'; }
+wait_for 12 listed || frozen liste
+wait_for 60 listed; check "le popup affiche le contenu du coffre" $?
+screencapture -x "$out/bitwarden-liste.png"
+echo "témoin : $(call eval_js '{"script": "document.documentElement.dataset.essai"}')"
+kill $server
+stop
 cp "$profile"/logs/* "$out/" 2> /dev/null
 # Plantages de la page ou de TitanFox pendant l'essai : où, et pourquoi.
 sleep 3

@@ -27,7 +27,20 @@
     [`user_${U}_kdfConfig_kdfConfig`]: stored({ kdfType: 0, iterations: 600000 }),
     [`user_${U}_vaultTimeoutSettings_vaultTimeout`]: stored(15),
     [`user_${U}_vaultTimeoutSettings_vaultTimeoutAction`]: stored("lock"),
+    // Coffre chiffré d'un seul identifiant (coffre.js).
+    [`user_${U}_masterPasswordUnlock_masterPasswordUnlockKey`]: stored(COFFRE.deverrouillage),
+    [`user_${U}_crypto_accountCryptographicState`]: stored({ V1: { private_key: COFFRE.cle } }),
+    [`user_${U}_ciphers_ciphers`]: stored(COFFRE.identifiant),
+    // Ce que donne une première synchronisation : sans cela, Bitwarden n'ouvre pas la liste.
+    [`user_${U}_sync_lastSync`]: stored(new Date().toISOString()),
+    [`user_${U}_keyConnector_usesKeyConnector`]: stored(false),
+    [`user_${U}_organizations_organizations`]: stored({}),
+    [`user_${U}_policies_policies`]: stored({}),
+    [`user_${U}_folder_folders`]: stored({}),
   };
+  // Suggestions dans les champs des sites : dans Chrome, Bitwarden les active
+  // (2) en s'installant. Pas sur Mac, où l'utilisateur les active lui-même.
+  const SUGGESTIONS = "global_autofillSettingsLocal_inlineMenuVisibility";
   const errors = [];
   const note = (kind, value) => errors.length < 6 && errors.push(`${kind} ${value?.stack ?? value}`.slice(0, 260));
   addEventListener("error", (event) => note("erreur", event.error ?? event.message));
@@ -65,16 +78,23 @@
   }
   chrome.runtime.sendMessage({ command: "getBiometricsStatusForUser", userId: "11111111-2222-4333-8444-555555555555" }, (reply) => (status = [Date.now() - start, reply ?? "vide"]));
   setInterval(async () => {
-    const { essai, essai_fond, essai_popup } = await chrome.storage.local.get(["essai", "essai_fond", "essai_popup"]);
+    const { essai, essai_fond, essai_popup, [SUGGESTIONS]: suggestions } = await chrome.storage.local.get(["essai", "essai_fond", "essai_popup", SUGGESTIONS]);
     const fields = [...document.querySelectorAll("input")].map((input) => input.type).join();
+    const field = document.querySelector("input")?.getBoundingClientRect();
     const seconds = Math.round((Date.now() - start) / 1000);
-    document.title = "ESSAI " + JSON.stringify({ essai, seconds, route: location.hash, champs: fields, sleep, biometrie: status, fond: essai_fond, popup: essai_popup, wasm: wasms, csp: policy, texte: document.body.innerText.replace(/\s+/g, " ").slice(0, 160), erreurs: errors });
+    document.title = "ESSAI " + JSON.stringify({ essai, seconds, route: location.hash, champs: fields, champ: field && [field.x, field.y, field.height].map(Math.round), suggestions: suggestions?.value ?? suggestions, sleep, biometrie: status, fond: essai_fond, popup: essai_popup, wasm: wasms, csp: policy, texte: document.body.innerText.replace(/\s+/g, " ").slice(0, 160), erreurs: errors });
   }, 1000);
+  // Chaque ouverture laisse sa trace, et ses erreurs.
+  setInterval(() => chrome.storage.local.set({ essai_popup_vu: [location.href.slice(-40), Math.round((Date.now() - start) / 1000), window === top, errors] }), 700);
   if (!location.search) {
     (async () => {
       const { essai = 0 } = await chrome.storage.local.get("essai");
       if (essai === 0) await chrome.storage.local.set(account);
+      // Lu par le fond à son démarrage : réglé un lancement plus tôt.
+      if (essai === 1) await chrome.storage.local.set({ [SUGGESTIONS]: stored(2) });
       if (essai === 2) await chrome.storage.local.set({ [`user_${U}_biometricSettings_biometricUnlockEnabled`]: stored(true) });
+      // Ensuite, c'est le vrai popup, au-dessus d'un site : ce qu'il affiche.
+      if (essai > 2) return void setInterval(() => chrome.storage.local.set({ essai_liste: document.body.innerText.replace(/\s+/g, " ").slice(0, 300) }), 500);
       await chrome.storage.local.set({ essai: essai + 1, essai_popup: wasm() });
       await chrome.tabs.create({ url: chrome.runtime.getURL("popup/index.html?uilocation=popout") });
     })().catch((error) => note("onglet", error));

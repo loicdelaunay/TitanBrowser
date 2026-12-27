@@ -351,8 +351,10 @@ Servo dans la CI : `titanfox-engine.exe` est gardé en cache sous l'empreinte de
   vérifiées à l'exécution) : les dossiers de `<profil>/extensions/` (ceux de
   WebView2) sont chargés par un `WKWebExtensionController` commun aux
   fenêtres, persistant (données par profil). Identifiant stable par
-  extension (`extensions::runtime_id`) ; pages à `webkit-extension://<id>/`
-  (le shell construit `chrome-extension://<id>/`, traduit par le moteur).
+  extension (`extensions::runtime_id`) ; pages à `chrome-extension://<id>/`
+  comme dans Chrome (des extensions le vérifient). `extensions_compat.js`
+  passe avant leur code et comble ce qui manque à WebKit ; `tools/bench/
+  mac-extensions.sh` essaie le tout avec le vrai Bitwarden.
   Permissions et sites du manifeste accordés à l'installation. Chaque page
   est créée avec le contrôleur (scripts de contenu) ; une page d'extension
   avec la configuration de son contexte (l'onglet change de page en
