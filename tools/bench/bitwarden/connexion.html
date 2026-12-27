@@ -5,6 +5,6 @@
   setInterval(() => {
     const added = [...document.body.children, ...document.documentElement.children].map((e) => e.localName).filter((name) => name.includes("-"));
     const { x, y, height } = username.getBoundingClientRect();
-    document.title = "FORMULAIRE " + JSON.stringify({ identifiant: username.value, secret: password.value, bitwarden: added.length, champ: [x, y, height].map(Math.round) });
+    document.title = "FORMULAIRE " + JSON.stringify({ identifiant: username.value, secret: password.value, bitwarden: added.length, champ: [x, y, height].map(Math.round), temoin: JSON.parse(document.documentElement.dataset.essai ?? "null") });
   }, 500);
 </script>

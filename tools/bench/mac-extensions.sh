@@ -34,6 +34,13 @@ zipfile.ZipFile(io.BytesIO(crx[crx.index(b"PK\x03\x04"):])).extractall(folder)
 background = folder / "background.js"
 background.write_bytes((extra / "fond.js").read_bytes() + b"\n" + background.read_bytes())
 (folder / "essai.js").write_bytes((extra / "coffre.js").read_bytes() + (extra / "page.js").read_bytes())
+(folder / "essai-contenu.js").write_bytes((extra / "contenu.js").read_bytes())
+(folder / "essai-injecte.js").write_text("globalThis.essaiInjecte = true;")
+manifest = json.loads((folder / "manifest.json").read_text())
+for script in manifest["content_scripts"]:
+    if "content/trigger-autofill-script-injection.js" in script["js"]:
+        script["js"].insert(0, "essai-contenu.js")
+(folder / "manifest.json").write_text(json.dumps(manifest))
 page = folder / "popup/index.html"
 html = page.read_text()
 assert "<head>" in html
