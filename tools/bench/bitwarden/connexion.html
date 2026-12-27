@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><title>Connexion</title><body style="font:16px sans-serif;margin:60px"><h1>Connexion</h1>
+<form action="/fait" method="post"><p><label>Identifiant<br><input id="username" name="username" type="text" autocomplete="username" style="width:300px;height:32px"></label><p><label>Mot de passe<br><input id="password" name="password" type="password" autocomplete="current-password" style="width:300px;height:32px"></label><p><button>Se connecter</button></form>
+<script>
+  // Le titre de l'onglet dit l'état du formulaire à l'essai (mac-extensions.sh).
+  setInterval(() => {
+    const added = [...document.body.children, ...document.documentElement.children].map((e) => e.localName).filter((name) => name.includes("-"));
+    const { x, y, height } = username.getBoundingClientRect();
+    document.title = "FORMULAIRE " + JSON.stringify({ identifiant: username.value, secret: password.value, bitwarden: added.length, champ: [x, y, height].map(Math.round) });
+  }, 500);
+</script>
