@@ -73,7 +73,13 @@ for case in "premier lancement" "sans biométrie" "avec biométrie"; do
   screencapture -x "$out/bitwarden-$name-popup.png"
   if wait_for 25 shown "ESSAI"; then check "$case : Bitwarden s'ouvre dans un onglet" 0; else check "$case : Bitwarden s'ouvre dans un onglet" 1; frozen "$name"; fi
   if [ "$name" = premier ]; then sleep 3; titles; stop; continue; fi
-  wait_for 15 shown 'password'; check "$case : le mot de passe est demandé" $?
+  if [ "$(sw_vers -productVersion | cut -d. -f1)" -lt 26 ]; then
+    # Le WebKit de macOS 15 refuse WebAssembly aux extensions, malgré leur
+    # manifeste : Bitwarden ne peut pas y déchiffrer le coffre.
+    echo "passé  $case : mot de passe (macOS $(sw_vers -productVersion), sans WebAssembly pour les extensions)"
+  else
+    wait_for 15 shown 'password'; check "$case : le mot de passe est demandé" $?
+  fi
   wait_for 14 shown '\\*"sleep\\*":[0-9]\{4,5\}'; check "$case : « sleep » dure dix secondes" $?
   titles
   ps -Ao pcpu,comm | sort -rn | grep -i "webkit\|titanfox" | head -4
