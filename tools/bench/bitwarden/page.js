@@ -78,6 +78,8 @@
     const seconds = Math.round((Date.now() - start) / 1000);
     document.title = "ESSAI " + JSON.stringify({ essai, seconds, route: location.hash, champs: fields, champ: field && [field.x, field.y, field.height].map(Math.round), suggestions: suggestions?.value ?? suggestions, sleep, biometrie: status, fond: essai_fond, popup: essai_popup, wasm: wasms, csp: policy, texte: document.body.innerText.replace(/\s+/g, " ").slice(0, 160), erreurs: errors });
   }, 1000);
+  // Chaque ouverture laisse sa trace, et ses erreurs.
+  setInterval(() => chrome.storage.local.set({ essai_popup_vu: [location.href.slice(-40), Math.round((Date.now() - start) / 1000), window === top, errors] }), 700);
   if (!location.search) {
     (async () => {
       const { essai = 0 } = await chrome.storage.local.get("essai");

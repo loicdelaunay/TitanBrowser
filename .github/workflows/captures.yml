@@ -3,6 +3,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 jobs:
   captures:
     strategy:
@@ -16,13 +17,10 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-      - run: gh release download v0.5.29 -p TitanFox-macos-arm64.zip -O app.zip && ditto -x -k app.zip dist
-      - run: for f in fond page; do { cat shell/src/extensions_compat.js tools/bench/bitwarden/$f.js; } > t.js; mv t.js tools/bench/bitwarden/$f.js; done
-      - run: |
-          mkdir -p captures; (while sleep 1; do date +%T; ps -Ao pid,state,pcpu,time,comm | grep -E "WebContent|titanfox" | grep -v grep | sed 's#/.*/##'; done > captures/etats.txt 2>&1) &
-          bash tools/bench/mac-extensions.sh "$(find dist -maxdepth 2 -name TitanFox.app | head -1)" captures
+      - run: gh run download 52187670183 -n TitanFox-macos-test -D z && mv z/*.zip app.zip && ditto -x -k app.zip dist
+      - run: bash tools/bench/mac-extensions.sh dist/TitanFox.app captures
       - if: always()
-        run: log show --last 5m --style compact --info --predicate '(subsystem == "com.apple.WebKit" AND process == "titanfox") OR (process == "runningboardd" AND eventMessage CONTAINS "WebContent")' | cut -c1-380 | gzip > captures/webkit.log.gz
+        run: log show --last 4m --style compact --info --debug --predicate 'subsystem == "com.apple.WebKit" AND process == "titanfox"' | cut -c1-420 | gzip > captures/webkit.log.gz
       - uses: actions/upload-artifact@v4
         if: always()
         with:
