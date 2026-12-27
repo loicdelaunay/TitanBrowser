@@ -41,6 +41,10 @@ for script in manifest["content_scripts"]:
     if "content/trigger-autofill-script-injection.js" in script["js"]:
         script["js"].insert(0, "essai-contenu.js")
 (folder / "manifest.json").write_text(json.dumps(manifest))
+(folder / "essai-cadre.js").write_bytes((extra / "cadre.js").read_bytes())
+for frame in (folder / "overlay").glob("*.html"):
+    html = frame.read_text()
+    frame.write_text(html.replace("<head>", '<head><script src="../essai-cadre.js"></script>', 1))
 page = folder / "popup/index.html"
 html = page.read_text()
 assert "<head>" in html
