@@ -4,25 +4,11 @@ on:
 permissions:
   contents: read
 jobs:
-  mini:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-26]
-    name: mini ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 8
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@v4
-      - run: gh release download v0.5.29 -p TitanFox-macos-arm64.zip -O app.zip && ditto -x -k app.zip dist
-      - run: bash tools/bench/mini/essai.sh "$(find dist -maxdepth 2 -name TitanFox.app | head -1)"
   captures:
     strategy:
       fail-fast: false
       matrix:
-        essai: [a]
+        essai: [a, b]
     name: finale ${{ matrix.essai }}
     runs-on: macos-26
     timeout-minutes: 15

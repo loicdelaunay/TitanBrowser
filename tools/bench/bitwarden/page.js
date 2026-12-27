@@ -32,8 +32,8 @@
     [`user_${U}_crypto_accountCryptographicState`]: stored({ V1: { private_key: COFFRE.cle } }),
     [`user_${U}_ciphers_ciphers`]: stored(COFFRE.identifiant),
   };
-  // Suggestions dans les champs des sites : Bitwarden les active (2) à la fin
-  // de son installation ; au troisième lancement, elles le sont d'office.
+  // Suggestions dans les champs des sites : dans Chrome, Bitwarden les active
+  // (2) en s'installant. Pas sur Mac, où l'utilisateur les active lui-même.
   const SUGGESTIONS = "global_autofillSettingsLocal_inlineMenuVisibility";
   const errors = [];
   const note = (kind, value) => errors.length < 6 && errors.push(`${kind} ${value?.stack ?? value}`.slice(0, 260));
@@ -82,7 +82,11 @@
     (async () => {
       const { essai = 0 } = await chrome.storage.local.get("essai");
       if (essai === 0) await chrome.storage.local.set(account);
-      if (essai === 2) await chrome.storage.local.set({ [`user_${U}_biometricSettings_biometricUnlockEnabled`]: stored(true), [SUGGESTIONS]: stored(2) });
+      // Lu par le fond à son démarrage : réglé un lancement plus tôt.
+      if (essai === 1) await chrome.storage.local.set({ [SUGGESTIONS]: stored(2) });
+      if (essai === 2) await chrome.storage.local.set({ [`user_${U}_biometricSettings_biometricUnlockEnabled`]: stored(true) });
+      // Ensuite, c'est le vrai popup, au-dessus d'un site : ce qu'il affiche.
+      if (essai > 2) return void setInterval(() => chrome.storage.local.set({ essai_liste: document.body.innerText.replace(/\s+/g, " ").slice(0, 300) }), 500);
       await chrome.storage.local.set({ essai: essai + 1, essai_popup: wasm() });
       await chrome.tabs.create({ url: chrome.runtime.getURL("popup/index.html?uilocation=popout") });
     })().catch((error) => note("onglet", error));

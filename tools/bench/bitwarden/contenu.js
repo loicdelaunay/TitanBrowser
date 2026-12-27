@@ -10,8 +10,8 @@
     received.push(message?.command ?? "?");
   });
   setInterval(async () => {
-    const { essai_journal } = await chrome.storage.local.get("essai_journal");
+    const { essai_journal, essai_liste } = await chrome.storage.local.get(["essai_journal", "essai_liste"]);
     const scripts = Object.keys(globalThis).filter((name) => /bitwarden/i.test(name));
-    document.documentElement.dataset.essai = JSON.stringify({ dispose: typeof Symbol.dispose, injecte: globalThis.essaiInjecte ?? false, scripts, errors, recus: received.slice(0, 40), journal: essai_journal });
+    document.documentElement.dataset.essai = JSON.stringify({ dispose: typeof Symbol.dispose, injecte: globalThis.essaiInjecte ?? false, scripts, errors, liste: essai_liste, recus: received.slice(0, 40), journal: essai_journal });
   }, 1000);
 }
