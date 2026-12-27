@@ -11,6 +11,7 @@ jobs:
       matrix:
         os: [macos-15, macos-26]
         app: [publiee, corrigee]
+        exclude: [{os: macos-15, app: publiee}]
     name: ${{ matrix.app }} ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
