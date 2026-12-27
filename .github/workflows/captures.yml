@@ -3,19 +3,28 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 jobs:
   captures:
-    name: Mac
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+        app: [publiee, corrigee]
+    name: ${{ matrix.app }} ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-      - run: gh release download v0.5.28 -p TitanFox-macos-arm64.zip && ditto -x -k TitanFox-macos-arm64.zip dist && find dist -maxdepth 2 -name "*.app"
+      - run: |
+          if [ ${{ matrix.app }} = publiee ]; then gh release download v0.5.28 -p TitanFox-macos-arm64.zip -O app.zip
+          else gh run download 52151429700 -n TitanFox-macos-test -D z && mv z/*.zip app.zip; fi
+          ditto -x -k app.zip dist
       - run: bash tools/bench/mac-extensions.sh "$(find dist -maxdepth 2 -name TitanFox.app | head -1)" captures
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: captures
+          name: ${{ matrix.app }}-${{ matrix.os }}
           path: captures
