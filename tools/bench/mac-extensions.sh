@@ -12,7 +12,7 @@ profile="$(mktemp -d)"
 port=8136
 id=nngceckbapebfimnlniiiahkandclblb
 cat > "$profile/settings.json" <<JSON
-{"webview_extensions": true, "mcp_enabled": true, "mcp_port": $port, "mcp_notice": false, "check_updates": false, "addons_auto_update": false, "background_prompt_done": true, "edge_prompt_done": true, "restore_session": false}
+{"webview_extensions": true, "pinned_extensions": ["$id"], "mcp_enabled": true, "mcp_port": $port, "mcp_notice": false, "check_updates": false, "addons_auto_update": false, "background_prompt_done": true, "edge_prompt_done": true, "restore_session": false}
 JSON
 failures=0
 check() { if [ "$2" = 0 ]; then echo "ok     $1"; else echo "ÉCHEC  $1"; failures=$((failures + 1)); fi; }
@@ -49,17 +49,26 @@ ready() { [ -n "$(call list_tabs '{}')" ]; }
 stop() { kill "$(pgrep -nx titanfox)"; wait_for 15 gone; }
 gone() { ! pgrep -x titanfox > /dev/null; }
 
-start; check "TitanFox est lancé" $?
-sleep 9 # le faux compte est posé
-stop
-for case in "sans biométrie" "avec biométrie"; do
-  start
-  wait_for 30 shown "ESSAI"; check "$case : la page de Bitwarden s'ouvre" $?
-  wait_for 20 shown 'password'; check "$case : le mot de passe est demandé" $?
+# Vrai clic de souris sur l'icône de Bitwarden, à gauche de celle des extensions
+# (fenêtre de 1024 points de large, collée en haut de l'écran).
+press() {
+  osascript -l JavaScript -e "ObjC.import('CoreGraphics'); const p = { x: $1, y: $2 };
+    for (const [kind, wait] of [[5, 0.4], [1, 0.1], [2, 0.1]]) { \$.CGEventPost(0, \$.CGEventCreateMouseEvent(\$(), kind, p, 0)); delay(wait); }" > /dev/null
+}
+for case in "premier lancement" "sans biométrie" "avec biométrie"; do
+  name="${case%% *}"
+  start; check "$case : TitanFox est lancé" $?
+  sleep 4 # extension chargée, icône affichée
+  press 770 91
+  sleep 2
+  screencapture -x "$out/bitwarden-$name-popup.png"
+  wait_for 25 shown "ESSAI"; check "$case : Bitwarden s'ouvre dans un onglet" $?
+  if [ "$name" = premier ]; then sleep 3; titles; stop; continue; fi
+  wait_for 15 shown 'password'; check "$case : le mot de passe est demandé" $?
   wait_for 14 shown '\\*"sleep\\*":[0-9]\{4,5\}'; check "$case : « sleep » dure dix secondes" $?
   titles
-  ps -Ao pcpu,comm -r | head -4
-  screencapture -x "$out/bitwarden-${case%% *}.png"
+  ps -Ao pcpu,comm | sort -rn | grep -i "webkit\|titanfox" | head -4
+  screencapture -x "$out/bitwarden-$name.png"
   stop
 done
 cp "$profile"/logs/*.log "$out/" 2> /dev/null
