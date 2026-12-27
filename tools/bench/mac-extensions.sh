@@ -71,7 +71,9 @@ for case in "premier lancement" "sans biométrie" "avec biométrie"; do
   press 770 91
   sleep 2
   screencapture -x "$out/bitwarden-$name-popup.png"
-  if wait_for 25 shown "ESSAI"; then check "$case : Bitwarden s'ouvre dans un onglet" 0; else check "$case : Bitwarden s'ouvre dans un onglet" 1; frozen "$name"; fi
+  # Une page figée ne revient jamais ; une machine chargée peut prendre son temps.
+  opened=$SECONDS
+  if wait_for 60 shown "ESSAI"; then check "$case : Bitwarden s'ouvre dans un onglet ($((SECONDS - opened)) s)" 0; else check "$case : Bitwarden s'ouvre dans un onglet" 1; frozen "$name"; fi
   if [ "$name" = premier ]; then sleep 3; titles; stop; continue; fi
   if [ "$(sw_vers -productVersion | cut -d. -f1)" -lt 26 ]; then
     # Le WebKit de macOS 15 refuse WebAssembly aux extensions, malgré leur
