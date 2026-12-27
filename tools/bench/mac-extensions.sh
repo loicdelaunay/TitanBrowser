@@ -55,6 +55,15 @@ press() {
   osascript -l JavaScript -e "ObjC.import('CoreGraphics'); const p = { x: $1, y: $2 };
     for (const [kind, wait] of [[5, 0.4], [1, 0.1], [2, 0.1]]) { \$.CGEventPost(0, \$.CGEventCreateMouseEvent(\$(), kind, p, 0)); delay(wait); }" > /dev/null
 }
+# Ce que font les processus des pages, quand l'une d'elles est figée.
+frozen() {
+  local pid
+  for pid in $(pgrep -f com.apple.WebKit.WebContent.xpc) $(pgrep -x titanfox); do
+    sudo sample "$pid" 1 -mayDie -file "$out/fige-$1-$pid.txt" > /dev/null 2>&1
+    echo "--- processus $pid"
+    sed -n '/^Call graph/,/^ *[0-9]* Thread_[0-9]*[^D]*$/p' "$out/fige-$1-$pid.txt" | sed 's/^[ +!:|]*//' | tail -22 | cut -c1-150
+  done
+}
 for case in "premier lancement" "sans biométrie" "avec biométrie"; do
   name="${case%% *}"
   start; check "$case : TitanFox est lancé" $?
@@ -62,7 +71,7 @@ for case in "premier lancement" "sans biométrie" "avec biométrie"; do
   press 770 91
   sleep 2
   screencapture -x "$out/bitwarden-$name-popup.png"
-  wait_for 25 shown "ESSAI"; check "$case : Bitwarden s'ouvre dans un onglet" $?
+  if wait_for 25 shown "ESSAI"; then check "$case : Bitwarden s'ouvre dans un onglet" 0; else check "$case : Bitwarden s'ouvre dans un onglet" 1; frozen "$name"; fi
   if [ "$name" = premier ]; then sleep 3; titles; stop; continue; fi
   wait_for 15 shown 'password'; check "$case : le mot de passe est demandé" $?
   wait_for 14 shown '\\*"sleep\\*":[0-9]\{4,5\}'; check "$case : « sleep » dure dix secondes" $?
@@ -71,7 +80,7 @@ for case in "premier lancement" "sans biométrie" "avec biométrie"; do
   screencapture -x "$out/bitwarden-$name.png"
   stop
 done
-cp "$profile"/logs/*.log "$out/" 2> /dev/null
+cp "$profile"/logs/* "$out/" 2> /dev/null
 # Plantages de la page ou de TitanFox pendant l'essai : où, et pourquoi.
 sleep 3
 python3 -I - "$HOME/Library/Logs/DiagnosticReports" "$out" "$profile/settings.json" <<'PYTHON'

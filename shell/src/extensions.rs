@@ -94,6 +94,124 @@ pub fn webkit_extension_url(url: &str) -> Option<String> {
         .then(|| format!("{WEBKIT_EXTENSION_SCHEME}{rest}"))
 }
 
+/// Complément ajouté aux extensions pour WebKit, dans leur dossier.
+const COMPAT_FILE: &str = "titanfox-compat.js";
+
+/// Nouveautés de Chrome que WebKit n'a pas encore et dont se servent les
+/// extensions du Chrome Web Store : sans `Symbol.dispose` (Chrome 134),
+/// Bitwarden ne propose jamais le mot de passe. Sans effet si le moteur les a.
+const COMPAT_JS: &str = "/* titanfox-compat */ for (const name of [\"dispose\", \"asyncDispose\"]) \
+     if (!Symbol[name]) Object.defineProperty(Symbol, name, { value: Symbol(\"Symbol.\" + name) });\n";
+
+/// Prépare une extension pour WebKit : [`COMPAT_JS`] passe avant son propre
+/// code dans son fond, ses pages et ses scripts de contenu. Sans effet sur
+/// une extension déjà préparée ; à refaire quand elle change de version.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn prepare_for_webkit(dir: &Path) -> Result<()> {
+    let write = |path: &Path, content: &[u8]| {
+        fs::write(path, content).with_context(|| format!("{} : écriture impossible", path.display()))
+    };
+    write(&dir.join(COMPAT_FILE), COMPAT_JS.as_bytes())?;
+    for page in html_files(dir) {
+        // Page dans un autre codage : laissée telle quelle.
+        let Ok(html) = fs::read_to_string(&page) else { continue };
+        if let Some(html) = compat_html(&html) {
+            write(&page, html.as_bytes())?;
+        }
+    }
+
+    let path = dir.join("manifest.json");
+    let mut manifest = parse_json_lenient(&fs::read(&path).context("manifest.json illisible")?)?;
+    let mut changed = false;
+    if let Some(background) = manifest.get_mut("background") {
+        let module = background.get("type").and_then(Value::as_str) == Some("module");
+        if let Some(worker) = background.get("service_worker").and_then(Value::as_str) {
+            let worker = dir.join(worker.trim_start_matches('/'));
+            // Chemin du manifeste : il ne sort pas du dossier de l'extension.
+            if worker.components().all(|part| part != std::path::Component::ParentDir)
+                && let Ok(script) = fs::read_to_string(&worker)
+                && let Some(script) = compat_worker(&script, module)
+            {
+                write(&worker, script.as_bytes())?;
+            }
+        }
+        changed |= compat_first(background.get_mut("scripts"));
+    }
+    for script in manifest.get_mut("content_scripts").and_then(Value::as_array_mut).into_iter().flatten() {
+        // Dans le monde de la page, ce serait le site qu'on modifierait.
+        if script.get("world").and_then(Value::as_str) != Some("MAIN") {
+            changed |= compat_first(script.get_mut("js"));
+        }
+    }
+    if changed {
+        write(&path, &serde_json::to_vec_pretty(&manifest)?)?;
+    }
+    Ok(())
+}
+
+/// Place [`COMPAT_FILE`] en tête d'une liste de scripts du manifeste ; vrai si
+/// la liste a changé.
+fn compat_first(scripts: Option<&mut Value>) -> bool {
+    let Some(scripts) = scripts.and_then(Value::as_array_mut) else { return false };
+    if scripts.is_empty() || scripts.iter().any(|script| script == COMPAT_FILE) {
+        return false;
+    }
+    scripts.insert(0, COMPAT_FILE.into());
+    true
+}
+
+/// Script de fond avec le complément en tête ; `None` s'il y est déjà.
+fn compat_worker(script: &str, module: bool) -> Option<String> {
+    let script = script.trim_start_matches('\u{feff}');
+    if script.contains("titanfox-compat") {
+        return None;
+    }
+    if module {
+        // Les modules importés s'exécutent d'abord : le complément doit en être le premier.
+        return Some(format!("import \"/{COMPAT_FILE}\";\n{script}"));
+    }
+    // Un script en mode strict le reste : la directive doit venir en premier.
+    let strict = ["\"use strict\"", "'use strict'"].iter().any(|directive| script.trim_start().starts_with(directive));
+    Some(format!("{}{COMPAT_JS}{script}", if strict { "\"use strict\";" } else { "" }))
+}
+
+/// Page avec le complément avant ses scripts ; `None` s'il y est déjà.
+fn compat_html(html: &str) -> Option<String> {
+    if html.contains(COMPAT_FILE) {
+        return None;
+    }
+    let lower = html.to_ascii_lowercase();
+    // Fin de la première balise `name` (`<head>`, et non `<header>`).
+    let after = |name: &str| {
+        let start = lower.match_indices(name).map(|(at, _)| at + name.len()).find(|&end| {
+            lower[end..].starts_with(|c: char| c == '>' || c.is_ascii_whitespace())
+        })?;
+        Some(start + lower[start..].find('>')? + 1)
+    };
+    let at = after("<head").or_else(|| after("<html")).or_else(|| after("<!doctype")).unwrap_or(0);
+    Some(format!("{}<script src=\"/{COMPAT_FILE}\"></script>{}", &html[..at], &html[at..]))
+}
+
+/// Pages HTML d'une extension (sans suivre les liens symboliques).
+fn html_files(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut folders = vec![dir.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+            let Ok(kind) = entry.file_type() else { continue };
+            let path = entry.path();
+            if kind.is_dir() {
+                folders.push(path);
+            } else if kind.is_file()
+                && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"))
+            {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
 /// Identifiant d'exécution d'une adresse de page d'extension (l'un ou
 /// l'autre schéma).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -943,6 +1061,47 @@ mod tests {
         assert_eq!(extension_url_id(&format!("webkit-extension://{UBLOCK}/options.html")), Some(UBLOCK));
         assert_eq!(extension_url_id(&format!("chrome-extension://{UBLOCK}")), Some(UBLOCK));
         assert_eq!(extension_url_id("https://example.org/"), None);
+    }
+
+    #[test]
+    fn webkit_gets_the_missing_features_first() {
+        // Pages : avant tout autre script, où que soit la tête.
+        let tag = "<script src=\"/titanfox-compat.js\"></script>";
+        let page = compat_html("<!doctype html><html><HEAD lang=fr><script src=a.js></script></HEAD><header>").unwrap();
+        assert_eq!(page, format!("<!doctype html><html><HEAD lang=fr>{tag}<script src=a.js></script></HEAD><header>"));
+        assert_eq!(compat_html(&page), None, "une seule fois");
+        assert_eq!(compat_html("<!DOCTYPE html><header>é").unwrap(), format!("<!DOCTYPE html>{tag}<header>é"));
+        assert_eq!(compat_html("<p>").unwrap(), format!("{tag}<p>"));
+        // Fond : le mode strict et l'ordre des modules sont gardés.
+        let strict = compat_worker("\"use strict\";let a", false).unwrap();
+        assert!(strict.starts_with("\"use strict\";/* titanfox-compat */") && strict.ends_with("\"use strict\";let a"));
+        assert_eq!(compat_worker(&strict, false), None);
+        assert_eq!(compat_worker("import './b.js'", true).unwrap(), "import \"/titanfox-compat.js\";\nimport './b.js'");
+
+        let dir = TempDir::new();
+        let write = |name: &str, text: &str| {
+            let path = dir.0.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        write("fond.js", "fond()");
+        write("popup/index.html", "<head></head>");
+        write(
+            "manifest.json",
+            r#"{"name": "Essai", "version": "1", "manifest_version": 3, "background": {"service_worker": "fond.js"},
+                "content_scripts": [{"js": ["a.js"]}, {"js": ["b.js"], "world": "MAIN"}, {"css": ["c.css"]}]}"#,
+        );
+        prepare_for_webkit(&dir.0).unwrap();
+        let read = |name: &str| fs::read_to_string(dir.0.join(name)).unwrap();
+        let once = [read("fond.js"), read("popup/index.html"), read("manifest.json")];
+        assert_eq!(once[0], format!("{COMPAT_JS}fond()"));
+        assert_eq!(once[1], format!("<head>{tag}</head>"));
+        let manifest: Value = serde_json::from_str(&once[2]).unwrap();
+        assert_eq!(manifest["content_scripts"][0]["js"], serde_json::json!(["titanfox-compat.js", "a.js"]));
+        assert_eq!(manifest["content_scripts"][1]["js"], serde_json::json!(["b.js"]));
+        assert_eq!(read_extension(&dir.0, true).unwrap().name, "Essai");
+        prepare_for_webkit(&dir.0).unwrap();
+        assert_eq!(once, [read("fond.js"), read("popup/index.html"), read("manifest.json")], "rien de plus la seconde fois");
     }
 
     /// Dossier temporaire supprimé en fin de test.

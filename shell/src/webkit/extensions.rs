@@ -17,6 +17,8 @@
 //!   changements (ouverture, fermeture, activation, adresse, titre).
 //! - Le popup de la barre d'outils est celui de WebKit (`NSPopover`), placé
 //!   sous le bouton de l'extension.
+//! - Ce que Chrome a et que WebKit n'a pas encore (`Symbol.dispose`) est ajouté
+//!   avant le code de l'extension (`crate::extensions::prepare_for_webkit`).
 //! - Messages « natifs » de Bitwarden (presse-papiers, export) : traités ici,
 //!   comme le fait son application pour Safari.
 //!
@@ -438,6 +440,9 @@ fn sync(profile_dir: &Path, mtm: MainThreadMarker) {
 
 /// Lit le dossier d'une extension (WebKit lit son manifeste hors du fil principal).
 fn read(folder: String, path: PathBuf, version: String, mtm: MainThreadMarker) {
+    if let Err(error) = crate::extensions::prepare_for_webkit(&path) {
+        log::warn!("extension {folder} : complément pour WebKit non ajouté : {error:#}");
+    }
     let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(&path.to_string_lossy()), true);
     let pending = std::cell::Cell::new(Some((folder, version)));
     let done = RcBlock::new(move |extension: *mut WKWebExtension, error: *mut NSError| {
