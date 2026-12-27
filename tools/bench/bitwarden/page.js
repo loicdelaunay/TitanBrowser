@@ -1,6 +1,33 @@
 // Ajouté à la page de Bitwarden (mac-extensions.sh) : le titre de l'onglet dit
 // ce qui est affiché, et combien de temps prend le message « sleep ».
+// Au premier lancement, pose un faux compte verrouillé, sans donnée réelle ;
+// au troisième, il a le déverrouillage biométrique. Ouverte par un clic sur
+// l'icône, elle se rouvre dans un onglet.
 {
+  const U = "11111111-2222-4333-8444-555555555555";
+  const stored = (value) => ({ __json__: true, value: JSON.stringify(value) });
+  const part = (value) => btoa(JSON.stringify(value)).replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
+  const token = [
+    part({ alg: "none" }),
+    part({ sub: U, email: "essai@example.com", email_verified: true, name: "Essai", nbf: 1, exp: 4102444800, iss: "essai", premium: false, amr: ["Application"], client_id: "browser" }),
+    "x",
+  ].join(".");
+  // Un serveur qui n'existe pas : rien ne part chez Bitwarden.
+  const server = { region: "Self-hosted", urls: { base: "https://essai.invalid", api: null, identity: null, webVault: null, icons: null, notifications: null, events: null, keyConnector: null, send: null, scim: null } };
+  const account = {
+    stateVersion: stored(87),
+    global_environment_environment: stored(server),
+    global_account_accounts: stored({ [U]: { email: "essai@example.com", emailVerified: true, name: "Essai", creationDate: "2024-01-01T00:00:00.000Z" } }),
+    global_account_activeAccountId: stored(U),
+    global_account_activity: stored({ [U]: new Date().toISOString() }),
+    [`user_${U}_environment_environment`]: stored(server),
+    [`user_${U}_token_accessToken`]: stored(token),
+    [`user_${U}_token_refreshToken`]: stored("essai"),
+    [`user_${U}_userDecryptionOptions_decryptionOptions`]: stored({ hasMasterPassword: true }),
+    [`user_${U}_kdfConfig_kdfConfig`]: stored({ kdfType: 0, iterations: 600000 }),
+    [`user_${U}_vaultTimeoutSettings_vaultTimeout`]: stored(15),
+    [`user_${U}_vaultTimeoutSettings_vaultTimeoutAction`]: stored("lock"),
+  };
   const errors = [];
   const note = (kind, value) => errors.length < 6 && errors.push(`${kind} ${value?.stack ?? value}`.slice(0, 260));
   addEventListener("error", (event) => note("erreur", event.error ?? event.message));
@@ -18,9 +45,18 @@
   }
   chrome.runtime.sendMessage({ command: "getBiometricsStatusForUser", userId: "11111111-2222-4333-8444-555555555555" }, (reply) => (status = [Date.now() - start, reply ?? "vide"]));
   setInterval(async () => {
-    const { essai, essai_messages } = await chrome.storage.local.get(["essai", "essai_messages"]);
+    const { essai, essai_fond } = await chrome.storage.local.get(["essai", "essai_fond"]);
     const fields = [...document.querySelectorAll("input")].map((input) => input.type).join();
     const seconds = Math.round((Date.now() - start) / 1000);
-    document.title = "ESSAI " + JSON.stringify({ essai, seconds, route: location.hash, champs: fields, sleep, biometrie: status, messages: essai_messages, texte: document.body.innerText.replace(/\s+/g, " ").slice(0, 160), erreurs: errors });
+    document.title = "ESSAI " + JSON.stringify({ essai, seconds, route: location.hash, champs: fields, sleep, biometrie: status, fond: essai_fond, texte: document.body.innerText.replace(/\s+/g, " ").slice(0, 160), erreurs: errors });
   }, 1000);
+  if (!location.search) {
+    (async () => {
+      const { essai = 0 } = await chrome.storage.local.get("essai");
+      if (essai === 0) await chrome.storage.local.set(account);
+      if (essai === 2) await chrome.storage.local.set({ [`user_${U}_biometricSettings_biometricUnlockEnabled`]: stored(true) });
+      await chrome.storage.local.set({ essai: essai + 1 });
+      await chrome.tabs.create({ url: chrome.runtime.getURL("popup/index.html?uilocation=popout") });
+    })().catch((error) => note("onglet", error));
+  }
 }
