@@ -33,7 +33,7 @@ crx, folder, extra = pathlib.Path(sys.argv[1]).read_bytes(), pathlib.Path(sys.ar
 zipfile.ZipFile(io.BytesIO(crx[crx.index(b"PK\x03\x04"):])).extractall(folder)
 background = folder / "background.js"
 background.write_bytes((extra / "fond.js").read_bytes() + b"\n" + background.read_bytes())
-(folder / "essai.js").write_bytes((extra / "page.js").read_bytes())
+(folder / "essai.js").write_bytes((extra / "coffre.js").read_bytes() + (extra / "page.js").read_bytes())
 page = folder / "popup/index.html"
 html = page.read_text()
 assert "<head>" in html
@@ -86,8 +86,63 @@ for case in "premier lancement" "sans biométrie" "avec biométrie"; do
   titles
   ps -Ao pcpu,comm | sort -rn | grep -i "webkit\|titanfox" | head -4
   screencapture -x "$out/bitwarden-$name.png"
-  stop
+  [ "$name" = avec ] || stop
 done
+
+# Déverrouille le coffre, puis remplit une page de connexion en choisissant la
+# suggestion de Bitwarden sous le champ.
+# État d'un onglet, d'après son titre : <début du titre> <expression Python sur l'état « e »>.
+state() {
+  call list_tabs '{}' | python3 -c 'import json, sys
+tabs = json.load(sys.stdin)
+tabs = tabs if isinstance(tabs, list) else tabs["tabs"]
+found = [t["title"] for t in tabs if (t.get("title") or "").startswith(sys.argv[1] + " {")]
+e = json.loads(found[-1].split(" ", 1)[1])
+print(eval(sys.argv[2]))' "$1" "$2" 2> /dev/null
+}
+is() { [ "$(state "$1" "$2")" = True ]; }
+# Vraies frappes de clavier : le texte donné, puis Entrée.
+cat > "$profile/taper.swift" <<'SWIFT'
+import CoreGraphics
+import Foundation
+func press(_ code: CGKeyCode, _ text: [UniChar] = []) {
+    for down in [true, false] {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)!
+        if !text.isEmpty { event.keyboardSetUnicodeString(stringLength: text.count, unicodeString: text) }
+        event.post(tap: .cghidEventTap)
+        usleep(25_000)
+    }
+}
+for letter in CommandLine.arguments[1].utf16 { press(0, [letter]) }
+press(36)
+SWIFT
+swiftc "$profile/taper.swift" -o "$profile/taper"
+# Coin de la page à l'écran : bord de la fenêtre et barres de TitanFox.
+at() { state "$1" "' '.join(str(round(v)) for v in (6 + e['champ'][0] + 60, 153 + e['champ'][1] + $2))"; }
+press $(at ESSAI "e['champ'][2] / 2")
+sleep 1
+"$profile/taper" essai-titanfox
+sleep 1
+screencapture -x "$out/bitwarden-saisie.png"
+wait_for 30 is ESSAI "'/lock' not in e['route'] and e['route'] != ''"; check "le mot de passe déverrouille le coffre" $?
+state ESSAI "(e['route'], e['texte'], e['erreurs'])"
+screencapture -x "$out/bitwarden-coffre.png"
+cp "$here/bitwarden/connexion.html" "$profile/"
+(cd "$profile" && exec python3 -m http.server 8199 --bind 127.0.0.1) > /dev/null 2>&1 &
+server=$!
+open -a "$app" "http://127.0.0.1:8199/connexion.html"
+wait_for 20 is FORMULAIRE True; check "la page de connexion s'ouvre" $?
+sleep 3
+press $(at FORMULAIRE "e['champ'][2] / 2")
+wait_for 15 is FORMULAIRE "e['bitwarden'] > 0"; check "Bitwarden s'affiche dans le champ" $?
+sleep 2
+screencapture -x "$out/bitwarden-suggestion.png"
+press $(at FORMULAIRE "e['champ'][2] + 26")
+wait_for 10 is FORMULAIRE "e['identifiant'] == 'renard' and e['secret'] == 'mot-de-passe-du-renard'"; check "la suggestion remplit l'identifiant et le mot de passe" $?
+state FORMULAIRE e
+screencapture -x "$out/bitwarden-rempli.png"
+kill $server
+stop
 cp "$profile"/logs/* "$out/" 2> /dev/null
 # Plantages de la page ou de TitanFox pendant l'essai : où, et pourquoi.
 sleep 3

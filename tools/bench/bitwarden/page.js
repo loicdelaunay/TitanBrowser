@@ -27,7 +27,14 @@
     [`user_${U}_kdfConfig_kdfConfig`]: stored({ kdfType: 0, iterations: 600000 }),
     [`user_${U}_vaultTimeoutSettings_vaultTimeout`]: stored(15),
     [`user_${U}_vaultTimeoutSettings_vaultTimeoutAction`]: stored("lock"),
+    // Coffre chiffré d'un seul identifiant (coffre.js).
+    [`user_${U}_masterPasswordUnlock_masterPasswordUnlockKey`]: stored(COFFRE.deverrouillage),
+    [`user_${U}_crypto_accountCryptographicState`]: stored({ V1: { private_key: COFFRE.cle } }),
+    [`user_${U}_ciphers_ciphers`]: stored(COFFRE.identifiant),
   };
+  // Suggestions dans les champs des sites : Bitwarden les active (2) à la fin
+  // de son installation ; au troisième lancement, elles le sont d'office.
+  const SUGGESTIONS = "global_autofillSettingsLocal_inlineMenuVisibility";
   const errors = [];
   const note = (kind, value) => errors.length < 6 && errors.push(`${kind} ${value?.stack ?? value}`.slice(0, 260));
   addEventListener("error", (event) => note("erreur", event.error ?? event.message));
@@ -65,16 +72,17 @@
   }
   chrome.runtime.sendMessage({ command: "getBiometricsStatusForUser", userId: "11111111-2222-4333-8444-555555555555" }, (reply) => (status = [Date.now() - start, reply ?? "vide"]));
   setInterval(async () => {
-    const { essai, essai_fond, essai_popup } = await chrome.storage.local.get(["essai", "essai_fond", "essai_popup"]);
+    const { essai, essai_fond, essai_popup, [SUGGESTIONS]: suggestions } = await chrome.storage.local.get(["essai", "essai_fond", "essai_popup", SUGGESTIONS]);
     const fields = [...document.querySelectorAll("input")].map((input) => input.type).join();
+    const field = document.querySelector("input")?.getBoundingClientRect();
     const seconds = Math.round((Date.now() - start) / 1000);
-    document.title = "ESSAI " + JSON.stringify({ essai, seconds, route: location.hash, champs: fields, sleep, biometrie: status, fond: essai_fond, popup: essai_popup, wasm: wasms, csp: policy, texte: document.body.innerText.replace(/\s+/g, " ").slice(0, 160), erreurs: errors });
+    document.title = "ESSAI " + JSON.stringify({ essai, seconds, route: location.hash, champs: fields, champ: field && [field.x, field.y, field.height].map(Math.round), suggestions: suggestions?.value ?? suggestions, sleep, biometrie: status, fond: essai_fond, popup: essai_popup, wasm: wasms, csp: policy, texte: document.body.innerText.replace(/\s+/g, " ").slice(0, 160), erreurs: errors });
   }, 1000);
   if (!location.search) {
     (async () => {
       const { essai = 0 } = await chrome.storage.local.get("essai");
       if (essai === 0) await chrome.storage.local.set(account);
-      if (essai === 2) await chrome.storage.local.set({ [`user_${U}_biometricSettings_biometricUnlockEnabled`]: stored(true) });
+      if (essai === 2) await chrome.storage.local.set({ [`user_${U}_biometricSettings_biometricUnlockEnabled`]: stored(true), [SUGGESTIONS]: stored(2) });
       await chrome.storage.local.set({ essai: essai + 1, essai_popup: wasm() });
       await chrome.tabs.create({ url: chrome.runtime.getURL("popup/index.html?uilocation=popout") });
     })().catch((error) => note("onglet", error));
