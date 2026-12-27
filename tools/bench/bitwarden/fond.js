@@ -25,13 +25,25 @@
   const journal = [];
   const note = (...what) => {
     journal.push([Math.round((Date.now() - start) / 100) / 10, ...what].map((part) => (typeof part === "string" ? part.slice(0, 260) : part)));
-    chrome.storage.local.set({ essai_journal: journal.length > 40 ? [...journal.slice(0, 22), ...journal.slice(-16)] : journal });
+    chrome.storage.local.set({ essai_journal: journal.length > 90 ? [...journal.slice(0, 60), ...journal.slice(-30)] : journal });
   };
   note("mondes", JSON.stringify(chrome.scripting?.ExecutionWorld) ?? "absents");
   addEventListener("unhandledrejection", (event) => note("rejet", String(event.reason?.stack ?? event.reason)));
   addEventListener("error", (event) => note("erreur", String(event.error?.stack ?? event.message)));
   const original = console.error;
   console.error = (...args) => (note("console", args.map((arg) => String(arg?.stack ?? arg)).join(" ")), original(...args));
+  // Messages du fond vers les pages, avec leur réponse.
+  const { chrome: seen } = globalThis;
+  const send = (tab, message, ...rest) => {
+    const what = `→ ${message?.command}`;
+    const done = typeof rest.at(-1) === "function" ? rest.pop() : undefined;
+    const sent = Date.now();
+    const said = (result) => note(what, `${JSON.stringify(result) ?? "rien"} en ${Date.now() - sent} ms`, JSON.stringify(rest) ?? "");
+    if (!done) return seen.tabs.sendMessage(tab, message, ...rest).then((result) => (said(result), result), (error) => { said(String(error)); throw error; });
+    return seen.tabs.sendMessage(tab, message, ...rest, (result) => (said(seen.runtime.lastError ? `erreur ${seen.runtime.lastError.message}` : result), done(result)));
+  };
+  const tabs = new Proxy({}, { get: (_, key) => (key === "sendMessage" ? send : typeof seen.tabs[key] === "function" ? seen.tabs[key].bind(seen.tabs) : seen.tabs[key]), has: (_, key) => key in seen.tabs });
+  globalThis.chrome = new Proxy({}, { get: (_, key) => (key === "tabs" ? tabs : seen[key]), has: (_, key) => key in seen });
   chrome.runtime.onMessage.addListener((message, sender) => {
     if (!sender.tab?.url?.startsWith("http")) return;
     note("message", message?.command ?? "?", sender.frameId ?? -1);

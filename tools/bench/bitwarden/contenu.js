@@ -5,9 +5,13 @@
   addEventListener("error", (event) => errors.push(String(event.error ?? event.message).slice(0, 200)));
   addEventListener("unhandledrejection", (event) => errors.push("rejet " + String(event.reason).slice(0, 200)));
   chrome.runtime.sendMessage({ command: "essai-contenu" }).catch((error) => errors.push("message " + error));
+  const received = [];
+  chrome.runtime.onMessage.addListener((message) => {
+    received.push(message?.command ?? "?");
+  });
   setInterval(async () => {
     const { essai_journal } = await chrome.storage.local.get("essai_journal");
     const scripts = Object.keys(globalThis).filter((name) => /bitwarden/i.test(name));
-    document.documentElement.dataset.essai = JSON.stringify({ dispose: typeof Symbol.dispose, injecte: globalThis.essaiInjecte ?? false, scripts, errors, journal: essai_journal });
+    document.documentElement.dataset.essai = JSON.stringify({ dispose: typeof Symbol.dispose, injecte: globalThis.essaiInjecte ?? false, scripts, errors, recus: received.slice(0, 40), journal: essai_journal });
   }, 1000);
 }
