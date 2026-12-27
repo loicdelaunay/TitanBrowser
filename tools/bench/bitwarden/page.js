@@ -34,6 +34,19 @@
   addEventListener("unhandledrejection", (event) => note("rejet", event.reason));
   const original = console.error;
   console.error = (...args) => (note("console", args.join(" ")), original(...args));
+  // Erreurs de WebAssembly au moment où Bitwarden vérifie s'il existe.
+  for (const kind of ["Module", "Instance"]) {
+    WebAssembly[kind] = new Proxy(WebAssembly[kind], {
+      construct(target, args, self) {
+        try {
+          return Reflect.construct(target, args, self);
+        } catch (error) {
+          note(`WebAssembly.${kind} à ${Date.now() - start} ms`, String(error));
+          throw error;
+        }
+      },
+    });
+  }
   const start = Date.now();
   // WebAssembly (le chiffrement de Bitwarden en dépend) et règle de sécurité reçue.
   const wasm = () => {
