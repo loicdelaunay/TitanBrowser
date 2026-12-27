@@ -12,7 +12,7 @@ profile="$(mktemp -d)"
 port=8136
 id=nngceckbapebfimnlniiiahkandclblb
 cat > "$profile/settings.json" <<JSON
-{"mcp_enabled": true, "mcp_port": $port, "mcp_notice": false, "check_updates": false, "addons_auto_update": false, "background_prompt_done": true, "edge_prompt_done": true, "restore_session": false}
+{"webview_extensions": true, "mcp_enabled": true, "mcp_port": $port, "mcp_notice": false, "check_updates": false, "addons_auto_update": false, "background_prompt_done": true, "edge_prompt_done": true, "restore_session": false}
 JSON
 failures=0
 check() { if [ "$2" = 0 ]; then echo "ok     $1"; else echo "ÉCHEC  $1"; failures=$((failures + 1)); fi; }
