@@ -3,6 +3,13 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.29 — 2026-12-27
+
+Sur Mac, Bitwarden ne sature plus : son écran de déverrouillage ne charge plus sans fin.
+
+### Corrections
+- Mac : **Bitwarden** attend dix secondes entre deux vérifications de son délai de verrouillage, comme dans Safari, au lieu de vérifier sans pause.
+
 ## 0.5.28 — 2026-12-26
 
 Sur Mac, le bord à bord a ses boutons fermer, réduire et rétablir, et chaque application web retient le sien.
