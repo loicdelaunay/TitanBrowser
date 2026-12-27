@@ -8,8 +8,9 @@
 //!   configuration de son contexte, seule autorisée à les charger.
 //! - Chaque extension reçoit un contexte d'identifiant stable
 //!   (`crate::extensions::runtime_id`) : ses données survivent aux
-//!   redémarrages, et ses pages sont à `webkit-extension://<id>/…` (le shell
-//!   construit `chrome-extension://<id>/…`, traduit ici).
+//!   redémarrages, et ses pages sont à `chrome-extension://<id>/…`, comme dans
+//!   Chrome : des extensions vérifient ce schéma (les suggestions de Bitwarden
+//!   refusent en silence le `webkit-extension` proposé par WebKit).
 //! - Les permissions et sites du manifeste sont accordés à l'installation,
 //!   comme Chrome ; les demandes ultérieures sont accordées.
 //! - Onglets et fenêtres de TitanFox sont présentés aux extensions
@@ -58,6 +59,9 @@ use super::{Emit, Shared, later, now};
 /// alors le chemin prévu pour WebKit (presse-papiers par message natif, pas
 /// d'API `offscreen`).
 const EXTENSION_USER_AGENT: &str = "Version/18.4 Safari/605.1.15";
+
+/// Schéma des adresses des extensions.
+const SCHEME: &str = "chrome-extension";
 
 /// Les classes de WebKit pour les extensions existent-elles (macOS 15.4) ?
 pub(super) fn available() -> bool {
@@ -314,6 +318,8 @@ fn ensure_host(profile_dir: &Path, mtm: MainThreadMarker) -> bool {
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     // SAFETY: objets WebKit sur le fil principal (classes vérifiées par `available`).
     let (controller, delegate) = unsafe {
+        // Avant toute extension : WebKit sert alors ce schéma lui-même.
+        WKWebExtensionMatchPattern::registerCustomURLScheme(&NSString::from_str(SCHEME), mtm);
         let configuration = WKWebExtensionControllerConfiguration::configurationWithIdentifier(&NSUUID::from_bytes(bytes), mtm);
         let web = configuration.webViewConfiguration();
         web.setApplicationNameForUserAgent(Some(&NSString::from_str(EXTENSION_USER_AGENT)));
@@ -501,7 +507,7 @@ fn load(folder: String, version: String, extension: Retained<WKWebExtension>) {
         }
         let context = WKWebExtensionContext::contextForExtension(&extension);
         context.setUniqueIdentifier(&NSString::from_str(&id));
-        if let Some(base) = NSURL::URLWithString(&NSString::from_str(&format!("webkit-extension://{id}/"))) {
+        if let Some(base) = NSURL::URLWithString(&NSString::from_str(&format!("{SCHEME}://{id}/"))) {
             context.setBaseURL(&base);
         }
         context.setInspectable(true);
@@ -560,7 +566,7 @@ fn context_for_id(id: &str) -> Option<Retained<WKWebExtensionContext>> {
 /// Configuration d'une nouvelle page quand les extensions sont actives :
 /// celle du contexte pour une page d'extension (avec son identifiant), sinon
 /// une configuration neuve reliée au contrôleur. `url` : adresse à charger,
-/// déjà traduite pour WebKit.
+/// déjà passée par [`translate`].
 pub(super) fn page_configuration(url: &str) -> Option<(Retained<WKWebViewConfiguration>, Option<String>)> {
     let mtm = MainThreadMarker::new()?;
     let controller = controller()?;
@@ -580,9 +586,10 @@ pub(super) fn page_configuration(url: &str) -> Option<(Retained<WKWebViewConfigu
     }
 }
 
-/// Adresse donnée par le shell, traduite pour WebKit si c'est une page d'extension.
+/// Adresse donnée par le shell ; celle d'une page d'extension peut dater
+/// d'avant le schéma de Chrome.
 pub(super) fn translate(url: &str) -> String {
-    crate::extensions::webkit_extension_url(url).unwrap_or_else(|| url.to_owned())
+    crate::extensions::renamed_extension_url(url).unwrap_or_else(|| url.to_owned())
 }
 
 /// Identifiant de l'extension dont `url` est une page (chargée), sinon `None`.

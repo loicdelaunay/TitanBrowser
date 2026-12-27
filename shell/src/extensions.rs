@@ -83,15 +83,15 @@ pub fn runtime_id(folder: &str) -> String {
     if is_store_id(folder) { folder.to_owned() } else { id_from_hash(&Sha256::digest(folder.as_bytes())) }
 }
 
-/// Adresse d'une page d'extension pour WebKit : `chrome-extension://<id>/…`
-/// (adresses construites par le shell) devient `webkit-extension://<id>/…`.
-/// `None` pour toute autre adresse.
+/// Ancienne adresse d'une page d'extension sur Mac (`webkit-extension://<id>/…`,
+/// jusqu'à la 0.5.29 : onglets et favoris gardés) avec le schéma de Chrome,
+/// utilisé depuis. `None` pour toute autre adresse.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn webkit_extension_url(url: &str) -> Option<String> {
-    let rest = url.strip_prefix(CHROME_EXTENSION_SCHEME)?;
+pub fn renamed_extension_url(url: &str) -> Option<String> {
+    let rest = url.strip_prefix(WEBKIT_EXTENSION_SCHEME)?;
     let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
     (!host.is_empty() && host.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()))
-        .then(|| format!("{WEBKIT_EXTENSION_SCHEME}{rest}"))
+        .then(|| format!("{CHROME_EXTENSION_SCHEME}{rest}"))
 }
 
 /// Complément ajouté aux extensions pour WebKit, dans leur dossier.
@@ -1050,12 +1050,12 @@ mod tests {
         assert_eq!(local, runtime_id("Mon extension"));
         assert_ne!(local, runtime_id("Autre extension"));
         assert_eq!(
-            webkit_extension_url(&format!("chrome-extension://{UBLOCK}/popup/index.html?uilocation=popout#/vault")),
-            Some(format!("webkit-extension://{UBLOCK}/popup/index.html?uilocation=popout#/vault"))
+            renamed_extension_url(&format!("webkit-extension://{UBLOCK}/popup/index.html?uilocation=popout#/vault")),
+            Some(format!("chrome-extension://{UBLOCK}/popup/index.html?uilocation=popout#/vault"))
         );
-        assert_eq!(webkit_extension_url("https://example.org/"), None);
-        assert_eq!(webkit_extension_url("chrome-extension:///page.html"), None);
-        assert_eq!(webkit_extension_url("chrome-extension://Majuscules/page.html"), None);
+        assert_eq!(renamed_extension_url("https://example.org/"), None);
+        assert_eq!(renamed_extension_url("webkit-extension:///page.html"), None);
+        assert_eq!(renamed_extension_url("webkit-extension://Majuscules/page.html"), None);
         assert_eq!(extension_url_id(&format!("webkit-extension://{UBLOCK}/options.html")), Some(UBLOCK));
         assert_eq!(extension_url_id(&format!("chrome-extension://{UBLOCK}")), Some(UBLOCK));
         assert_eq!(extension_url_id("https://example.org/"), None);
