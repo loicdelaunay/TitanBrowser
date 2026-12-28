@@ -3,9 +3,10 @@
 //!
 //! macOS n'y laisse entrer ni une fenêtre ordinaire (la barre des menus passe
 //! devant), ni son plein écran : c'est le « plein écran simple » de GPUI, sans
-//! bureau à part. La barre des menus et le Dock restent cachés tant que
-//! la fenêtre est devant ; l'heure, la batterie et les trois boutons de la
-//! fenêtre passent dans la barre.
+//! bureau à part. La barre des menus reste cachée tant que la fenêtre est
+//! devant ; l'heure, la batterie et les trois boutons de la fenêtre passent
+//! dans la barre. Le Dock est caché aussi, ou gardé : c'est demandé à la
+//! première utilisation.
 //!
 //! Un seul réglage pour le navigateur, et un par application web (PWA).
 //!
@@ -40,6 +41,8 @@ pub(super) struct Edge {
     requested: bool,
     /// La fenêtre couvre l'écran.
     pub(super) shown: bool,
+    keeps_dock: bool,
+    recheck: Option<Task<()>>,
     clock: String,
     battery: Option<Battery>,
     ticker: Option<Task<()>>,
@@ -89,23 +92,38 @@ impl Browser {
             }
         }
         let shown = if cfg!(target_os = "macos") { window.is_simple_fullscreen() } else { self.edge.requested };
+        // Une vidéo en plein écran prend aussi la place du Dock.
+        let keep_dock = self.settings().edge_keep_dock && self.fullscreen.is_none();
         if shown {
-            // Autre écran branché ou débranché.
-            platform::fill_screen(window);
+            // Autre écran branché ou débranché, Dock agrandi ou déplacé.
+            platform::fill_screen(window, keep_dock);
+        }
+        let dock_changed = std::mem::replace(&mut self.edge.keeps_dock, keep_dock) != keep_dock;
+        if shown && (dock_changed || shown != self.edge.shown) {
+            // macOS annonce la place du Dock un peu après l'avoir montré ou caché.
+            self.edge.recheck = Some(cx.spawn(async move |this, cx| {
+                for delay in [300, 1200] {
+                    cx.background_executor().timer(Duration::from_millis(delay)).await;
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                }
+            }));
         }
         if shown == self.edge.shown {
+            if shown && dock_changed && window.is_window_active() {
+                platform::edge_screen(window, Some(keep_dock));
+            }
             return;
         }
         self.edge.shown = shown;
         log::info!("bord à bord : {}", if shown { "activé" } else { "quitté" });
         if !shown {
             self.edge.ticker = None;
-            platform::hide_menu_bar(false);
+            platform::edge_screen(window, None);
             #[cfg(target_os = "macos")]
             self.mac_window_buttons_top.set(None);
             return;
         }
-        platform::hide_menu_bar(true);
+        platform::edge_screen(window, Some(keep_dock));
         self.edge.clock = super::pages::clock();
         self.edge.ticker = Some(cx.spawn(async move |this, cx| {
             for tick in 0u32.. {
@@ -121,7 +139,8 @@ impl Browser {
                 cx.background_executor().timer(TICK).await;
                 let alive = this.update(cx, |this, cx| {
                     let clock = super::pages::clock();
-                    if this.edge.clock != clock {
+                    // Avec le Dock, sa taille a pu changer.
+                    if this.edge.clock != clock || this.edge.keeps_dock {
                         this.edge.clock = clock;
                         cx.notify();
                     }
@@ -152,11 +171,19 @@ impl Browser {
         });
     }
 
-    /// La fenêtre passe devant : la barre des menus et le Dock, communs à
+    pub(super) fn set_edge_dock(&mut self, keep: bool, cx: &mut Context<Self>) {
+        self.update_settings(cx, |s| {
+            s.edge_keep_dock = keep;
+            s.edge_dock_asked = true;
+        });
+    }
+
+    /// La fenêtre passe devant ou derrière : la barre des menus et le Dock, communs à
     /// toutes les fenêtres de TitanFox, suivent son mode.
     pub(super) fn on_window_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if window.is_window_active() {
-            platform::hide_menu_bar(self.edge.shown);
+        let keeps_dock = self.edge.shown && self.edge.keeps_dock;
+        if window.is_window_active() || keeps_dock {
+            platform::edge_screen(window, self.edge.shown.then_some(keeps_dock));
         }
         // Couleur des boutons de la fenêtre.
         if self.edge.shown {
@@ -217,7 +244,7 @@ impl Browser {
                 }
             })))
             .child(
-                light("edge-exit", 0x28C840, Icon::FullscreenExit, "Quitter le bord à bord (rend la barre des menus et le Dock)")
+                light("edge-exit", 0x28C840, Icon::FullscreenExit, "Quitter le bord à bord (rend la barre des menus)")
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_edge(cx))),
             )
     }
@@ -337,27 +364,47 @@ impl Browser {
             .child(status)
     }
 
-    /// Proposition affichée une seule fois, sur Mac.
+    /// Proposition affichée une seule fois, sur Mac ; puis, le mode activé, la
+    /// question du Dock.
     pub(super) fn render_edge_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let settings = self.settings();
-        let shown = supported()
-            && self.mode == Mode::Main
-            && !settings.edge_prompt_done
-            && !settings.edge_to_edge
-            && self.fullscreen.is_none()
-            && self.update_toast.is_none();
-        if !shown {
+        let dock = self.edge.shown && !settings.edge_dock_asked;
+        let mode = supported() && self.mode == Mode::Main && !settings.edge_prompt_done && !settings.edge_to_edge;
+        if !(dock || mode) || self.fullscreen.is_some() || self.update_toast.is_some() {
             if self.edge.prompt_rect.take().is_some() {
                 self.sync_occlusion();
             }
             return None;
         }
         let theme = Theme::get(cx);
-        let text = if notch(window).is_some() {
+        let text = if dock {
+            "Caché, la page gagne toute sa place. Gardé, vos applications restent à portée de clic et TitanFox s'arrête à son bord."
+        } else if notch(window).is_some() {
             "TitanFox peut occuper tout l'écran, autour de l'encoche : l'adresse d'un côté, les onglets de l'autre. \
              La page gagne la hauteur de la barre des menus et d'une ligne d'onglets."
         } else {
             "TitanFox peut occuper tout l'écran, avec l'adresse et les onglets sur une seule ligne, à la place de la barre des menus."
+        };
+        let (title, note) = if dock {
+            ("Et le Dock ?", "Se change à tout moment dans Réglages › Onglets.")
+        } else {
+            (
+                "Nouveau : bord à bord",
+                "La barre des menus est cachée tant que TitanFox est devant ; l'heure et la batterie restent en haut à droite. \
+                 Pour revenir : le bouton vert, ⌃⌘E, ou Réglages › Onglets.",
+            )
+        };
+        let (no, yes) = if dock {
+            (
+                text_button("edge-dock-keep", "Garder le Dock", theme.primary).on_click(cx.listener(|this, _, _, cx| this.set_edge_dock(true, cx))),
+                filled_button("edge-dock-hide", "Cacher le Dock", &theme).on_click(cx.listener(|this, _, _, cx| this.set_edge_dock(false, cx))),
+            )
+        } else {
+            (
+                text_button("edge-prompt-no", "Non merci", theme.primary)
+                    .on_click(cx.listener(|this, _, _, cx| this.update_settings(cx, |s| s.edge_prompt_done = true))),
+                filled_button("edge-prompt-yes", "Essayer", &theme).on_click(cx.listener(|this, _, _, cx| this.toggle_edge(cx))),
+            )
         };
         let card = div()
             .w(px(PROMPT_WIDTH))
@@ -371,27 +418,17 @@ impl Browser {
                     .items_center()
                     .gap(sp(10.))
                     .child(icon(Icon::Fullscreen, ic(22.), theme.primary))
-                    .child(div().title_small().text_color(theme.on_surface).child("Nouveau : bord à bord")),
+                    .child(div().title_small().text_color(theme.on_surface).child(title)),
             )
             .child(div().body_medium().text_color(theme.on_surface_variant).child(text))
-            .child(div().body_small().text_color(theme.on_surface_variant).child(
-                "La barre des menus et le Dock sont cachés tant que TitanFox est devant ; l'heure et la batterie restent en haut à \
-                 droite. Pour revenir : le bouton vert, ⌃⌘E, ou Réglages › Onglets.",
-            ))
+            .child(div().body_small().text_color(theme.on_surface_variant).child(note))
             .child(
                 div()
                     .flex()
                     .justify_end()
                     .gap(sp(4.))
-                    .child(text_button("edge-prompt-no", "Non merci", theme.primary).h(sp(32.)).on_click(cx.listener(
-                        |this, _, _, cx| this.update_settings(cx, |s| s.edge_prompt_done = true),
-                    )))
-                    .child(
-                        filled_button("edge-prompt-yes", "Essayer", &theme)
-                            .h(sp(32.))
-                            .px(sp(16.))
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_edge(cx))),
-                    ),
+                    .child(no.h(sp(32.)))
+                    .child(yes.h(sp(32.)).px(sp(16.))),
             );
         let card = self
             .floating(card, self.edge.prompt_rect.clone(), window, cx)

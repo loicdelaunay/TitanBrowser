@@ -3,6 +3,13 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.31 — 2026-12-28
+
+Sur Mac, le bord à bord peut garder le Dock à l'écran : TitanFox le demande à la première utilisation.
+
+### Nouveautés
+- Mac : **bord à bord avec ou sans le Dock**. Caché, la page gagne sa place ; gardé, la fenêtre s'arrête à son bord, en bas comme sur un côté. La question est posée une seule fois, puis le choix se change dans Réglages › Onglets. Une page ou une vidéo en plein écran prend toujours tout l'écran.
+
 ## 0.5.30 — 2026-12-27
 
 Sur Mac, Bitwarden propose tes identifiants directement dans les champs des sites.
