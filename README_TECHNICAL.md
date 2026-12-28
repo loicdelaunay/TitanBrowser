@@ -116,7 +116,8 @@ La couleur du site actif teinte légèrement, d'une couleur unie, le cadre de la
 ---
 
 ### Bord à bord sur Mac (`shell/src/browser/edge.rs`)
-- macOS ne laisse ni une fenêtre ordinaire ni son plein écran occuper la bande de l'encoche : la fenêtre passe dans le « plein écran simple » de GPUI (sans bordure, à la taille de l'écran), et TitanFox cache la barre des menus et le Dock (`NSApplicationPresentationOptions`) tant qu'il est devant.
+- macOS ne laisse ni une fenêtre ordinaire ni son plein écran occuper la bande de l'encoche : la fenêtre passe dans le « plein écran simple » de GPUI (sans bordure, à la taille de l'écran), et TitanFox cache la barre des menus et, au choix, le Dock (`NSApplicationPresentationOptions`) tant qu'il est devant.
+- Dock gardé (`edge_keep_dock`, demandé une fois) : macOS refuse de cacher la barre des menus sans le Dock. Rien n'est donc caché : la fenêtre s'arrête au bord du Dock (`visibleFrame`) et passe devant la barre des menus (niveau de fenêtre) tant qu'elle a le clavier.
 - L'encoche vient de `NSScreen` (`safeAreaInsets`, `auxiliaryTopLeftArea`, `auxiliaryTopRightArea`) ; sans elle, la barre unique est d'un seul tenant.
 - `TITANFOX_ENCOCHE=gauche,largeur,hauteur` simule une encoche, et active la mise en page sur tous les systèmes. Essai sur un vrai Mac : `tools/bench/mac-bord.sh`.
 

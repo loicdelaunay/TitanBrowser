@@ -746,9 +746,14 @@ mod mac_dock {
 mod mac_screen {
     use dispatch2::{DispatchQueue, MainThreadBound};
     use objc2::rc::Retained;
+    use block2::RcBlock;
     use objc2::runtime::NSObjectProtocol;
     use objc2::{MainThreadMarker, Message, sel};
-    use objc2_app_kit::{NSApplication, NSApplicationPresentationOptions, NSView, NSWindow, NSWindowStyleMask};
+    use objc2_app_kit::{
+        NSApplication, NSApplicationDidResignActiveNotification, NSApplicationPresentationOptions, NSMainMenuWindowLevel, NSNormalWindowLevel,
+        NSScreen, NSView, NSWindow, NSWindowLevel, NSWindowStyleMask,
+    };
+    use objc2_foundation::{NSNotificationCenter, NSRect};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     use super::{Battery, Notch, Window};
@@ -765,7 +770,8 @@ mod mac_screen {
     }
 
     pub fn notch(window: &Window) -> Option<Notch> {
-        let screen = native(window)?.screen()?;
+        let window = native(window)?;
+        let screen = window.screen()?;
         // macOS 12 et suivants ; aucun Mac à encoche n'est plus ancien.
         if !screen.respondsToSelector(sel!(auxiliaryTopLeftArea)) {
             return None;
@@ -773,16 +779,29 @@ mod mac_screen {
         let (height, left, right) = (screen.safeAreaInsets().top, screen.auxiliaryTopLeftArea(), screen.auxiliaryTopRightArea());
         let start = left.size.width;
         let end = right.origin.x - screen.frame().origin.x;
+        // Le Dock, à gauche de l'écran, peut décaler la fenêtre.
+        let shift = window.frame().origin.x - screen.frame().origin.x;
         (height > 0. && start > 0. && end > start).then_some(Notch {
-            left: start as f32,
+            left: (start - shift).max(0.) as f32,
             width: (end - start) as f32,
             height: height as f32,
         })
     }
 
-    pub fn fill_screen(window: &Window) {
+    /// Tout l'écran, ou jusqu'au bord du Dock (en bas ou sur un côté).
+    fn area(screen: &NSScreen, keep_dock: bool) -> NSRect {
+        let mut area = screen.frame();
+        if keep_dock {
+            let free = screen.visibleFrame();
+            area.size.height += area.origin.y - free.origin.y;
+            (area.origin, area.size.width) = (free.origin, free.size.width);
+        }
+        area
+    }
+
+    pub fn fill_screen(window: &Window, keep_dock: bool) {
         let (Some(window), Some(mtm)) = (native(window), MainThreadMarker::new()) else { return };
-        let Some(frame) = window.screen().map(|screen| screen.frame()) else { return };
+        let Some(frame) = window.screen().map(|screen| area(&screen, keep_dock)) else { return };
         if window.frame() == frame {
             return;
         }
@@ -793,6 +812,39 @@ mod mac_screen {
                 window.get(mtm).setFrame_display(frame, true);
             }
         });
+    }
+
+    /// Devant la barre des menus et ses icônes, derrière les menus déroulés.
+    fn above_menu_bar() -> NSWindowLevel {
+        NSMainMenuWindowLevel + 3
+    }
+
+    /// Une autre application passe devant : aucune fenêtre de TitanFox ne doit
+    /// rester au-dessus d'elle.
+    fn lower_when_inactive() {
+        thread_local!(static DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+        if DONE.replace(true) {
+            return;
+        }
+        let block = RcBlock::new(|_| {
+            let Some(mtm) = MainThreadMarker::new() else { return };
+            for window in NSApplication::sharedApplication(mtm).windows() {
+                if window.level() == above_menu_bar() {
+                    window.setLevel(NSNormalWindowLevel);
+                }
+            }
+        });
+        // SAFETY: notification d'AppKit, remise sur le fil principal ; l'observateur
+        // vit autant que TitanFox.
+        let observer = unsafe {
+            NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                Some(NSApplicationDidResignActiveNotification),
+                None,
+                None,
+                &block,
+            )
+        };
+        std::mem::forget(observer);
     }
 
     fn set_menu_bar_hidden(app: &NSApplication, hidden: bool) {
@@ -806,13 +858,42 @@ mod mac_screen {
         }
     }
 
+    /// Barre des menus et Dock d'une fenêtre bord à bord. `None` : elle ne l'est plus.
+    ///
     /// GPUI laisse la barre des menus revenir quand la souris touche le haut
-    /// de l'écran, où sont les onglets : cachée pour de bon (macOS impose
-    /// d'en faire autant du Dock).
-    pub fn hide_menu_bar(hidden: bool) {
+    /// de l'écran, où sont les onglets : cachée pour de bon. macOS impose d'en
+    /// faire autant du Dock ; pour le garder, rien n'est caché, et la fenêtre
+    /// passe devant la barre des menus tant qu'elle a le clavier.
+    pub fn edge_screen(window: &Window, keep_dock: Option<bool>) {
+        let (Some(window), Some(mtm)) = (native(window), MainThreadMarker::new()) else { return };
+        let window = MainThreadBound::new(window, mtm);
+        // Hors de l'événement en cours : la fenêtre au clavier est alors connue.
         DispatchQueue::main().exec_async(move || {
-            if let Some(mtm) = MainThreadMarker::new() {
-                set_menu_bar_hidden(&NSApplication::sharedApplication(mtm), hidden);
+            let Some(mtm) = MainThreadMarker::new() else { return };
+            let (window, app) = (window.get(mtm), NSApplication::sharedApplication(mtm));
+            let mut level = NSNormalWindowLevel;
+            if keep_dock == Some(true) {
+                lower_when_inactive();
+                // Les bulles des extensions ont le clavier, mais lui appartiennent.
+                let front = app.isActive()
+                    && app.keyWindow().is_some_and(|key| {
+                        key == *window || key.parentWindow().is_some_and(|parent| parent == *window) || key.sheetParent().is_some_and(|parent| parent == *window)
+                    });
+                if front {
+                    level = above_menu_bar();
+                    let automatic = NSApplicationPresentationOptions::AutoHideDock | NSApplicationPresentationOptions::AutoHideMenuBar;
+                    let current = app.presentationOptions();
+                    // Ce que GPUI a demandé en entrant dans le mode.
+                    if current.contains(automatic) && !current.contains(NSApplicationPresentationOptions::FullScreen) {
+                        app.setPresentationOptions(NSApplicationPresentationOptions::Default);
+                    }
+                    set_menu_bar_hidden(&app, false);
+                }
+            } else {
+                set_menu_bar_hidden(&app, keep_dock.is_some());
+            }
+            if window.level() != level {
+                window.setLevel(level);
             }
         });
     }
@@ -1092,7 +1173,7 @@ fn parse_battery(text: &str) -> Option<Battery> {
 }
 
 #[cfg(target_os = "macos")]
-pub use mac_screen::{battery, fill_screen, hide_menu_bar, minimize_borderless, notch};
+pub use mac_screen::{battery, edge_screen, fill_screen, minimize_borderless, notch};
 
 #[cfg(not(target_os = "macos"))]
 pub fn notch(_: &Window) -> Option<Notch> {
@@ -1100,10 +1181,10 @@ pub fn notch(_: &Window) -> Option<Notch> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn fill_screen(_: &Window) {}
+pub fn fill_screen(_: &Window, _keep_dock: bool) {}
 
 #[cfg(not(target_os = "macos"))]
-pub fn hide_menu_bar(_hidden: bool) {}
+pub fn edge_screen(_: &Window, _keep_dock: Option<bool>) {}
 
 #[cfg(not(target_os = "macos"))]
 pub fn minimize_borderless(_: &Window) {}

@@ -10,7 +10,7 @@ mkdir -p "$out"
 profile="$(mktemp -d)"
 port=8135
 cat > "$profile/settings.json" <<JSON
-{"mcp_enabled": true, "mcp_port": $port, "mcp_notice": false, "check_updates": false, "addons_auto_update": false, "background_prompt_done": true, "restore_session": false}
+{"mcp_enabled": true, "mcp_port": $port, "mcp_notice": false, "check_updates": false, "addons_auto_update": false, "background_prompt_done": true, "restore_session": false, "edge_dock_asked": true}
 JSON
 failures=0
 check() { if [ "$2" = 0 ]; then echo "ok     $1"; else echo "ÉCHEC  $1"; failures=$((failures + 1)); fi; }
@@ -38,6 +38,16 @@ if CommandLine.arguments.contains("fenetres") {
         let bounds = window[kCGWindowBounds as String] as! [String: Double]
         print(Int(bounds["Width"]!), Int(bounds["Height"]!))
     }
+    exit(0)
+}
+// « dock » : hauteur prise par le Dock ; « niveau » : devant quoi se tient la fenêtre de TitanFox.
+if CommandLine.arguments.contains("dock") {
+    let screen = NSScreen.main!
+    print(Int(screen.visibleFrame.minY - screen.frame.minY))
+    exit(0)
+}
+if CommandLine.arguments.contains("niveau") {
+    print(windows.filter { $0[kCGWindowOwnerName as String] as? String == "TitanFox" }.compactMap { $0[kCGWindowLayer as String] as? Int }.max() ?? -1)
     exit(0)
 }
 let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"
@@ -135,6 +145,36 @@ ready; check "le navigateur reste ouvert" $?
 start --args --app=77
 wait_for 15 full 2; check "rouverte, elle est bord à bord" $?
 pkill -x titanfox; sleep 2
+# Le Dock gardé : la fenêtre s'arrête à son bord, et passe devant la barre des
+# menus tant qu'elle a le clavier.
+python3 -c 'import json,sys; p=sys.argv[1]; s=json.load(open(p)); s.get("settings", s)["edge_keep_dock"]=True; json.dump(s, open(p, "w"))' "$profile/settings.json"
+dock="$("$profile/menus" dock)"
+echo "Dock : $dock points"
+above_dock() { [ "$(state)" = "true ${screen%% *} $(( ${screen##* } - dock ))" ]; }
+level() { [ "$("$profile/menus" niveau)" "$1" 0 ]; }
+start
+wait_for 60 ready
+[ "$dock" -gt 0 ]; check "le Dock est affiché" $?
+wait_for 15 above_dock; check "Dock gardé : la fenêtre s'arrête à son bord ($(state))" $?
+wait_for 8 level -gt; check "elle passe devant la barre des menus ($("$profile/menus" niveau))" $?
+sleep 2; [ "$("$profile/menus" dock)" = "$dock" ]; check "le Dock reste affiché" $?
+screencapture -x "$out/bord-dock.png"
+open -a Finder; sleep 2
+level -eq; check "une autre application n'est pas recouverte ($("$profile/menus" niveau))" $?
+screencapture -x "$out/bord-dock-finder.png"
+osascript -e "tell application \"$app\" to activate"
+wait_for 8 level -gt; check "elle repasse devant la barre des menus" $?
+call shortcut '{"name":"fullscreen"}' > /dev/null
+wait_for 10 covers; check "F11 prend aussi la place du Dock ($(state))" $?
+call shortcut '{"name":"fullscreen"}' > /dev/null
+wait_for 10 above_dock; check "et la rend ($(state))" $?
+sleep 1
+press 58 20
+left() { [ "$(state | cut -d' ' -f1)" = false ]; }
+wait_for 10 left; check "la pastille verte reçoit le clic, là où sont les menus ($(state))" $?
+wait_for 8 level -eq; check "la fenêtre reprend sa place ordinaire" $?
+screencapture -x "$out/bord-dock-sortie.png"
+pkill -x titanfox; sleep 1
 tail -5 "$out/bord.log"
 rm -rf "$profile"
 if [ "$failures" -gt 0 ]; then echo "$failures ÉCHEC(S)"; exit 1; fi
