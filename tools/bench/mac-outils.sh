@@ -48,7 +48,22 @@ address() { tabs "next(t['url'] for t in tabs if t['active'])"; }
 is_at() { [ "$(address)" = "$1" ]; }
 visit() { call navigate "{\"url\": \"$1\"}" > /dev/null; sleep 2; }
 # Touches : code, puis modificateurs (1048576 : ⌘).
-keys() { osascript -l JavaScript -e "ObjC.import('CoreGraphics'); for (const [key, flags] of [$1]) for (const down of [true, false]) { const e = \$.CGEventCreateKeyboardEvent(\$(), key, down); \$.CGEventSetFlags(e, flags); \$.CGEventPost(0, e); delay(0.15); }" > /dev/null; }
+cat > "$profile/touches.swift" <<'SWIFT'
+import CoreGraphics
+import Foundation
+for word in CommandLine.arguments.dropFirst() {
+    let parts = word.split(separator: ",").map { UInt64($0)! }
+    for down in [true, false] {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(parts[0]), keyDown: down)!
+        event.flags = CGEventFlags(rawValue: parts[1])
+        event.post(tap: .cghidEventTap)
+        usleep(120_000)
+    }
+}
+usleep(300_000)
+SWIFT
+swiftc "$profile/touches.swift" -o "$profile/touches"
+keys() { "$profile/touches" "$@"; }
 command=1048576
 press() { # bouton (gauche 1,2 ; droit 3,4), dans la page
   osascript -l JavaScript -e "ObjC.import('CoreGraphics'); const p = { x: 420, y: 420 };
@@ -66,39 +81,42 @@ is_at "$base/recherche.html?q=baie+de+somme"; check $? "un mot-clé cherche avec
 # --- Raccourcis, la page ayant le clavier ---
 visit "$base/article.html"
 press 1 2 0
-keys "[40, $command]"
+echo "page : $(js "[!!window.__titanfoxBridge, !!window.__tfKeys, typeof window.ipc].join()")"
+js "window.vues = []; addEventListener('keydown', (e) => window.vues.push(e.key + '/' + e.metaKey), true); 1" > /dev/null
+keys 40,$command
 wait_for 10 is_at "titanfox://history"; check $? "⌘K, choisi, ouvre l'historique ($(address))"
-keys "[18, $command]"
+is_at "titanfox://history" || echo "page : touches vues $(js "window.vues.join(' ')")"
+keys 18,$command
 wait_for 10 is_at "$base/article.html"; check $? "⌘1 mène au premier onglet ($(address))"
 press 1 2 0
-keys "[19, $command]"
+keys 19,$command
 wait_for 10 is_at "titanfox://history"; check $? "⌘2, depuis la page, au deuxième ($(address))"
-keys "[18, $command]"
+keys 18,$command
 sleep 1
 
 # --- Liste de lecture : clic droit, entrée choisie en tapant son début (macOS
 # ajoute parfois « Services » en bas du menu) ---
 press 3 4 1
 sleep 1
-keys "[37, 0], [34, 0], [15, 0]"
+keys 37,0 34,0 15,0
 sleep 1; screencapture -x "$out/outils-menu.png"
-keys "[36, 0]"
+keys 36,0
 kept() { sqlite3 "$profile/titanfox.db" "SELECT url || ' ' || title FROM reading_list" 2> /dev/null; }
 is_kept() { [ "$(kept)" = "$base/article.html Le sentier des crêtes" ]; }
 wait_for 10 is_kept; check $? "« Lire plus tard », au clic droit, garde la page ($(kept))"
 call open_tab '{"url": "titanfox://reading-list"}' > /dev/null
 sleep 1; screencapture -x "$out/outils-liste-de-lecture.png"
-keys "[18, $command]"
+keys 18,$command
 sleep 1
 
 # --- Enregistrer la page ---
 press 1 2 0
 js "window.garde = (e) => { if (e.key === 's') e.preventDefault(); }; addEventListener('keydown', window.garde); 1" > /dev/null
-keys "[1, $command]"
+keys 1,$command
 sleep 3
 [ -z "$(ls "$saved")" ]; check $? "⌘S gardé par un site qui s'en sert"
 js "removeEventListener('keydown', window.garde); 1" > /dev/null
-keys "[1, $command]"
+keys 1,$command
 archive="$saved/Le sentier des crêtes.webarchive"
 has_archive() { [ -s "$archive" ]; }
 wait_for 20 has_archive; check $? "⌘S enregistre la page complète, sous son titre"

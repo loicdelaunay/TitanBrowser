@@ -29,6 +29,7 @@ mod external;
 mod extensions;
 mod forms;
 mod icons;
+mod messages;
 mod notices;
 mod page_menu;
 mod position;
@@ -1253,24 +1254,8 @@ impl State {
                 title_shared.emit(EngineMsg::TitleChanged { id, title: (!title.is_empty()).then_some(title) });
                 title_shared.ext_tab_changed(id, WKWebExtensionTabChangedProperties::Title);
             })
-            .with_ipc_handler(move |request| {
-                // Mots de passe : avec l'adresse du cadre, donnée par WebKit.
-                if let Some(message) = request.body().strip_prefix(titanfox_pages::passwords::MESSAGE_PREFIX) {
-                    if message.len() <= titanfox_pages::passwords::MAX_MESSAGE {
-                        ipc_emit(EngineMsg::PasswordMessage { id, source: request.uri().to_string(), body: message.into() });
-                    }
-                    return;
-                }
-                let address = request.uri().to_string();
-                if icons::on_message(key, id, &address, request.body())
-                    || notices::on_message(key, id, &address, request.body())
-                    || position::on_message(key, id, &address, request.body())
-                    || page_menu::on_message(&menu_shared, id, request.body())
-                {
-                    return;
-                }
-                on_page_message(&ipc_emit, id, request.body())
-            })
+            // Pour que wry installe `window.ipc` ; `messages` reçoit à sa place.
+            .with_ipc_handler(|_| {})
             .with_new_window_req_handler(move |url, features| {
                 let opener_page = page_url(&features.opener.webview);
                 // Lien vers une autre application : pas d'onglet vide.
@@ -1338,6 +1323,24 @@ impl State {
             controller.addUserScript(&bridge);
             controller.addUserScript(&script);
         }
+        let on_message = move |address: &str, body: &str| {
+            // Mots de passe : avec l'adresse du cadre, donnée par WebKit.
+            if let Some(message) = body.strip_prefix(titanfox_pages::passwords::MESSAGE_PREFIX) {
+                if message.len() <= titanfox_pages::passwords::MAX_MESSAGE {
+                    ipc_emit(EngineMsg::PasswordMessage { id, source: address.to_owned(), body: message.into() });
+                }
+                return;
+            }
+            if icons::on_message(key, id, address, body)
+                || notices::on_message(key, id, address, body)
+                || position::on_message(key, id, address, body)
+                || page_menu::on_message(&menu_shared, id, body)
+            {
+                return;
+            }
+            on_page_message(&ipc_emit, id, body);
+        };
+        messages::attach(&controller, Box::new(on_message), mtm);
         let addon_scripts = self.addon_user_scripts(mtm);
         for script in &addon_scripts {
             // SAFETY: idem.
