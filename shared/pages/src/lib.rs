@@ -9,6 +9,7 @@ pub mod catalog;
 pub mod content_rules;
 pub mod dark;
 pub mod dnr;
+pub mod forms;
 pub mod geolocation;
 pub mod notifications;
 pub mod reader;

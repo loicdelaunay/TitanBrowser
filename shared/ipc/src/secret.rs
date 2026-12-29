@@ -95,5 +95,14 @@ mod tests {
             body: "{\"p\":\"motdepasse-tres-secret\"}".into(),
         };
         assert!(!format!("{page:?}").contains("tres-secret"));
+        let form = crate::ShellMsg::FillForm {
+            id: 1,
+            page: "https://exemple.fr".into(),
+            origin: "https://exemple.fr".into(),
+            frame: None,
+            field: 1,
+            values: "{\"cc-number\":[\"4242424242424242\"]}".into(),
+        };
+        assert!(!format!("{form:?}").contains("4242"));
     }
 }
