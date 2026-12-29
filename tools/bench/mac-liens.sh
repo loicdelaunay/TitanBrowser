@@ -195,9 +195,14 @@ func press(_ code: CGKeyCode, _ text: [UniChar] = []) {
 }
 // Identifiant, tabulation, mot de passe, Entrée.
 for letter in CommandLine.arguments[1].utf16 { press(0, [letter]) }
+usleep(300_000)
 press(48)
+usleep(300_000)
 for letter in CommandLine.arguments[2].utf16 { press(0, [letter]) }
+usleep(300_000)
 press(36)
+// Le programme s'arrête : la dernière frappe doit d'abord être remise.
+usleep(500_000)
 SWIFT
 swiftc "$site/taper.swift" -o "$site/taper"
 # Le clavier va à l'application de devant : TitanFox, quoi qu'il se soit passé avant.

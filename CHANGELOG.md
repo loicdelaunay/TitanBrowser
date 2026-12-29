@@ -5,9 +5,12 @@ page des mises à jour, suivi du détail par sections.
 
 ## 0.5.35 — 2026-12-30
 
-Des profils séparés pour le travail et le personnel, le DNS sécurisé, les vidéos dans une fenêtre flottante ; sur Mac, les notifications des sites et les certificats de votre box ou de votre NAS.
+Des profils séparés pour le travail et le personnel, la capture des pages, le DNS sécurisé, les vidéos dans une fenêtre flottante ; sur Mac, les notifications des sites et les certificats de votre box ou de votre NAS.
 
 ### Nouveautés
+- **Capturer la page**, au clic droit dans une page : « Toute la page », « La page visible » ou « Un élément… », à choisir d'un clic. L'image va dans le presse-papiers ; un aperçu s'affiche en bas à droite, avec « Enregistrer » pour la garder dans les téléchargements. Une très longue page est réduite, puis coupée si besoin.
+- Mac, bord à bord : la disposition des onglets est respectée. Par défaut, les onglets prennent la place de la barre des menus, de part et d'autre de l'encoche, et l'adresse garde sa ligne dessous. Avec la **Barre unique** (Réglages › Onglets), tout tient sur une seule ligne, comme avant.
+- Mac, bord à bord : un **éclair** montre que le Mac est branché, à côté de la batterie.
 - **Profils** (menu ⋮ › Profils) : travail, personnel… Chacun a ses onglets, marque-pages, mots de passe, connexions, extensions et réglages, dans ses propres fenêtres. Une pastille de couleur dit lequel est ouvert.
 - **DNS sécurisé** et **proxy** (Réglages › Confidentialité › Réseau) : votre opérateur ne voit plus le nom des sites que vous ouvrez. Cloudflare, Quad9, FDN, AdGuard, Google ou votre propre service, avec un bouton pour l'essayer. Proxy HTTP ou SOCKS 5, avec des exceptions.
 - **Image dans l'image** : au survol d'une vidéo, un bouton la détache dans une petite fenêtre qui reste devant les autres.
@@ -28,21 +31,10 @@ Des profils séparés pour le travail et le personnel, le DNS sécurisé, les vi
 - **Notifications des sites**, avec votre accord, tant que leur onglet est ouvert.
 
 ### Corrections
+- Mac et Android : les **sites protégés par mot de passe** (« htaccess ») demandent l'identifiant et le mot de passe, au lieu d'afficher directement leur page de refus. Le site qui les demande est indiqué, et TitanFox prévient si la connexion n'est pas chiffrée. Les fichiers de ces sites se téléchargent aussi.
 - Mac : ⌘1 à ⌘9, depuis une page, mènent au bon onglet. L'historique est ⌘Y, dans les pages comme dans l'interface.
 - Mac : après un changement de réglage (mode sombre, bloqueur, addons…), les pages suivantes perdaient les scripts de TitanFox, donc le mode sombre, les raccourcis et le choix d'un élément. Ils restent en place.
 - **Addons** : leur code reste cantonné aux sites qu'ils annoncent, et une page ne peut plus parler à leur place.
-
-## 0.5.34 — 2026-12-29
-
-Clic droit dans une page : « Capturer la page » copie la page entière, sa partie visible ou un seul élément.
-
-### Nouveautés
-- **Capturer la page**, au clic droit dans une page : « Toute la page », « La page visible » ou « Un élément… », à choisir d'un clic. L'image va dans le presse-papiers ; un aperçu s'affiche en bas à droite, avec « Enregistrer » pour la garder dans les téléchargements. Une très longue page est réduite, puis coupée si besoin.
-- Mac, bord à bord : la disposition des onglets est respectée. Par défaut, les onglets prennent la place de la barre des menus, de part et d'autre de l'encoche, et l'adresse garde sa ligne dessous. Avec la **Barre unique** (Réglages › Onglets), tout tient sur une seule ligne, comme avant.
-- Mac, bord à bord : un **éclair** montre que le Mac est branché, à côté de la batterie.
-
-### Corrections
-- Mac et Android : les **sites protégés par mot de passe** (« htaccess ») demandent l'identifiant et le mot de passe, au lieu d'afficher directement leur page de refus. Le site qui les demande est indiqué, et TitanFox prévient si la connexion n'est pas chiffrée. Les fichiers de ces sites se téléchargent aussi.
 
 ## 0.5.33 — 2026-12-29
 
