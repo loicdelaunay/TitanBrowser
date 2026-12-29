@@ -85,6 +85,7 @@ pub static ACTIONS: &[Action] = &[
     action(PAGE, "zoom_reset", "Taille d'origine de la page", Shortcut::ZoomReset, &["ctrl-0"], &["cmd-0"]),
     action(PAGE, "print", "Imprimer", Shortcut::Print, &["ctrl-p"], &["cmd-p"]),
     action(PAGE, "reader_mode", "Mode lecture", Shortcut::ReaderMode, &["f9"], &["f9"]),
+    action(PAGE, "read_aloud", "Lire la page à voix haute", Shortcut::ReadAloud, &[], &[]),
     action(LIBRARY, "toggle_bookmark", "Ajouter la page aux favoris", Shortcut::ToggleBookmark, &["ctrl-d"], &["cmd-d"]),
     action(LIBRARY, "show_bookmarks", "Tous les marque-pages", Shortcut::ShowBookmarks, &["ctrl-shift-o"], &["shift-cmd-o"]),
     action(LIBRARY, "toggle_bookmarks_bar", "Afficher ou masquer la barre de favoris", Shortcut::ToggleBookmarksBar, &["ctrl-shift-b"], &["shift-cmd-b"]),

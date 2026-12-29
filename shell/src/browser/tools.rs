@@ -27,6 +27,8 @@ pub(super) enum Pending {
     Find,
     /// Mode lecture.
     Reader(super::reader::Query),
+    /// Lecture à voix haute de l'onglet.
+    Aloud(TabId),
     /// État de la page, pour les logs de l'onglet.
     DevLog(TabId),
     /// Tâche qui attend la réponse (capture de la page).
@@ -98,6 +100,7 @@ impl Browser {
             Some(Pending::Inspector(query)) => self.on_inspector_result(query, result, cx),
             Some(Pending::Find) => self.on_find_result(result, cx),
             Some(Pending::Reader(query)) => self.on_reader_result(query, result, cx),
+            Some(Pending::Aloud(id)) => self.on_aloud_result(id, result, cx),
             Some(Pending::DevLog(id)) => self.finish_tab_log(id, Some(result.unwrap_or_else(|error| error)), cx),
             Some(Pending::Answer(sender)) => drop(sender.send(result)),
             None => {},
@@ -114,7 +117,7 @@ impl Browser {
                         dialog.fail(reason.to_owned());
                     }
                 },
-                Pending::Inspector(_) | Pending::Find | Pending::Reader(_) | Pending::DevLog(_) | Pending::Answer(_) => {},
+                Pending::Inspector(_) | Pending::Find | Pending::Reader(_) | Pending::Aloud(_) | Pending::DevLog(_) | Pending::Answer(_) => {},
             }
         }
         cx.notify();

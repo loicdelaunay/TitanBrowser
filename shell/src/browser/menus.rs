@@ -246,6 +246,7 @@ impl Browser {
         let is_web = tab.is_web();
         let mut entries: Vec<MenuEntry> = vec![self.translate_menu_item().into()];
         entries.extend(self.reader_menu_item());
+        entries.push(self.aloud_menu_item());
         if is_web && is_web_url(&tab.url) && self.mode == Mode::Main {
             entries.push(MenuItem::new("Installer cette application…", |this, window, cx| this.start_install(window, cx)).icon(Icon::Install).into());
         }

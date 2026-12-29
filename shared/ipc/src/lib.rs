@@ -822,6 +822,8 @@ pub enum Shortcut {
     /// Garde la page affichée dans la liste de lecture.
     ReadLater,
     ShowReadingList,
+    /// Lit la page à voix haute, ou arrête.
+    ReadAloud,
 }
 
 /// Messages du moteur vers le shell.

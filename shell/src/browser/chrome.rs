@@ -310,6 +310,7 @@ impl Browser {
         layers.extend(self.render_edge_prompt(window, cx));
         layers.extend(self.render_popup_notice(window, cx));
         layers.extend(self.render_capture(window, cx));
+        layers.extend(self.render_aloud(window, cx));
         layers.extend(self.render_toast(window, cx));
         layers.extend(self.render_password_layers(window, cx));
         layers.extend(self.render_form_layers(window, cx));

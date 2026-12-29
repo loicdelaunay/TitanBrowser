@@ -232,6 +232,12 @@ Cinq modes mémorisés par nom d'hôte (`SiteDarkRule` dans `settings.json`) :
 - Réglages : `settings.json`, clé `reader`, synchronisée entre ordinateurs. Android garde les siens (`reader…` de `AppSettings`), propres à l'appareil.
 - Essai : `cargo run -q -p titanfox-pages --example lecture > scripts.json && node shared/pages/tests/lecture.mjs scripts.json` (Chromium, politique de sécurité stricte).
 
+### Lecture à voix haute (`shared/pages/src/aloud.rs`, `shell/src/browser/aloud.rs`)
+- `speechSynthesis` du moteur, une phrase à la fois (`aloud.js`), sur l'article extrait par le mode lecture ou, à défaut, sur le contenu visible de la page. La pause arrête la phrase et la reprend à son début : celle des moteurs est peu fiable avec les voix en ligne.
+- La barre est dessinée par TitanFox ; la page répond par le canal du mode lecture (`EngineMsg::ReaderMessage`), avec un jeton propre à la lecture. Lancement par `Runtime.evaluate` et `userGesture` sous WebView2, qui ne laisse sinon parler qu'une page déjà cliquée.
+- Phrase surlignée par `CSS.highlights` dans la vue de lecture (à défaut, son paragraphe). L'onglet lu reste éveillé.
+- Essais : ceux du mode lecture (`lecture.mjs`), avec des voix simulées.
+
 ### Performances (`PerformanceConfig`)
 - Mode basse mémoire WebView2 (`COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW`).
 - Suspension native des onglets en arrière-plan (`TrySuspend` / `Resume`, jamais pour une page dont une fenêtre ouverte est encore affichée, qui joue du son ou à garder éveillé : `ShellMsg::SetKeepAwake`), redemandée chaque minute par le shell (`SuspendBackgroundTabs`) pour les onglets ouverts en arrière-plan ou dont le son s'est arrêté. macOS (WebKit, sans suspension) : vidéos et sons inaudibles des onglets d'arrière-plan mis en pause, repris au retour.

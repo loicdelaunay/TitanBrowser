@@ -1,6 +1,7 @@
 //! Une fenêtre de TitanFox : le navigateur, ou une application web
 //! installée. Onglets, navigation, liaison avec le moteur.
 
+mod aloud;
 mod bookmark_editor;
 mod bookmarks_bar;
 pub(crate) mod chrome;
@@ -718,6 +719,8 @@ pub struct Browser {
     edge: edge::Edge,
     page_capture: page_capture::PageCapture,
     toast: toast::Toast,
+    /// Lecture à voix haute.
+    aloud: aloud::Aloud,
     /// Réglages › Recherche : moteur en cours d'édition.
     engine_form: Option<search_settings::EngineForm>,
     /// Réglages › Raccourcis : combinaison en cours de frappe.
@@ -1079,6 +1082,7 @@ impl Browser {
             edge: edge::Edge::default(),
             page_capture: page_capture::PageCapture::default(),
             toast: toast::Toast::default(),
+            aloud: aloud::Aloud::default(),
             engine_form: None,
             recording: None,
             dev_log: dev_log::DevLog::default(),
@@ -1781,7 +1785,7 @@ impl Browser {
         if muted {
             self.send(ShellMsg::SetMuted { id, muted });
         }
-        if self.tabs[index].keep_awake || self.addon_keeps_awake(&self.tabs[index].url) || self.is_driven(id) {
+        if self.tabs[index].keep_awake || self.addon_keeps_awake(&self.tabs[index].url) || self.is_driven(id) || self.is_read_aloud(id) {
             self.send_keep_awake(index);
         }
     }
@@ -2416,6 +2420,7 @@ impl Browser {
             Shortcut::ShowDownloads => self.show_downloads(window, cx),
             Shortcut::ReaderMode => self.toggle_reader(window, cx),
             Shortcut::Quit => self.quit(cx),
+            Shortcut::ReadAloud => self.toggle_read_aloud(cx),
             Shortcut::ReadLater => self.read_active_page_later(cx),
             Shortcut::ShowReadingList => self.show_page(InternalPage::ReadingList, window, cx),
         }

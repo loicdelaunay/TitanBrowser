@@ -571,6 +571,8 @@ pub struct Settings {
     pub history_retention_days: u32,
     /// Mode lecture : présentation, sites toujours ouverts ainsi.
     pub reader: ReaderSettings,
+    /// Lecture à voix haute : vitesse et voix, propres à cet appareil.
+    pub read_aloud: titanfox_pages::aloud::AloudSettings,
     /// Traduction des pages, faite sur l'ordinateur.
     pub translate: TranslateSettings,
     /// Gestionnaire de mots de passe (le coffre est à part, chiffré).
@@ -709,6 +711,7 @@ impl Default for Settings {
             sync: SyncSettings::default(),
             history_retention_days: crate::store::DEFAULT_HISTORY_RETENTION_DAYS,
             reader: ReaderSettings::default(),
+            read_aloud: Default::default(),
             translate: TranslateSettings::default(),
             passwords: crate::passwords::PasswordSettings::default(),
             network: crate::network::NetworkSettings::default(),

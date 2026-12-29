@@ -76,6 +76,9 @@ impl Browser {
     pub(super) fn reader_on_load_state(&mut self, id: TabId, state: LoadState, cx: &mut Context<Self>) {
         let Some(index) = self.index_of(id) else { return };
         let page = page_key(&self.tabs[index].url);
+        if state != LoadState::Started {
+            self.aloud_on_load(id);
+        }
         match state {
             LoadState::Started => {
                 let known: Vec<TabId> = self.tabs.iter().map(|tab| tab.id).collect();
@@ -107,6 +110,7 @@ impl Browser {
         }
         let serial = self.reset_reader(id, page);
         self.check_reader(id, serial, &SAME_DOCUMENT, cx);
+        self.aloud_on_new_page(id, cx);
     }
 
     /// Demande à la page, après chacun des `delays` (en ms), si c'est un article.
@@ -228,6 +232,10 @@ impl Browser {
 
     /// Message de la vue de lecture de l'onglet `id`.
     pub(super) fn on_reader_message(&mut self, id: TabId, body: &str, cx: &mut Context<Self>) {
+        // Même canal pour la lecture à voix haute, avec son propre jeton.
+        if self.on_aloud_message(id, body, cx) {
+            return;
+        }
         let Some(tab) = self.reader.tabs.get_mut(&id) else { return };
         match pages::parse_message(body, &tab.token) {
             Some(ReaderMessage::Look(look)) => self.set_reader_look(look, cx),
@@ -243,6 +251,7 @@ impl Browser {
             },
             // L'impression vise l'onglet affiché.
             Some(ReaderMessage::Print(_)) if self.index_of(id) == Some(self.active) => self.print(cx),
+            Some(ReaderMessage::Speak(_)) => self.start_aloud(id, cx),
             Some(ReaderMessage::Print(_)) | None => {},
         }
     }

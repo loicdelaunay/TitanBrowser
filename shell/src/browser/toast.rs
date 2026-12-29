@@ -80,7 +80,7 @@ impl Browser {
         Some(
             deferred(
                 anchored()
-                    .position(point(size.width / 2., size.height - sp(24.)))
+                    .position(point(size.width / 2., size.height - sp(24. + self.aloud_height())))
                     .anchor(Anchor::BottomCenter)
                     .snap_to_window_with_margin(px(8.))
                     .child(card),

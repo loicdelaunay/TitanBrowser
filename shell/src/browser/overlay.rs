@@ -201,6 +201,8 @@ pub(super) enum OverlayKind {
     Translate,
     /// Nom et dossier d'un favori, à son ajout ou pour le modifier.
     BookmarkEditor,
+    /// Vitesse ou voix de la lecture à voix haute.
+    Aloud(super::aloud::AloudMenu),
 }
 
 /// Famille de panneau : un second clic sur le bouton qui l'a ouvert le ferme.
@@ -215,6 +217,7 @@ pub(super) enum Tag {
     Other,
     Translate,
     BookmarkEditor,
+    Aloud,
 }
 
 impl OverlayKind {
@@ -228,6 +231,7 @@ impl OverlayKind {
             Self::Windows => Tag::Windows,
             Self::Translate => Tag::Translate,
             Self::BookmarkEditor => Tag::BookmarkEditor,
+            Self::Aloud(_) => Tag::Aloud,
             _ => Tag::Other,
         }
     }
@@ -320,6 +324,7 @@ impl Browser {
             self.popup_notice_rect.get(),
             self.page_capture.rect.get(),
             self.toast.rect.get(),
+            self.aloud.rect.get(),
             self.edge.prompt_rect.get(),
             self.split_gap(),
             self.passwords.popup_rect.get(),
@@ -428,6 +433,7 @@ impl Browser {
             OverlayKind::Windows => self.windows_menu(window, cx),
             OverlayKind::ExtensionItem(id) => self.extension_item_menu(id.clone()),
             OverlayKind::SidePanelItem(id) => self.side_panel_item_menu(*id),
+            OverlayKind::Aloud(menu) => self.aloud_menu(*menu),
             OverlayKind::AppWindow { confirm } => {
                 let (confirm, position) = (*confirm, overlay.position);
                 self.app_window_menu(confirm, position)
