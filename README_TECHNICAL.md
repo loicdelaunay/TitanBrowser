@@ -194,6 +194,9 @@ La couleur du site actif teinte légèrement, d'une couleur unie, le cadre de la
 ### Entrées de TitanFox dans le menu des pages
 - Le menu est celui du moteur, complété par `webview/src/app/page_menu.rs` et `shell/src/webkit/page_menu.rs` ; le choix revient par `EngineMsg::PageCommand`. WebKit ne dit pas quel lien est visé : `page_bridge.js` l'annonce au clic droit (`__tf_menu:`), juste avant l'ouverture du menu.
 
+### Essais des fonctions du quotidien
+- `tools/bench/onglets.mjs <exe> outils` (Windows) et `tools/bench/mac-outils.sh` (Mac) : moteurs ajoutés, raccourcis changés, liste de lecture, enregistrement et voix, avec de vraies frappes et de vrais clics droits.
+
 ### Moteurs de recherche (`shell/src/search_engines.rs`)
 - `search_engine` reste le dernier moteur intégré choisi ; les moteurs ajoutés, le choix de l'un d'eux par défaut et les mots-clés sont à part (`custom_search`), ignorés sans dommage par une version plus ancienne.
 - `Engines::pick` lit « mot-clé texte » ; `omnibox::resolve` et les suggestions passent par lui. Adresse vérifiée à l'ajout et à chaque lecture : `https`, ou `http` sur le réseau local, et `%s` hors du nom du site.

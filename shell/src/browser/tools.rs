@@ -513,6 +513,10 @@ impl Browser {
                 let name = args.get("name").cloned().ok_or("paramètre « name » manquant")?;
                 let shortcut: titanfox_ipc::Shortcut =
                     serde_json::from_value(name).map_err(|error| format!("raccourci inconnu : {error}"))?;
+                // Un assistant ne ferme pas le navigateur de l'utilisateur.
+                if shortcut == titanfox_ipc::Shortcut::Quit {
+                    return Err("ce raccourci est réservé à l'utilisateur".into());
+                }
                 self.on_shortcut(shortcut, window, cx);
             },
             _ => return Err(format!("outil inconnu : {tool}")),
