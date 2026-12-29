@@ -158,7 +158,7 @@ De petits modules propres à TitanFox, à installer depuis *Réglages › Addons
 | [**Twitch**](addons/twitch/README.md) | Points de chaîne récupérés, emotes 7TV, BTTV et FFZ, chat réglable, son des publicités coupé |
 | [**GitHub**](addons/github/README.md) | État des compilations dans l'onglet, gros fichiers repliés, pages larges |
 
-Écrire le sien prend quelques lignes : [guide](addons/README.md), et [référence à donner à une IA](addons/README-IA.md). Les **extensions du Chrome Web Store** s'installent aussi (Bitwarden, uBlock Origin Lite…), sous Windows et sur Mac.
+Écrire le sien prend quelques lignes : [guide](addons/README.md), et [référence à donner à une IA](addons/README-IA.md). Les **extensions du Chrome Web Store** s'installent aussi (Bitwarden, uBlock Origin Lite…), sous Windows et sur Mac ; les **scripts utilisateur** de Greasemonkey et Tampermonkey, partout.
 
 <sub>Captures prises sur des pages d'essai. Le téléchargement demande yt-dlp et ffmpeg, que TitanFox installe à la première utilisation, sur ordinateur. Ne téléchargez que ce que vous avez le droit de garder.</sub>
 
@@ -249,6 +249,8 @@ De petits modules propres à TitanFox, à installer depuis *Réglages › Addons
 - **Pliables** : une disposition par posture, avec des réglages distincts en navigation privée.
 - **À portée de pouce** : adresse et onglets en bas, à gauche ou à droite.
 - **Comme sur ordinateur** : même bloqueur, même mode sombre, mêmes addons, torrents et synchronisation.
+- **Mots de passe** : enregistrés avec votre accord, remplis au toucher, chiffrés par le téléphone et, si vous le voulez, partagés avec vos ordinateurs.
+- **Capturer la page** entière, visible, ou un seul élément ; **notifications des sites**, tant que leur onglet est ouvert ; **scripts utilisateur** (`.user.js`).
 - **Mode lecture**, par article ou pour tout un site.
 
 <sub>Écrans des tests de l'application : les pages y sont fictives. Android 12 et plus.</sub>
