@@ -9,17 +9,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        essai: [bord, bord2, extensions]
+        include:
+          - { essai: niveaux, script: niveaux, os: macos-26 }
+          - { essai: gmail-connexion, script: gmail, os: macos-26, depart: "https://accounts.google.com/ServiceLogin?service=mail" }
+          - { essai: gmail-accueil, script: gmail, os: macos-26, depart: "https://workspace.google.com/intl/fr/gmail/" }
+          - { essai: gmail-direct, script: gmail, os: macos-26, depart: "https://accounts.google.com/signup" }
     name: finale ${{ matrix.essai }}
-    runs-on: macos-26
-    timeout-minutes: 15
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
     env:
       GH_TOKEN: ${{ github.token }}
+      DEPART: ${{ matrix.depart }}
     steps:
       - uses: actions/checkout@v4
-      - run: gh run download 52401865355 -n TitanFox-macos-test -D z && mv z/*.zip app.zip && ditto -x -k app.zip dist
-      - run: |
-          E=${{ matrix.essai }}; bash tools/bench/mac-${E%2}.sh "$(find "$PWD/dist" -maxdepth 2 -name TitanFox.app | head -1)" captures
+      - run: gh release download v0.5.31 -p TitanFox-macos-arm64.zip -O app.zip && ditto -x -k app.zip dist
+      - run: bash sonde/${{ matrix.script }}.sh "$(find "$PWD/dist" -maxdepth 2 -name TitanFox.app | head -1)" captures
       - uses: actions/upload-artifact@v4
         if: always()
         with:
