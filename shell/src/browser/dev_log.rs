@@ -30,7 +30,8 @@ const PREFIX: &str = "dev:";
 
 /// Erreurs de la page : exceptions, console, ressources refusées ou absentes.
 const PAGE_SCRIPT: &str = r#"(() => {
-  if (window.__titanfoxDev) return;
+  // Pas dans les cadres : un captcha y refuserait une console retouchée.
+  if (window.top !== window || window.__titanfoxDev) return;
   Object.defineProperty(window, '__titanfoxDev', { value: true });
   let left = 150;
   const say = (kind, text) => {

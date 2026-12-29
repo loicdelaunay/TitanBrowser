@@ -248,6 +248,15 @@ pub fn build_live_update_script(privacy: &PrivacyConfig, performance: &Performan
 }
 
 const RUNTIME_JS: &str = r#"(() => {
+  // Contrôles anti-robot (captcha) : ils refusent un navigateur retouché. Rien
+  // de TitanFox n'entre dans leurs cadres, ni protection ni mode sombre.
+  const captchas = ['hcaptcha.com', 'recaptcha.net', 'challenges.cloudflare.com', 'arkoselabs.com', 'funcaptcha.com',
+    'captcha-delivery.com', 'geetest.com', 'friendlycaptcha.com', 'awswaf.com'];
+  if (captchas.some((h) => location.hostname === h || location.hostname.endsWith('.' + h)) ||
+      (/(^|\.)google\.[a-z.]+$/.test(location.hostname) && location.pathname.startsWith('/recaptcha/'))) {
+    try { delete window.__TF_INITIAL_STATE__; } catch (_) {}
+    return;
+  }
   if (window.__titanfoxRuntimeInstalled) {
     if (typeof window.__tfApplyState === 'function' && window.__TF_INITIAL_STATE__) {
       window.__tfApplyState(window.__TF_INITIAL_STATE__);
@@ -345,13 +354,20 @@ const RUNTIME_JS: &str = r#"(() => {
           return origToDataURL.apply(this, arguments);
         };
 
-        // WebGL vendor / renderer masking
+        // Carte graphique : la plus courante du système annoncé, jamais celle
+        // d'un autre (Direct3D sur un Mac trahirait la retouche). Le moteur de
+        // Safari répond déjà « Apple GPU » sur tous les Mac.
+        const agent = navigator.userAgent;
+        const gpu = !/Chrome\//.test(agent) ? null
+          : /Windows/.test(agent) ? ['Google Inc. (Intel)', 'ANGLE (Intel, Intel(R) UHD Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)']
+          : /Macintosh/.test(agent) ? ['Google Inc. (Apple)', 'ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)']
+          : null;
         const patchWebGL = (Proto) => {
-          if (!Proto || !Proto.prototype || !Proto.prototype.getParameter) return;
+          if (!gpu || !Proto || !Proto.prototype || !Proto.prototype.getParameter) return;
           const orig = Proto.prototype.getParameter;
           Proto.prototype.getParameter = function(param) {
-            if (param === 0x9245) return 'Google Inc. (Generic)';
-            if (param === 0x9246) return strict ? 'ANGLE (Generic GPU Direct3D11)' : 'ANGLE (Direct3D11 vs_5_0 ps_5_0)';
+            if (param === 0x9245) return gpu[0];
+            if (param === 0x9246) return gpu[1];
             return orig.call(this, param);
           };
         };
@@ -1462,6 +1478,9 @@ mod tests {
         assert!(script.contains("\"exempt_hosts\":[\"x.com\"]"));
         assert!(script.contains("accounts.google.com"));
         assert!(script.contains("fingerprintSafe"));
+        // Captchas : sortie avant toute retouche.
+        let captcha = script.find("'hcaptcha.com'").unwrap();
+        assert!(captcha < script.find("__titanfoxRuntimeInstalled").unwrap());
     }
 
     #[test]
