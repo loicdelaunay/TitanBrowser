@@ -34,6 +34,7 @@ Des profils séparés pour le travail et le personnel, la capture des pages, le 
 - Mac et Android : les **sites protégés par mot de passe** (« htaccess ») demandent l'identifiant et le mot de passe, au lieu d'afficher directement leur page de refus. Le site qui les demande est indiqué, et TitanFox prévient si la connexion n'est pas chiffrée. Les fichiers de ces sites se téléchargent aussi.
 - Mac : ⌘1 à ⌘9, depuis une page, mènent au bon onglet. L'historique est ⌘Y, dans les pages comme dans l'interface.
 - Mac : après un changement de réglage (mode sombre, bloqueur, addons…), les pages suivantes perdaient les scripts de TitanFox, donc le mode sombre, les raccourcis et le choix d'un élément. Ils restent en place.
+- Mac : les raccourcis et le choix d'un élément marchent aussi dans une page ouverte depuis l'ordinateur (fichier local).
 - Windows : rouvrir la même page dans un onglet ne lui fait plus perdre son titre.
 - **Addons** : leur code reste cantonné aux sites qu'ils annoncent, et une page ne peut plus parler à leur place.
 

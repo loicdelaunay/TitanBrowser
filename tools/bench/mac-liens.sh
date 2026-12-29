@@ -205,14 +205,12 @@ press(36)
 usleep(500_000)
 SWIFT
 swiftc "$site/taper.swift" -o "$site/taper"
-# Le clavier va à l'application de devant : TitanFox, quoi qu'il se soit passé avant.
-front() { osascript -l JavaScript -e "ObjC.import('AppKit'); \$.NSRunningApplication.runningApplicationsWithBundleIdentifier('io.github.loicdelaunay.titanfox').objectAtIndex(0).activateWithOptions(3)" > /dev/null; sleep 1; }
 open -a "$app" "$base/prive.html"
 sleep 4; screencapture -x "$out/identifiants.png"
-front; "$site/taper" renard faux
+"$site/taper" renard faux
 sleep 3; screencapture -x "$out/identifiants-refuses.png"
 if shown "Prive ouvert"; then check "un mauvais mot de passe est refusé" 1; else check "un mauvais mot de passe est refusé" 0; fi
-front; "$site/taper" renard "terrier é"
+"$site/taper" renard "terrier é"
 wait_for 20 shown "Prive ouvert"; check "le site protégé s'ouvre avec le bon" $?
 open -a "$app" "$base/prive.csv"
 
