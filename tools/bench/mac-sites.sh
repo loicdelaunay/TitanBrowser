@@ -148,6 +148,10 @@ js "etat = 'rien'; b.onclick = () => navigator.mediaDevices.getDisplayMedia({ vi
 click 300 400
 sleep 3; shot partage; sleep 5; shot partage-ensuite
 echo "page : partage d'écran → $(js 'window.etat')"
+# Le sélecteur de macOS couvre tout l'écran, même une fois TitanFox fermé : il
+# prendrait les clics et les touches des essais suivants.
+osascript -l JavaScript -e "ObjC.import('CoreGraphics'); for (const down of [true, false]) { \$.CGEventPost(0, \$.CGEventCreateKeyboardEvent(\$(), 53, down)); delay(0.1); }" > /dev/null
+sleep 2; shot partage-ferme
 call navigate '{"url": "http://localhost:8125/"}' > /dev/null; sleep 2
 js "etat = 'rien'; b.onclick = () => navigator.credentials.create({ publicKey: { challenge: new Uint8Array(16), rp: { name: 'Essai' }, user: { id: new Uint8Array(8), name: 'a', displayName: 'a' }, pubKeyCredParams: [{ type: 'public-key', alg: -7 }] } }).then(() => { etat = 'passkey créée' }, (e) => { etat = 'erreur ' + e.name + ' ' + e.message }); 1" > /dev/null
 click 300 400
@@ -180,12 +184,14 @@ port=8138; profile="$main"
 
 pkill -x titanfox; sleep 2
 # DNS chiffré : avec un vrai service, puis avec un service qui n'existe pas (rien
-# ne doit alors s'ouvrir, sinon les pages ne passent pas par le relais).
+# ne doit alors s'ouvrir, sinon les pages ne passent pas par le relais). Une autre
+# adresse à chaque fois : la première resterait lisible depuis le cache.
 for doh in https://cloudflare-dns.com/dns-query https://127.0.0.1:9/dns-query; do
   echo "{\"mcp_enabled\": true, \"mcp_port\": $port, \"mcp_notice\": false, \"check_updates\": false, \"addons_auto_update\": false, \"background_prompt_done\": true, \"edge_prompt_done\": true, \"restore_session\": false, \"network\": {\"dns\": \"strict\", \"doh_url\": \"$doh\"}}" > "$profile/settings.json"
   open -n -a "$app" --stdout "$out/dns.log" --stderr "$out/dns.log" --env "TITANFOX_PROFILE_DIR=$profile" --args "http://127.0.0.1:8125/"
   wait_for 60 titled Sites
-  call navigate '{"url": "https://example.com/"}' > /dev/null
+  if [ "$doh" = https://127.0.0.1:9/dns-query ]; then page=https://www.example.org/; else page=https://example.com/; fi
+  call navigate "{\"url\": \"$page\"}" > /dev/null
   if [ "$doh" = https://cloudflare-dns.com/dns-query ]; then
     wait_for 20 titled "Example Domain"; check $? "les pages s'ouvrent avec le DNS chiffré"
   else

@@ -444,7 +444,12 @@ def user_script_installed():
     assert find("localhost/script", seen) and find("Renard", seen), "sites ou auteur absents"
     shot("script-utilisateur")
     tap_exact("Installer")
-    wait("Script du terrier 1.0", 20)
+    # Le message ne reste que quelques secondes : l'émulateur, s'il rame, le
+    # manque. Ce sont les visites qui prouvent que le script est là.
+    try:
+        wait("Script du terrier 1.0", 12)
+    except AssertionError:
+        print("       message d'installation non vu", flush=True)
     for visit in (1, 2):
         open_url(f"{SECURE}/script?{visit}")
         wait(f"Script actif, visite {visit}")

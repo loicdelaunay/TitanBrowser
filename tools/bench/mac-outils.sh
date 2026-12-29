@@ -102,9 +102,9 @@ sleep 1
 
 # --- Touches ⌘ que TitanFox n'utilise pas : la page d'abord, puis le menu Édition ---
 press 1 2 0
-js "window.vues = []; addEventListener('keydown', (e) => { if (e.metaKey && e.key === 'b') { e.preventDefault(); window.vues.push('b'); } }); getSelection().selectAllChildren(document.querySelector('h1')); 1" > /dev/null
+js "window.gras = []; addEventListener('keydown', (e) => { if (e.metaKey && e.key === 'b') { e.preventDefault(); window.gras.push('b'); } }); getSelection().selectAllChildren(document.querySelector('h1')); 1" > /dev/null
 keys 11,$command
-[ "$(js "window.vues.join()")" = b ]; check $? "⌘B arrive une fois à la page ($(js "window.vues.join()"))"
+[ "$(js "window.gras.join()")" = b ]; check $? "⌘B arrive une fois à la page ($(js "window.gras.join()"))"
 printf vide | pbcopy
 keys 8,$command
 copied() { [ "$(pbpaste)" = "Le sentier des crêtes rouvre" ]; }
