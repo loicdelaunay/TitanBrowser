@@ -159,8 +159,14 @@ impl Browser {
     }
 
     pub(super) fn send_addons(&self) {
-        let Some(registry) = &self.addons.registry else { return };
-        self.send(ShellMsg::SetAddons { scripts: registry.scripts(), live: registry.live_script() });
+        let (mut scripts, live) = match &self.addons.registry {
+            Some(registry) => (registry.scripts(), registry.live_script()),
+            None => Default::default(),
+        };
+        if self.settings().developer_mode {
+            scripts.insert(0, super::dev_log::page_script());
+        }
+        self.send(ShellMsg::SetAddons { scripts, live });
     }
 
     /// Règles de blocage des addons actifs.
@@ -187,6 +193,9 @@ impl Browser {
 
     /// Message d'un addon depuis la page de l'onglet `id`.
     pub(super) fn on_addon_message(&mut self, id: TabId, body: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dev_page_message(id, body) {
+            return;
+        }
         let (Some(index), Some(registry)) = (self.index_of(id), self.addons.registry.clone()) else { return };
         let url = self.tabs[index].url.clone();
         match registry.handle(&url, body, &storage(&self.profile.data_dir)) {

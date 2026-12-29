@@ -10,9 +10,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { essai: n26a, script: niveaux, os: macos-26 }
-          - { essai: n26b, script: niveaux, os: macos-26 }
-          - { essai: n15, script: niveaux, os: macos-15 }
+          - { essai: m15, script: niveaux, os: macos-15 }
+          - { essai: m14, script: niveaux, os: macos-14 }
+          - { essai: m15i, script: niveaux, os: macos-15-intel }
+          - { essai: m26i, script: niveaux, os: macos-26-intel }
+          - { essai: mlat, script: niveaux, os: macos-latest }
     name: finale ${{ matrix.essai }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12

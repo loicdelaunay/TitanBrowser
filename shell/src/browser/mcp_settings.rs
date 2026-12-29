@@ -338,7 +338,7 @@ impl Browser {
             ],
             advanced: vec![],
         };
-        vec![mcp, debugging]
+        vec![self.dev_block(theme, cx), mcp, debugging]
     }
 }
 

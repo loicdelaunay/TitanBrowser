@@ -571,6 +571,22 @@ mod imp {
 mod imp {
     use super::*;
 
+    /// Mode économie d'énergie de macOS, ou Mac débranché.
+    #[cfg(target_os = "macos")]
+    pub fn power_saving() -> Option<super::PowerSaving> {
+        #[link(name = "IOKit", kind = "framework")]
+        unsafe extern "C" {
+            /// Secondes restantes ; -1 : pas encore estimé, -2 : sur secteur.
+            fn IOPSGetTimeRemainingEstimate() -> f64;
+        }
+        if objc2_foundation::NSProcessInfo::processInfo().isLowPowerModeEnabled() {
+            return Some(super::PowerSaving::EnergySaver);
+        }
+        // SAFETY: simple lecture, sans argument.
+        (unsafe { IOPSGetTimeRemainingEstimate() } != -2.0).then_some(super::PowerSaving::Battery)
+    }
+
+    #[cfg(not(target_os = "macos"))]
     pub fn power_saving() -> Option<super::PowerSaving> {
         None
     }
@@ -1197,17 +1213,42 @@ pub fn battery() -> Option<Battery> {
 
 /// Raison d'économiser la mémoire et l'énergie.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub enum PowerSaving {
     /// Ordinateur sur batterie.
     Battery,
-    /// Économiseur d'énergie de Windows actif.
+    /// Économiseur d'énergie de Windows, mode économie d'énergie de macOS.
     EnergySaver,
 }
 
 /// Sur batterie ou en économie d'énergie (`None` : sur secteur, ou inconnu).
+///
+/// `TITANFOX_ENERGIE=batterie` ou `economie` simule cet état (essais).
 pub fn power_saving() -> Option<PowerSaving> {
-    imp::power_saving()
+    match std::env::var("TITANFOX_ENERGIE").as_deref() {
+        Ok("batterie") => Some(PowerSaving::Battery),
+        Ok("economie") => Some(PowerSaving::EnergySaver),
+        Ok("secteur") => None,
+        _ => imp::power_saving(),
+    }
+}
+
+/// Version du système (« 26.1 », « 26200 »), pour les rapports.
+pub fn os_version() -> String {
+    #[cfg(windows)]
+    let version = windows_registry::LOCAL_MACHINE
+        .open(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
+        .and_then(|key| key.get_string("CurrentBuild"))
+        .ok();
+    #[cfg(target_os = "macos")]
+    let version = std::process::Command::new("/usr/bin/sw_vers")
+        .arg("-productVersion")
+        .output()
+        .ok()
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned());
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let version = std::fs::read_to_string("/proc/sys/kernel/osrelease").ok().map(|text| text.trim().to_owned());
+    version.unwrap_or_else(|| "?".into())
 }
 
 /// La mémoire vive manque (décharger des onglets en libère). Windows : voir

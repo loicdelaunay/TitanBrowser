@@ -332,6 +332,9 @@ Servo dans la CI : `titanfox-engine.exe` est gardé en cache sous l'empreinte de
   `<select>`, sélecteur de fichiers et inspecteur web (F12) : ceux de
   WebKit (`native_ui`). Adresse des sites à une seule page suivie par
   observation (KVO) de `URL`.
+- Énergie : `IOPSGetTimeRemainingEstimate` (batterie) et
+  `isLowPowerModeEnabled` ; `TITANFOX_ENERGIE=batterie|economie|secteur` les
+  simule sur tous les systèmes.
 - Icônes des sites (`webkit/icons.rs`, `site_icon.rs`) : WebKit ne les donne
   pas ; la page annonce ses liens (`PAGE_BRIDGE_JS`), TitanFox télécharge la
   meilleure sans cookies (PNG, ICO, SVG…) et, s'il n'obtient rien, la demande
