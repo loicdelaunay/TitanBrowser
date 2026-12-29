@@ -2228,6 +2228,7 @@ impl Browser {
                 self.open_beside(Some(url), window, cx);
             },
             EngineMsg::OpenBeside { .. } => {},
+            EngineMsg::PageCommand { id, command } => self.on_page_command(id, command, window, cx),
             EngineMsg::ContentFocused => {
                 // La page a pris le clavier : la barre d'adresse le perd.
                 window.focus(&self.focus_handle, cx);

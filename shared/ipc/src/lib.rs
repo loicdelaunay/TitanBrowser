@@ -651,6 +651,16 @@ pub struct TabStat {
     pub shared_with: u32,
 }
 
+/// Entrée de TitanFox choisie dans le menu contextuel d'une page, quand ce
+/// menu est celui du moteur (WebView2, WebKit).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageCommand {
+    CaptureFull,
+    CaptureVisible,
+    CaptureElement,
+}
+
 /// Action d'un menu contextuel de page, exécutée par le moteur.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -960,6 +970,8 @@ pub enum EngineMsg {
     PageFocused { id: TabId },
     /// « Ouvrir le lien à côté », dans le menu d'un lien de la page.
     OpenBeside { id: TabId, url: String },
+    /// Entrée de TitanFox choisie dans le menu contextuel de la page.
+    PageCommand { id: TabId, command: PageCommand },
     /// Message de la vue de lecture affichée dans l'onglet (sans son préfixe).
     ReaderMessage { id: TabId, body: String },
     /// Message (JSON) du script de traduction de la page de l'onglet.

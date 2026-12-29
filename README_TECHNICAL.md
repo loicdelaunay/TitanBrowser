@@ -134,6 +134,7 @@ La couleur du site actif teinte légèrement, d'une couleur unie, le cadre de la
 
 ### Capturer la page (`shell/src/browser/page_capture.rs`)
 - Le moteur rend la partie visible (`ShellMsg::Screenshot`). Au-delà : `Page.captureScreenshot` avec une zone sous WebView2 ; sous WebKit, la page défile écran par écran et les images sont assemblées, barres fixes cachées après la première. L'élément vient du sélecteur d'éléments (`__tfPickElement(true)`), qui rend sa zone.
+- Menu du clic droit : celui du moteur, complété par TitanFox (`webview/src/app/page_menu.rs`, `shell/src/webkit/page_menu.rs`) ; le choix arrive par `EngineMsg::PageCommand`.
 - Presse-papiers de Windows : PNG et DIB (`platform::copy_image`), GPUI n'écrivant que le PNG.
 - Essais : `tools/bench/capture.mjs` (partie « capture » d'`onglets.mjs`) et `tools/bench/mac-capture.sh` relisent le presse-papiers.
 

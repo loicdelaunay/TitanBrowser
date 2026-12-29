@@ -23,7 +23,7 @@ use gpui::{
 use image::{DynamicImage, RgbaImage, imageops};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use titanfox_ipc::{Rect, ShellMsg, TabId};
+use titanfox_ipc::{PageCommand, Rect, ShellMsg, TabId};
 
 use super::tools::Pending;
 use super::{Browser, host_of};
@@ -342,6 +342,16 @@ async fn capture(this: &WeakEntity<Browser>, cx: &mut AsyncApp, id: TabId, shot:
 }
 
 impl Browser {
+    /// Entrée de TitanFox choisie dans le menu du moteur.
+    pub(super) fn on_page_command(&mut self, id: TabId, command: PageCommand, window: &mut Window, cx: &mut Context<Self>) {
+        let shot = match command {
+            PageCommand::CaptureFull => Shot::Full,
+            PageCommand::CaptureVisible => Shot::Visible,
+            PageCommand::CaptureElement => Shot::Element,
+        };
+        self.capture_page(id, shot, window, cx);
+    }
+
     /// Menu de la page › « Capturer la page ».
     pub(super) fn capture_page(&mut self, id: TabId, shot: Shot, window: &mut Window, cx: &mut Context<Self>) {
         if shot == Shot::Element {

@@ -81,11 +81,19 @@ wait_for 30 copied
 found="$(read_back 5,5 30,750 55,1495)"
 [ "$found" = "60 1500 noir noir noir" ]; check $? "un élément plus haut que l'écran aussi ($found)"
 
-# Le menu, pour l'œil.
+# Par le menu, comme une personne : clic droit, dernière entrée, premier choix.
 js "scrollTo({ top: 0, behavior: 'instant' }); 1" > /dev/null
 osascript -l JavaScript -e "ObjC.import('CoreGraphics'); const p = { x: 260, y: 330 };
   for (const [kind, wait] of [[5, 0.4], [3, 0.1], [4, 0.1]]) { \$.CGEventPost(0, \$.CGEventCreateMouseEvent(\$(), kind, p, 1)); delay(wait); }" > /dev/null
+sleep 1
+keys() { osascript -l JavaScript -e "ObjC.import('CoreGraphics'); for (const key of [$1]) for (const down of [true, false]) { \$.CGEventPost(0, \$.CGEventCreateKeyboardEvent(\$(), key, down)); delay(0.15); }" > /dev/null; }
+"$profile/lire" vider
+keys 126,124
 sleep 1; screencapture -x "$out/capture-menu.png"
+keys 36
+wait_for 40 copied
+found="$(read_back 20,20)"
+[ "$found" = "${size%% *} 3000 noir" ]; check $? "« Capturer la page » est dans le menu du clic droit ($found)"
 
 pkill -x titanfox; sleep 1
 tail -5 "$out/capture.log"
