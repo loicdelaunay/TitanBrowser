@@ -26,6 +26,7 @@ mod delegates;
 mod downloads;
 mod external;
 mod extensions;
+mod icons;
 mod popups;
 mod rules;
 mod translator;
@@ -98,6 +99,38 @@ const PAGE_BRIDGE_JS: &str = r#"(() => {
     post('__tf_shortcut:' + name);
   }, true);
   addEventListener('pointerdown', () => post('__tf_pointerdown'), true);
+  // Icônes du site, à l'ouverture puis à chaque changement (voir `icons`).
+  let sent = null;
+  let timer = 0;
+  const icons = () => {
+    timer = 0;
+    const found = [];
+    for (const link of document.querySelectorAll('link[rel][href]')) {
+      const rel = (link.getAttribute('rel') || '').toLowerCase().split(/\s+/);
+      const touch = rel.includes('apple-touch-icon') || rel.includes('apple-touch-icon-precomposed');
+      if (!touch && !rel.includes('icon')) continue;
+      const media = link.getAttribute('media');
+      if (!link.href || (media && !matchMedia(media).matches)) continue;
+      found.push({ src: link.href, sizes: link.getAttribute('sizes') || '', type: link.getAttribute('type') || '', touch });
+      if (found.length === 20) break;
+    }
+    const text = JSON.stringify(found);
+    if (text === sent || text.length > 400000) return;
+    sent = text;
+    post('__tf_icons:' + text);
+  };
+  const plan = () => { timer = timer || setTimeout(icons, 250); };
+  const isLink = (node) => node.localName === 'link';
+  const start = () => {
+    plan();
+    if (!document.head) return;
+    new MutationObserver((changes) => {
+      if (changes.some((c) => isLink(c.target) || [...c.addedNodes, ...c.removedNodes].some(isLink))) plan();
+    }).observe(document.head, { childList: true, subtree: true, attributes: true, attributeFilter: ['href', 'rel', 'media'] });
+  };
+  if (document.readyState === 'loading') addEventListener('DOMContentLoaded', start, { once: true }); else start();
+  // Page retrouvée telle quelle par « Précédent ».
+  addEventListener('pageshow', (e) => { if (e.persisted) { sent = null; plan(); } });
 })();"#;
 
 /// Sortie du plein écran d'un élément (vidéo, jeu) demandé par la page.
@@ -425,6 +458,8 @@ struct State {
     translator: Option<WebView>,
     /// Script du gestionnaire de mots de passe (vide : désactivé).
     password_script: String,
+    /// Icônes des sites (voir `icons`).
+    icons: icons::Icons,
 }
 
 /// Moteur WebKit d'une fenêtre ; le détruire ferme ses pages.
@@ -496,6 +531,7 @@ impl WebKitEngine {
             addon_scripts: Vec::new(),
             translator: None,
             password_script: String::new(),
+            icons: icons::Icons::default(),
         }));
         ENGINES.with(|engines| engines.borrow_mut().insert(key, Rc::downgrade(&state)));
         // Extensions : WKWebExtension (macOS 15.4), jamais en navigation privée.
@@ -915,6 +951,7 @@ impl State {
             unsafe { libc::kill(pid, libc::SIGKILL) };
         }
         self.new_pages.retain(|page| *page != id);
+        self.forget_icon(id);
         self.shared.detach_rules(id);
         self.shared.blocked.borrow_mut().remove(&id);
         self.shared.fresh.borrow_mut().remove(&id);
@@ -1209,6 +1246,9 @@ impl State {
                     if message.len() <= titanfox_pages::passwords::MAX_MESSAGE {
                         ipc_emit(EngineMsg::PasswordMessage { id, source: request.uri().to_string(), body: message.into() });
                     }
+                    return;
+                }
+                if icons::on_message(key, id, &request.uri().to_string(), request.body()) {
                     return;
                 }
                 on_page_message(&ipc_emit, id, request.body())

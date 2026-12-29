@@ -3,6 +3,19 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.32 — 2026-12-29
+
+Sur Mac, les icônes des sites s'affichent enfin, et l'économie automatique suit la batterie. Le menu est plus court, et un problème se signale en un clic.
+
+### Nouveautés
+- **Menu regroupé** : l'historique et les onglets, les marque-pages, les extensions, la page et l'affichage ont chacun leur sous-menu.
+- **Mode développeur** (Réglages › Développeurs) : le clic droit sur un onglet propose « Copier les logs », avec son état, ses chargements et ses erreurs. « Copier le debug du navigateur » rassemble versions, réglages, onglets, journaux et derniers plantages. Sans mots de passe, cookies, courriels ni paramètres des adresses.
+- Mac : **économie automatique** sur batterie ou en mode économie d'énergie, comme sous Windows. En bord à bord, une feuille le montre à côté de la batterie, qui devient jaune en mode économie d'énergie.
+
+### Corrections
+- Mac, bord à bord avec le Dock gardé : les icônes du Dock qui grossissent, la **recherche de macOS** et le sélecteur ⌘Tab passaient sous la fenêtre. TitanFox leur laisse la place, puis la reprend ; la barre des menus revient pendant ce temps.
+- Mac : **icônes des sites**. Le moteur de Safari ne les donne pas aux applications ; TitanFox va maintenant les chercher lui-même, y compris les icônes vectorielles, celles qu'un site réserve à ses visiteurs connectés et celles qui changent en cours de route. Un favori prend son icône dès que son site a été ouvert une fois. Les onglets reprennent aussi la couleur de leur site.
+
 ## 0.5.31 — 2026-12-28
 
 Sur Mac, le bord à bord peut garder le Dock à l'écran : TitanFox le demande à la première utilisation.

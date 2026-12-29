@@ -571,6 +571,22 @@ mod imp {
 mod imp {
     use super::*;
 
+    /// Mode économie d'énergie de macOS, ou Mac débranché.
+    #[cfg(target_os = "macos")]
+    pub fn power_saving() -> Option<super::PowerSaving> {
+        #[link(name = "IOKit", kind = "framework")]
+        unsafe extern "C" {
+            /// Secondes restantes ; -1 : pas encore estimé, -2 : sur secteur.
+            fn IOPSGetTimeRemainingEstimate() -> f64;
+        }
+        if objc2_foundation::NSProcessInfo::processInfo().isLowPowerModeEnabled() {
+            return Some(super::PowerSaving::EnergySaver);
+        }
+        // SAFETY: simple lecture, sans argument.
+        (unsafe { IOPSGetTimeRemainingEstimate() } != -2.0).then_some(super::PowerSaving::Battery)
+    }
+
+    #[cfg(not(target_os = "macos"))]
     pub fn power_saving() -> Option<super::PowerSaving> {
         None
     }
@@ -744,19 +760,22 @@ mod mac_dock {
 /// Écran de la fenêtre, encoche et barre des menus (bord à bord).
 #[cfg(target_os = "macos")]
 mod mac_screen {
-    use dispatch2::{DispatchQueue, MainThreadBound};
-    use objc2::rc::Retained;
+    use std::cell::RefCell;
+    use std::time::{Duration, Instant};
+
     use block2::RcBlock;
-    use objc2::runtime::NSObjectProtocol;
+    use dispatch2::{DispatchQueue, DispatchTime, MainThreadBound};
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyObject, NSObjectProtocol};
     use objc2::{MainThreadMarker, Message, sel};
     use objc2_app_kit::{
-        NSApplication, NSApplicationDidResignActiveNotification, NSApplicationPresentationOptions, NSMainMenuWindowLevel, NSNormalWindowLevel,
-        NSScreen, NSView, NSWindow, NSWindowLevel, NSWindowStyleMask,
+        NSApplication, NSApplicationDidResignActiveNotification, NSApplicationPresentationOptions, NSEvent, NSMainMenuWindowLevel,
+        NSNormalWindowLevel, NSScreen, NSView, NSWindow, NSWindowLevel, NSWindowStyleMask,
     };
-    use objc2_foundation::{NSNotificationCenter, NSRect};
+    use objc2_foundation::{NSArray, NSDictionary, NSNotificationCenter, NSNumber, NSPoint, NSRect, NSString, NSUserDefaults};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-    use super::{Battery, Notch, Window};
+    use super::{Battery, Notch, SystemWindow, Usual, Window, system_overlay};
 
     fn native_view(window: &Window) -> Option<Retained<NSView>> {
         let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw() else { return None };
@@ -819,6 +838,191 @@ mod mac_screen {
         NSMainMenuWindowLevel + 3
     }
 
+    // --- Céder la place au système ---------------------------------------
+    //
+    // macOS range ses éléments par niveaux : Dock et ⌘Tab 20, recherche
+    // (Spotlight) 23, barre des menus 24. Devant celle-ci, la fenêtre couvre
+    // aussi les autres, et macOS ne l'annonce pas : une ronde regarde où est la
+    // souris et ce qui vient de s'ouvrir, et rend sa place à la fenêtre ensuite.
+
+    const ROUND: Duration = Duration::from_millis(100);
+    /// Après un clic dans le Dock (pile dépliée), au plus tard.
+    const LINGER: Duration = Duration::from_secs(8);
+
+    #[link(name = "ApplicationServices", kind = "framework")]
+    unsafe extern "C" {
+        /// Tableau à libérer par l'appelant (interchangeable avec `NSArray`).
+        fn CGWindowListCopyWindowInfo(option: u32, relative: u32) -> *mut NSArray<NSDictionary<NSString, AnyObject>>;
+        fn CGEventSourceCounterForEventType(state: i32, event: u32) -> u32;
+    }
+
+    #[derive(Default)]
+    struct Guard {
+        /// Fenêtre placée devant la barre des menus.
+        window: Option<Retained<NSWindow>>,
+        yielding: bool,
+        running: bool,
+        usual: Usual,
+        dock: Option<Dock>,
+        overlay: bool,
+        round: u32,
+        /// Souris dans le Dock : nombre de clics à son arrivée.
+        in_dock: Option<u32>,
+        /// Clic dans le Dock : nombre de clics, et quand la souris en est sortie.
+        clicked: Option<(u32, Instant)>,
+    }
+
+    thread_local!(static GUARD: RefCell<Guard> = RefCell::default());
+
+    fn clicks() -> u32 {
+        // SAFETY: simple lecture (session de l'utilisateur, bouton gauche enfoncé).
+        unsafe { CGEventSourceCounterForEventType(0, 1) }
+    }
+
+    /// Fenêtres à l'écran des autres programmes.
+    fn system_windows() -> Vec<SystemWindow> {
+        // SAFETY: fenêtres à l'écran ; le tableau rendu nous appartient.
+        let Some(list) = (unsafe { Retained::from_raw(CGWindowListCopyWindowInfo(1, 0)) }) else { return Vec::new() };
+        let own = i64::from(std::process::id());
+        let number = |window: &NSDictionary<NSString, AnyObject>, key: &str| -> Option<i64> {
+            window.objectForKey(&NSString::from_str(key))?.downcast_ref::<NSNumber>().map(|number| number.as_i64())
+        };
+        list.iter()
+            .filter_map(|window| {
+                if number(&window, "kCGWindowOwnerPID")? == own {
+                    return None;
+                }
+                let owner = window.objectForKey(&NSString::from_str("kCGWindowOwnerName"));
+                let dock = owner.is_some_and(|name| name.downcast_ref::<NSString>().is_some_and(|name| name.to_string() == "Dock"));
+                Some(SystemWindow { id: number(&window, "kCGWindowNumber")?, layer: number(&window, "kCGWindowLayer")?, dock })
+            })
+            .collect()
+    }
+
+    /// Réglages du Dock.
+    #[derive(Clone, Copy)]
+    struct Dock {
+        side: Side,
+        hides: bool,
+        /// Jusqu'où montent ses icônes, grossies au passage de la souris.
+        reach: f64,
+    }
+
+    #[derive(Clone, Copy)]
+    enum Side {
+        Left,
+        Right,
+        Bottom,
+    }
+
+    fn dock_settings() -> Dock {
+        let dock = NSUserDefaults::standardUserDefaults().persistentDomainForName(&NSString::from_str("com.apple.dock"));
+        let read = |key: &str| dock.as_ref()?.objectForKey(&NSString::from_str(key));
+        let number = |key: &str| read(key)?.downcast_ref::<NSNumber>().map(|number| number.as_f64());
+        let side = read("orientation").and_then(|side| side.downcast_ref::<NSString>().map(|side| side.to_string()));
+        let tile = number("tilesize").unwrap_or(48.).clamp(16., 256.);
+        let larger = if number("magnification").unwrap_or(0.) == 0. { 0. } else { (number("largesize").unwrap_or(128.) - tile).max(0.) };
+        Dock {
+            side: match side.as_deref() {
+                Some("left") => Side::Left,
+                Some("right") => Side::Right,
+                _ => Side::Bottom,
+            },
+            hides: number("autohide").unwrap_or(0.) != 0.,
+            reach: tile + larger + 30.,
+        }
+    }
+
+    impl Guard {
+        /// Un tour de ronde : faut-il céder la place ?
+        fn must_yield(&mut self, window: &NSWindow) -> bool {
+            if self.round.is_multiple_of(2) {
+                self.overlay = system_overlay(&system_windows(), &mut self.usual);
+            }
+            self.round = self.round.wrapping_add(1);
+            // Les réglages du Dock changent rarement : relus toutes les cinq secondes.
+            let dock = match self.dock {
+                Some(dock) if !self.round.is_multiple_of(50) => dock,
+                _ => *self.dock.insert(dock_settings()),
+            };
+            let (mouse, frame) = (NSEvent::mouseLocation(), window.frame());
+            // De la souris et de la fenêtre au bord de l'écran où est le Dock.
+            let gaps = window.screen().map(|screen| screen.frame()).filter(|screen| contains(*screen, mouse)).map(|screen| match dock.side {
+                Side::Bottom => (mouse.y - screen.origin.y, frame.origin.y - screen.origin.y),
+                Side::Left => (mouse.x - screen.origin.x, frame.origin.x - screen.origin.x),
+                Side::Right => {
+                    let edge = screen.origin.x + screen.size.width;
+                    (edge - mouse.x, edge - frame.origin.x - frame.size.width)
+                },
+            });
+            if gaps.is_some_and(|(mouse, window)| mouse < window || (dock.hides && mouse < 3.)) {
+                self.in_dock.get_or_insert_with(clicks);
+                self.clicked = None;
+                return true;
+            }
+            if let Some(before) = self.in_dock {
+                // Encore sur une icône grossie, au-dessus du bord du Dock.
+                if gaps.is_some_and(|(mouse, window)| mouse < dock.reach.max(window)) {
+                    return true;
+                }
+                self.in_dock = None;
+                let now = clicks();
+                self.clicked = (now != before).then(|| (now, Instant::now()));
+            }
+            // Une pile du Dock (Téléchargements) reste dépliée jusqu'au clic suivant.
+            if self.clicked.is_some_and(|(count, since)| clicks() != count || since.elapsed() > LINGER) {
+                self.clicked = None;
+            }
+            self.overlay || self.clicked.is_some()
+        }
+    }
+
+    fn contains(area: NSRect, point: NSPoint) -> bool {
+        // Bords compris : au ras de l'écran, la souris est sur sa limite.
+        (area.origin.x..=area.origin.x + area.size.width).contains(&point.x) && (area.origin.y..=area.origin.y + area.size.height).contains(&point.y)
+    }
+
+    fn patrol() {
+        let mut change = None;
+        let again = GUARD.with_borrow_mut(|guard| {
+            let Some(window) = guard.window.clone() else {
+                guard.running = false;
+                return false;
+            };
+            let yielding = guard.must_yield(&window);
+            if std::mem::replace(&mut guard.yielding, yielding) != yielding {
+                change = Some((window, if yielding { NSNormalWindowLevel } else { above_menu_bar() }));
+            }
+            true
+        });
+        if let Some((window, level)) = change {
+            window.setLevel(level);
+        }
+        if again && let Ok(when) = DispatchTime::try_from(ROUND) {
+            let _ = DispatchQueue::main().after(when, patrol);
+        }
+    }
+
+    /// La fenêtre passe devant la barre des menus, sous la garde de la ronde ;
+    /// `None` : plus aucune. Rend le niveau à lui donner.
+    fn watch_over(window: Option<&NSWindow>) -> NSWindowLevel {
+        let (level, start) = GUARD.with_borrow_mut(|guard| {
+            let Some(window) = window else {
+                *guard = Guard { running: guard.running, ..Guard::default() };
+                return (NSNormalWindowLevel, false);
+            };
+            if guard.window.as_deref() != Some(window) {
+                *guard = Guard { running: guard.running, window: Some(window.retain()), ..Guard::default() };
+            }
+            (if guard.yielding { NSNormalWindowLevel } else { above_menu_bar() }, !std::mem::replace(&mut guard.running, true))
+        });
+        if start {
+            // Hors de cet appel : la fenêtre a d'abord son niveau.
+            DispatchQueue::main().exec_async(patrol);
+        }
+        level
+    }
+
     /// Une autre application passe devant : aucune fenêtre de TitanFox ne doit
     /// rester au-dessus d'elle.
     fn lower_when_inactive() {
@@ -828,6 +1032,7 @@ mod mac_screen {
         }
         let block = RcBlock::new(|_| {
             let Some(mtm) = MainThreadMarker::new() else { return };
+            watch_over(None);
             for window in NSApplication::sharedApplication(mtm).windows() {
                 if window.level() == above_menu_bar() {
                     window.setLevel(NSNormalWindowLevel);
@@ -871,7 +1076,7 @@ mod mac_screen {
         DispatchQueue::main().exec_async(move || {
             let Some(mtm) = MainThreadMarker::new() else { return };
             let (window, app) = (window.get(mtm), NSApplication::sharedApplication(mtm));
-            let mut level = NSNormalWindowLevel;
+            let (mut level, mut watched) = (NSNormalWindowLevel, false);
             if keep_dock == Some(true) {
                 lower_when_inactive();
                 // Les bulles des extensions ont le clavier, mais lui appartiennent.
@@ -880,7 +1085,7 @@ mod mac_screen {
                         key == *window || key.parentWindow().is_some_and(|parent| parent == *window) || key.sheetParent().is_some_and(|parent| parent == *window)
                     });
                 if front {
-                    level = above_menu_bar();
+                    (level, watched) = (watch_over(Some(window)), true);
                     let automatic = NSApplicationPresentationOptions::AutoHideDock | NSApplicationPresentationOptions::AutoHideMenuBar;
                     let current = app.presentationOptions();
                     // Ce que GPUI a demandé en entrant dans le mode.
@@ -891,6 +1096,10 @@ mod mac_screen {
                 }
             } else {
                 set_menu_bar_hidden(&app, keep_dock.is_some());
+            }
+            // Fenêtre qui quitte le mode, ou n'a plus le clavier.
+            if !watched && GUARD.with_borrow(|guard| guard.window.as_deref() == Some(&**window)) {
+                watch_over(None);
             }
             if window.level() != level {
                 window.setLevel(level);
@@ -1158,6 +1367,45 @@ pub struct Notch {
     pub height: f32,
 }
 
+/// Fenêtre à l'écran d'un autre programme (Mac).
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+struct SystemWindow {
+    id: i64,
+    layer: i64,
+    dock: bool,
+}
+
+/// Ce qui est à l'écran d'habitude, et ne compte donc pas.
+#[derive(Default)]
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+struct Usual {
+    others: Option<std::collections::HashSet<i64>>,
+    /// Fenêtres du Dock quand rien n'est ouvert. Par leur nombre : caché
+    /// (plein écran) puis remontré, il en change.
+    docks: usize,
+}
+
+/// Quelque chose du système vient-il de s'ouvrir sous la barre des menus
+/// (recherche, ⌘Tab, Mission Control, lanceur d'une autre application) ?
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn system_overlay(windows: &[SystemWindow], usual: &mut Usual) -> bool {
+    const DOCK: i64 = 20;
+    const MENU_BAR: i64 = 24;
+    // Le Dock laisse au niveau 18 un fond après Mission Control.
+    let docks = windows.iter().filter(|window| window.dock && window.layer == DOCK).count();
+    if docks > 0 && (usual.docks == 0 || docks < usual.docks) {
+        usual.docks = docks;
+    }
+    // En dessous de 8, ce sont des fenêtres flottantes ordinaires.
+    let others: std::collections::HashSet<i64> =
+        windows.iter().filter(|window| !window.dock && (8..MENU_BAR).contains(&window.layer)).map(|window| window.id).collect();
+    let known = usual.others.get_or_insert_with(|| others.clone());
+    // Refermé, il comptera la prochaine fois.
+    known.retain(|id| others.contains(id));
+    docks > usual.docks || others.iter().any(|id| !known.contains(id))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Battery {
     pub percent: u8,
@@ -1197,17 +1445,42 @@ pub fn battery() -> Option<Battery> {
 
 /// Raison d'économiser la mémoire et l'énergie.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub enum PowerSaving {
     /// Ordinateur sur batterie.
     Battery,
-    /// Économiseur d'énergie de Windows actif.
+    /// Économiseur d'énergie de Windows, mode économie d'énergie de macOS.
     EnergySaver,
 }
 
 /// Sur batterie ou en économie d'énergie (`None` : sur secteur, ou inconnu).
+///
+/// `TITANFOX_ENERGIE=batterie` ou `economie` simule cet état (essais).
 pub fn power_saving() -> Option<PowerSaving> {
-    imp::power_saving()
+    match std::env::var("TITANFOX_ENERGIE").as_deref() {
+        Ok("batterie") => Some(PowerSaving::Battery),
+        Ok("economie") => Some(PowerSaving::EnergySaver),
+        Ok("secteur") => None,
+        _ => imp::power_saving(),
+    }
+}
+
+/// Version du système (« 26.1 », « 26200 »), pour les rapports.
+pub fn os_version() -> String {
+    #[cfg(windows)]
+    let version = windows_registry::LOCAL_MACHINE
+        .open(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
+        .and_then(|key| key.get_string("CurrentBuild"))
+        .ok();
+    #[cfg(target_os = "macos")]
+    let version = std::process::Command::new("/usr/bin/sw_vers")
+        .arg("-productVersion")
+        .output()
+        .ok()
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned());
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let version = std::fs::read_to_string("/proc/sys/kernel/osrelease").ok().map(|text| text.trim().to_owned());
+    version.unwrap_or_else(|| "?".into())
 }
 
 /// La mémoire vive manque (décharger des onglets en libère). Windows : voir
@@ -1314,6 +1587,33 @@ pub fn open_folder(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Niveaux relevés sous macOS 15 et 26.
+    #[test]
+    fn search_and_app_switcher_are_noticed() {
+        let window = |id, layer, dock| SystemWindow { id, layer, dock };
+        let calm = [window(1, 20, true), window(2, 24, false), window(3, 25, false), window(4, 0, false)];
+        let mut usual = Usual::default();
+        let mut opened = |extra: &[SystemWindow]| system_overlay(&[&calm, extra].concat(), &mut usual);
+        assert!(!opened(&[]));
+        assert!(opened(&[window(9, 23, false)]), "recherche");
+        assert!(!opened(&[]), "refermée");
+        assert!(opened(&[window(10, 20, true)]), "⌘Tab");
+        assert!(!opened(&[window(11, 18, true)]), "fond laissé par Mission Control");
+        assert!(!opened(&[window(12, 3, false), window(13, 25, false)]), "vidéo flottante, icône de la barre");
+        // Présent dès le départ : ne compte qu'une fois refermé puis rouvert.
+        let mut usual = Usual::default();
+        let busy = [window(1, 20, true), window(9, 23, false)];
+        assert!(!system_overlay(&busy, &mut usual));
+        assert!(!system_overlay(&busy[..1], &mut usual));
+        assert!(system_overlay(&busy, &mut usual));
+        // Sortie d'un plein écran : le Dock revient, avec une autre fenêtre.
+        let mut usual = Usual::default();
+        assert!(!system_overlay(&[], &mut usual));
+        assert!(!system_overlay(&[window(30, 20, true)], &mut usual));
+        assert!(!system_overlay(&[window(31, 20, true)], &mut usual));
+        assert!(system_overlay(&[window(31, 20, true), window(32, 20, true)], &mut usual));
+    }
 
     #[test]
     fn battery_of_a_mac() {

@@ -69,6 +69,7 @@ icons! {
     DockToLeft => "dock_to_left",
     Download => "download",
     Edit => "edit",
+    EnergySavingsLeaf => "energy_savings_leaf",
     Error => "error",
     ExpandLess => "expand_less",
     ExpandMore => "expand_more",

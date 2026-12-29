@@ -27,6 +27,8 @@ pub(super) enum Pending {
     Find,
     /// Mode lecture.
     Reader(super::reader::Query),
+    /// État de la page, pour les logs de l'onglet.
+    DevLog(TabId),
 }
 
 impl Browser {
@@ -61,6 +63,7 @@ impl Browser {
             Some(Pending::Inspector(query)) => self.on_inspector_result(query, result, cx),
             Some(Pending::Find) => self.on_find_result(result, cx),
             Some(Pending::Reader(query)) => self.on_reader_result(query, result, cx),
+            Some(Pending::DevLog(id)) => self.finish_tab_log(id, Some(result.unwrap_or_else(|error| error)), cx),
             None => {},
         }
     }
@@ -75,7 +78,7 @@ impl Browser {
                         dialog.fail(reason.to_owned());
                     }
                 },
-                Pending::Inspector(_) | Pending::Find | Pending::Reader(_) => {},
+                Pending::Inspector(_) | Pending::Find | Pending::Reader(_) | Pending::DevLog(_) => {},
             }
         }
         cx.notify();

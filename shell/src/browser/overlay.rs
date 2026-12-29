@@ -138,10 +138,20 @@ impl From<MenuItem> for MenuEntry {
     }
 }
 
+/// Sous-menus du menu « ⋮ ».
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Submenu {
+    Tabs,
+    Bookmarks,
+    Extensions,
+    Page,
+    View,
+}
+
 /// Ce qu'affiche le panneau ouvert.
 pub(super) enum OverlayKind {
-    /// Menu du bouton Réglages.
-    AppMenu,
+    /// Menu du bouton Réglages, à sa racine ou dans un de ses sous-menus.
+    AppMenu(Option<Submenu>),
     /// Bloqueur de publicités de l'onglet actif.
     Adblock,
     /// Panneau du module Mode sombre / anti-flashs blancs.
@@ -203,7 +213,7 @@ pub(super) enum Tag {
 impl OverlayKind {
     fn tag(&self) -> Tag {
         match self {
-            Self::AppMenu => Tag::AppMenu,
+            Self::AppMenu(_) => Tag::AppMenu,
             Self::Adblock => Tag::Adblock,
             Self::DarkMode => Tag::DarkMode,
             Self::Downloads => Tag::Downloads,
@@ -385,7 +395,10 @@ impl Browser {
     fn menu_entries(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<MenuEntry> {
         let Some(overlay) = self.overlay.as_ref() else { return Vec::new() };
         match &overlay.kind {
-            OverlayKind::AppMenu => self.app_menu(window, cx),
+            OverlayKind::AppMenu(submenu) => {
+                let submenu = *submenu;
+                self.app_menu(submenu, window, cx)
+            },
             OverlayKind::Tab(id) => self.tab_menu(*id, cx),
             OverlayKind::Bookmark(id) => self.bookmark_menu(*id),
             OverlayKind::BarBackground => self.bar_menu(),

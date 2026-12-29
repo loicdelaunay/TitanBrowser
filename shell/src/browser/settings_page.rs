@@ -21,6 +21,7 @@ pub(super) const PRIVACY_CATEGORY: usize = 5;
 pub(super) const FEATURES_CATEGORY: usize = 6;
 pub(super) const BOOKMARKS_CATEGORY: usize = 7;
 const ADDONS_CATEGORY: usize = 11;
+pub(super) const PERFORMANCE_CATEGORY: usize = 13;
 pub(super) const SYNC_CATEGORY: usize = 14;
 
 /// Un réglage : libellé, description et commande.
@@ -2094,7 +2095,10 @@ impl Browser {
                             "Active maintenant : l'ordinateur est sur batterie. Mémoire réduite, onglets inactifs déchargés après 10 minutes.".to_owned()
                         },
                         (true, Some(crate::platform::PowerSaving::EnergySaver)) => {
-                            "Active maintenant : économiseur d'énergie de Windows. Mémoire réduite, onglets inactifs déchargés après 10 minutes.".to_owned()
+                            format!(
+                                "Active maintenant : {}. Mémoire réduite, onglets inactifs déchargés après 10 minutes.",
+                                if cfg!(target_os = "macos") { "mode économie d'énergie de macOS" } else { "économiseur d'énergie de Windows" }
+                            )
                         },
                         _ => "Sur batterie ou en mode économie d'énergie : mémoire réduite et onglets inactifs déchargés après 10 minutes.".to_owned(),
                     },
