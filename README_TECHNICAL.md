@@ -118,6 +118,7 @@ La couleur du site actif teinte légèrement, d'une couleur unie, le cadre de la
 ### Bord à bord sur Mac (`shell/src/browser/edge.rs`)
 - macOS ne laisse ni une fenêtre ordinaire ni son plein écran occuper la bande de l'encoche : la fenêtre passe dans le « plein écran simple » de GPUI (sans bordure, à la taille de l'écran), et TitanFox cache la barre des menus et, au choix, le Dock (`NSApplicationPresentationOptions`) tant qu'il est devant.
 - Dock gardé (`edge_keep_dock`, demandé une fois) : macOS refuse de cacher la barre des menus sans le Dock. Rien n'est donc caché : la fenêtre s'arrête au bord du Dock (`visibleFrame`) et passe devant la barre des menus (niveau de fenêtre) tant qu'elle a le clavier.
+- Devant la barre des menus (24), la fenêtre couvrirait aussi le Dock et ⌘Tab (20) et la recherche (23). macOS ne les annonce pas : une ronde (100 ms, seulement dans ce mode) regarde la souris et les fenêtres à l'écran, et rend à la fenêtre son niveau ordinaire tant qu'ils servent.
 - L'encoche vient de `NSScreen` (`safeAreaInsets`, `auxiliaryTopLeftArea`, `auxiliaryTopRightArea`) ; sans elle, la barre unique est d'un seul tenant.
 - `TITANFOX_ENCOCHE=gauche,largeur,hauteur` simule une encoche, et active la mise en page sur tous les systèmes. Essai sur un vrai Mac : `tools/bench/mac-bord.sh`.
 
@@ -130,6 +131,9 @@ La couleur du site actif teinte légèrement, d'une couleur unie, le cadre de la
 - Confirmation (afficher, copier, exporter) : Windows Hello, Touch ID ou mot de passe du Mac. Sans Windows Hello configuré, rien n'est demandé et la page le dit. Elle protège un ordinateur laissé ouvert, pas d'un programme lancé par l'utilisateur, qui peut demander la clé au système comme TitanFox.
 - Une extension de mots de passe active (`managers.rs`) met TitanFox en retrait. Pas couverts : Servo, panneaux latéraux et fenêtres popup des pages (connexions OAuth).
 - Essais : `cargo test -p titanfox passwords`, `cargo test -p titanfox-core password`, et `cargo build -p titanfox-pages --example pont_passwords && node shared/pages/tests/essai-mots-de-passe.mjs` (Chromium, faux sites).
+
+### Mode développeur (`shell/src/browser/dev_log.rs`)
+- Journal des onglets en mémoire (messages du moteur, et erreurs des pages par un script ajouté à ceux des addons), seulement quand le mode est activé. Les rapports copiés passent tous par `mask` (paramètres des adresses, courriels, jetons, dossier personnel) et `plain_settings` (ni texte libre ni noms de sites).
 
 ### Synchronisation (`shell/src/sync/`, `server/`)
 - Protocole et chiffrement : [server/PROTOCOLE.md](server/PROTOCOLE.md). Le serveur C# (`server/`, .NET 10, exécutable unique élagué) ne stocke que des enregistrements chiffrés par collection, avec une révision par compte ; il prévient les appareils par WebSocket.

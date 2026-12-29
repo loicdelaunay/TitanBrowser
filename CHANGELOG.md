@@ -13,6 +13,7 @@ Sur Mac, les icônes des sites s'affichent enfin, et l'économie automatique sui
 - Mac : **économie automatique** sur batterie ou en mode économie d'énergie, comme sous Windows. En bord à bord, une feuille le montre à côté de la batterie, qui devient jaune en mode économie d'énergie.
 
 ### Corrections
+- Mac, bord à bord avec le Dock gardé : les icônes du Dock qui grossissent, la **recherche de macOS** et le sélecteur ⌘Tab passaient sous la fenêtre. TitanFox leur laisse la place, puis la reprend ; la barre des menus revient pendant ce temps.
 - Mac : **icônes des sites**. Le moteur de Safari ne les donne pas aux applications ; TitanFox va maintenant les chercher lui-même, y compris les icônes vectorielles, celles qu'un site réserve à ses visiteurs connectés et celles qui changent en cours de route. Un favori prend son icône dès que son site a été ouvert une fois. Les onglets reprennent aussi la couleur de leur site.
 
 ## 0.5.31 — 2026-12-28

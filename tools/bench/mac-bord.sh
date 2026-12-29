@@ -51,6 +51,29 @@ if CommandLine.arguments.contains("niveau") {
     print(windows.filter { $0[kCGWindowOwnerName as String] as? String == "TitanFox" }.compactMap { $0[kCGWindowLayer as String] as? Int }.max() ?? -1)
     exit(0)
 }
+// « souris x y » ; « touche code drapeaux [bas|haut] » : vraies saisies.
+let words = CommandLine.arguments
+if words.count > 3, words[1] == "souris" {
+    for step in stride(from: 9.0, through: 0, by: -3) {
+        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: Double(words[2])! + step, y: Double(words[3])!), mouseButton: .left)!.post(tap: .cghidEventTap)
+        usleep(30_000)
+    }
+    exit(0)
+}
+if words.count > 3, words[1] == "touche" {
+    for down in words.count > 4 ? [words[4] == "bas"] : [true, false] {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(words[2])!, keyDown: down)!
+        event.flags = CGEventFlags(rawValue: UInt64(words[3])!)
+        event.post(tap: .cghidEventTap)
+        usleep(40_000)
+    }
+    exit(0)
+}
+// « recherche » : celle de macOS est-elle ouverte ?
+if words.contains("recherche") {
+    print(windows.contains { $0[kCGWindowOwnerName as String] as? String == "Spotlight" && $0[kCGWindowLayer as String] as? Int == 23 } ? 1 : 0)
+    exit(0)
+}
 let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"
 print(menus.count, front)
 SWIFT
@@ -146,6 +169,12 @@ ready; check $? "le navigateur reste ouvert"
 start --args --app=77
 wait_for 15 full 2; check $? "rouverte, elle est bord à bord"
 pkill -x titanfox; sleep 2
+# Icônes du Dock qui grossissent sous la souris (machine d'essai seulement).
+if [ -n "${CI:-}" ]; then
+  defaults write com.apple.dock magnification -bool true
+  defaults write com.apple.dock largesize -int 110
+  killall Dock; sleep 3
+fi
 # Le Dock gardé : la fenêtre s'arrête à son bord, et passe devant la barre des
 # menus tant qu'elle a le clavier.
 python3 -c 'import json,sys; p=sys.argv[1]; s=json.load(open(p)); s.get("settings", s)["edge_keep_dock"]=True; json.dump(s, open(p, "w"))' "$profile/settings.json"
@@ -160,6 +189,27 @@ wait_for 15 above_dock; check $? "Dock gardé : la fenêtre s'arrête à son bor
 wait_for 8 level -gt; check $? "elle passe devant la barre des menus ($("$profile/menus" niveau))"
 sleep 2; [ "$(dock)" -gt 0 ] && above_dock; check $? "le Dock reste affiché, la fenêtre à son bord ($(dock) points)"
 screencapture -x "$out/bord-dock.png"
+# Le Dock et la recherche de macOS sont sous la barre des menus : la fenêtre
+# leur laisse la place, puis la reprend.
+mouse() { "$profile/menus" souris "$1" "$2"; }
+key() { "$profile/menus" touche "$@"; }
+mouse $(( ${screen%% *} / 2 )) $(( ${screen##* } - 20 ))
+wait_for 4 level -eq; check $? "souris sur le Dock : la fenêtre passe derrière ($("$profile/menus" niveau))"
+sleep 1; screencapture -x "$out/bord-dock-souris.png"
+mouse $(( ${screen%% *} / 2 )) 300
+wait_for 4 level -gt; check $? "souris revenue dans la page : elle reprend sa place ($("$profile/menus" niveau))"
+key 49 1048576
+searching() { [ "$("$profile/menus" recherche)" = 1 ]; }
+wait_for 8 searching; check $? "⌘Espace ouvre la recherche de macOS"
+wait_for 4 level -eq; check $? "recherche ouverte : la fenêtre passe derrière ($("$profile/menus" niveau))"
+sleep 1; screencapture -x "$out/bord-recherche.png"
+key 53 0; closed() { ! searching; }; wait_for 5 closed || key 53 0
+wait_for 6 level -gt; check $? "recherche fermée : elle reprend sa place ($("$profile/menus" niveau))"
+key 55 1048576 bas; key 48 1048576; sleep 1
+level -eq; check $? "⌘Tab : la fenêtre passe derrière ($("$profile/menus" niveau))"
+screencapture -x "$out/bord-tab.png"
+key 53 1048576; key 55 0 haut
+wait_for 6 level -gt; check $? "⌘Tab refermé : elle reprend sa place ($("$profile/menus" niveau))"
 open -a Finder; sleep 2
 level -eq; check $? "une autre application n'est pas recouverte ($("$profile/menus" niveau))"
 screencapture -x "$out/bord-dock-finder.png"
