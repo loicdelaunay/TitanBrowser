@@ -2,6 +2,7 @@
 //! chaque bloc une section « Avancé » repliable.
 
 use gpui::{AnyElement, ClickEvent, Context, Div, Hsla, SharedString, Stateful, Window, div, prelude::*, px, rgb};
+use titanfox_ipc::Shortcut;
 
 use super::{Browser, EngineState, UpdateStatus};
 use crate::assets::Icon;
@@ -24,6 +25,7 @@ const ADDONS_CATEGORY: usize = 11;
 pub(super) const PERFORMANCE_CATEGORY: usize = 13;
 pub(super) const SYNC_CATEGORY: usize = 14;
 pub(super) const PROFILES_CATEGORY: usize = 15;
+pub(super) const SHORTCUTS_CATEGORY: usize = 18;
 
 /// Un réglage : libellé, description et commande.
 pub(super) struct Row {
@@ -221,6 +223,7 @@ impl Browser {
             Category { title: "Profils", icon: Icon::AccountCircle, blocks: vec![self.profiles_block(&theme, cx)] },
             Category { title: "Mises à jour", icon: Icon::Update, blocks: vec![self.updates_block(&theme, window, cx)] },
             Category { title: "Développeurs", icon: Icon::Code, blocks: self.developer_blocks(&theme, cx) },
+            Category { title: "Raccourcis", icon: Icon::Keyboard, blocks: self.shortcut_blocks(&theme, cx) },
             Category { title: "À propos", icon: Icon::Info, blocks: vec![self.about_block(&theme, cx)] },
         ]
     }
@@ -680,7 +683,7 @@ impl Browser {
             id: "navigation",
             title: "Défilement et affichage des pages",
             rows: vec![
-                Row::new("Zoom par défaut", "Taille des pages sans zoom propre. Ctrl+molette, Ctrl+plus et Ctrl+moins zooment la page.")
+                Row::new("Zoom par défaut", "Taille des pages sans zoom propre. Ctrl+molette zoome aussi la page.")
                     .keywords("zoom taille agrandir texte")
                     .wide(default_zoom),
                 Row::new(
@@ -1763,7 +1766,7 @@ impl Browser {
             id: "bookmarks-bar",
             title: "Barre de favoris",
             rows: vec![
-                Row::new("Afficher la barre de favoris", "Sous la barre d'adresse (Ctrl+Maj+B).").keywords("barre favoris toolbar").wide(visibility),
+                Row::new("Afficher la barre de favoris", self.with_keys("Sous la barre d'adresse", Shortcut::ToggleBookmarksBar) + ".").keywords("barre favoris toolbar").wide(visibility),
                 Row::new("Afficher les noms", "Sinon, seules les icônes des sites apparaissent.").keywords("icone label nom").control(
                     switch("bar-labels", settings.bookmarks_bar_labels, theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.update_settings(cx, |s| s.bookmarks_bar_labels = !s.bookmarks_bar_labels)
@@ -2026,7 +2029,7 @@ impl Browser {
         ];
         if enabled {
             rows.push(
-                Row::new("Quitter complètement", "Arrête TitanFox jusqu'au prochain démarrage (Ctrl+Maj+Q).")
+                Row::new("Quitter complètement", self.with_keys("Arrête TitanFox jusqu'au prochain démarrage", Shortcut::Quit) + ".")
                     .keywords("fermer arreter")
                     .control(text_button("quit-app", "Quitter", theme.error).on_click(cx.listener(|this, _, _, cx| this.quit(cx)))),
             );

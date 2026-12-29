@@ -185,6 +185,16 @@ La couleur du site actif teinte légèrement, d'une couleur unie, le cadre de la
 ### Image dans l'image (`shared/pages/assets/pip.js`)
 - Bouton au survol des vidéos, dans tous les cadres, dans une racine fermée que la page ne voit pas ; il n'agit que sur un vrai clic. La commande du menu prend la plus grande vidéo de la page (`Runtime.evaluate` avec `userGesture` sous WebView2).
 
+### Raccourcis clavier (`shared/ipc/src/shortcuts.rs`)
+- Une seule table (`ACTIONS`) : action, libellé, combinaisons d'origine sous Windows et sur Mac. Les réglages (`settings.json`, clé `shortcuts`, propre à l'appareil) n'en gardent que les changements ; `keymap` donne les combinaisons en vigueur.
+- L'interface en tire ses `KeyBinding` (`shell/src/keys.rs`, une action GPUI unique, `RunShortcut`) ; les moteurs la reçoivent par `ShellMsg::SetShortcuts` : codes de touche pour WebView2 (`shared/host/src/shortcuts.rs`, `webview/src/app/keys.rs`), script de page pour WebKit (`shell/src/webkit/page_bridge.js`, table dans `window.__tfKeys`), touches de winit pour Servo.
+- Une combinaison retirée à TitanFox va à la page, pas à la fonction d'Edge (`IsBrowserAcceleratorKeyEnabled`).
+- Essai du script de page : `cargo run -q -p titanfox-ipc --example raccourcis > touches.json && node shared/ipc/tests/raccourcis.mjs touches.json`.
+
+### Moteurs de recherche (`shell/src/search_engines.rs`)
+- `search_engine` reste le dernier moteur intégré choisi ; les moteurs ajoutés, le choix de l'un d'eux par défaut et les mots-clés sont à part (`custom_search`), ignorés sans dommage par une version plus ancienne.
+- `Engines::pick` lit « mot-clé texte » ; `omnibox::resolve` et les suggestions passent par lui. Adresse vérifiée à l'ajout et à chaque lecture : `https`, ou `http` sur le réseau local, et `%s` hors du nom du site.
+
 ### Mode développeur (`shell/src/browser/dev_log.rs`)
 - Journal des onglets en mémoire (messages du moteur, et erreurs des pages par un script ajouté à ceux des addons), seulement quand le mode est activé. Les rapports copiés passent tous par `mask` (paramètres des adresses, courriels, jetons, dossier personnel) et `plain_settings` (ni texte libre ni noms de sites).
 

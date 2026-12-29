@@ -101,6 +101,12 @@ impl MenuItem {
         self
     }
 
+    /// Raccourci de la table commune, s'il y en a un.
+    pub fn keys(mut self, keys: Option<String>) -> Self {
+        self.shortcut = keys.map(Into::into);
+        self
+    }
+
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self

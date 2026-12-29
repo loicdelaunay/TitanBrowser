@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui::{ClickEvent, Context, Window, div, prelude::*, px};
-use titanfox_ipc::{LoadState, ShellMsg, TabId};
+use titanfox_ipc::{LoadState, ShellMsg, Shortcut, TabId};
 use titanfox_pages::reader::{self as pages, EnterOptions, PageCheck, ReaderMessage};
 
 use super::overlay::{MenuEntry, MenuItem};
@@ -284,7 +284,7 @@ impl Browser {
     pub(super) fn reader_menu_item(&self) -> Option<MenuEntry> {
         let open = self.reader_button()?;
         let label = if open { "Quitter le mode lecture" } else { "Mode lecture" };
-        Some(MenuItem::new(label, |this, window, cx| this.toggle_reader(window, cx)).icon(Icon::MenuBook).shortcut("F9").into())
+        Some(MenuItem::new(label, |this, window, cx| this.toggle_reader(window, cx)).icon(Icon::MenuBook).keys(self.key_label(Shortcut::ReaderMode)).into())
     }
 
     // --- Réglages ----------------------------------------------------------
@@ -342,7 +342,7 @@ impl Browser {
             rows: vec![
                 Row::new(
                     "Thème de lecture",
-                    "Un article s'affiche sans distraction avec F9 ou le livre de la barre d'adresse, présent quand la page s'y prête.",
+                    "Un article s'affiche sans distraction avec le livre de la barre d'adresse, présent quand la page s'y prête, ou son raccourci.",
                 )
                 .keywords("mode lecture reader article sepia sombre clair f9")
                 .wide(themes),

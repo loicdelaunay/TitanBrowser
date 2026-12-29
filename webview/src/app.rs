@@ -16,10 +16,10 @@ use base64::Engine as _;
 use titanfox_host::blocker::{self, Blocker, Engine as Filters};
 use titanfox_host::config::Config;
 use titanfox_host::ipc::{self, Outbox};
-use titanfox_host::{platform, shortcuts};
+use titanfox_host::platform;
 use titanfox_ipc::{
     Cookie, DarkModeConfig, ENGINE_TAB_ID_BASE, EngineMsg, LoadState, PerformanceConfig, PopupLevel, PrivacyConfig,
-    Rect, ShellMsg, Shortcut, TabId, TabStat, TrackingLevel,
+    Rect, ShellMsg, TabId, TabStat, TrackingLevel,
 };
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
@@ -41,7 +41,6 @@ use webview2_com::{
 };
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::System::Com::{IStream, STREAM_SEEK_SET};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
     HWND_TOP, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos,
@@ -67,6 +66,7 @@ mod downloads;
 mod forms;
 mod native_blocker;
 mod optimize;
+mod keys;
 mod page_menu;
 mod reload;
 use cdp::{Driven, PageDialog};
@@ -287,6 +287,8 @@ struct Shared {
     password_script: RefCell<String>,
     /// Remplissage des adresses et des cartes (voir `forms`).
     forms: forms::Forms,
+    /// Raccourcis en vigueur (voir `keys`).
+    keymap: RefCell<titanfox_ipc::shortcuts::Keymap>,
     /// Dernière navigation commencée, par onglet (identifiant de WebView2).
     navigations: RefCell<HashMap<TabId, u64>>,
     environment: RefCell<Option<ICoreWebView2Environment>>,
@@ -1562,6 +1564,7 @@ impl Engine {
             addon_scripts: RefCell::default(),
             password_script: RefCell::default(),
             forms: forms::Forms::default(),
+            keymap: RefCell::new(keys::default_keymap()),
             navigations: RefCell::default(),
             environment: RefCell::default(),
             cpu_samples: RefCell::default(),
@@ -3102,32 +3105,9 @@ impl Engine {
 
             let shared = shared_ref.clone();
             controller.add_AcceleratorKeyPressed(
-                &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
-                    let Some(args) = args else { return Ok(()) };
-                    let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
-                    args.KeyEventKind(&mut kind)?;
-                    if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN {
-                        return Ok(());
-                    }
-                    let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
-                    args.PhysicalKeyStatus(&mut status)?;
-                    let mut key = 0u32;
-                    args.VirtualKey(&mut key)?;
-                    let down = |vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY| GetKeyState(vk.0 as i32) < 0;
-                    let Some(shortcut) = shortcuts::from_virtual_key(key, down(VK_CONTROL), down(VK_SHIFT), down(VK_MENU))
-                    else {
-                        return Ok(());
-                    };
-                    args.SetHandled(true)?;
-                    // Une touche maintenue ne répète pas l'action.
-                    if status.WasKeyDown.as_bool() {
-                        return Ok(());
-                    }
-                    if matches!(shortcut, Shortcut::FocusAddressBar | Shortcut::NewTab) {
-                        platform::focus_shell();
-                    }
-                    shared.send(&EngineMsg::Shortcut { shortcut });
-                    Ok(())
+                &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| match args {
+                    Some(args) => keys::pressed(&shared, &args),
+                    None => Ok(()),
                 })),
                 &mut token,
             )?;
@@ -3810,6 +3790,7 @@ impl Engine {
             ShellMsg::SetPasswordManager { enabled, capture } => self.set_password_manager(enabled, capture),
             ShellMsg::SetFormFiller { addresses, cards, capture } => self.set_form_filler(addresses, cards, capture),
             ShellMsg::FillForm { id, page, origin, frame, field, values } => self.fill_form(id, &page, &origin, frame, field, &values),
+            ShellMsg::SetShortcuts { keys } => *self.shared.keymap.borrow_mut() = keys,
             ShellMsg::FillPassword { id, origin, field, username, password } => {
                 self.fill_password(id, &origin, field, username.as_deref(), password.as_ref());
             },

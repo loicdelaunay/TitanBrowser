@@ -14,6 +14,7 @@ use zeroize::Zeroizing;
 
 mod secret;
 pub use secret::Secret;
+pub mod shortcuts;
 
 /// Variable d'environnement : port TCP local sur lequel le shell écoute.
 pub const ENV_PORT: &str = "TITANFOX_IPC_PORT";
@@ -618,6 +619,10 @@ pub enum ShellMsg {
     /// les identifiants envoyés, pour proposer de les enregistrer (jamais en
     /// navigation privée).
     SetPasswordManager { enabled: bool, capture: bool },
+    /// Raccourcis en vigueur : ces combinaisons vont au shell
+    /// ([`EngineMsg::Shortcut`]), les autres à la page. Avant ce message, les
+    /// combinaisons d'origine.
+    SetShortcuts { keys: shortcuts::Keymap },
     /// Remplit le formulaire de l'onglet, après un clic dans la liste de
     /// TitanFox. Le moteur n'écrit rien si la page affichée n'est plus de
     /// l'origine `origin`. `field` : champ annoncé par la page.
@@ -756,7 +761,7 @@ pub enum LoadState {
 }
 
 /// Raccourcis clavier saisis pendant que la page a le focus et qui
-/// concernent le shell.
+/// concernent le shell. Leurs combinaisons : [`shortcuts::ACTIONS`].
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Shortcut {
@@ -806,6 +811,7 @@ pub enum Shortcut {
     ReaderMode,
     /// ⌃⌘E, sur Mac.
     EdgeToEdge,
+    Quit,
 }
 
 /// Messages du moteur vers le shell.

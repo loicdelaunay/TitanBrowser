@@ -431,6 +431,9 @@ pub struct Settings {
     pub search_engine: SearchEngine,
     /// Moteurs ajoutés et mots-clés (voir `search_engines`).
     pub custom_search: crate::search_engines::SearchSettings,
+    /// Raccourcis clavier changés (voir `titanfox_ipc::shortcuts`), propres à
+    /// cet appareil : ils dépendent du système et du clavier.
+    pub shortcuts: titanfox_ipc::shortcuts::Overrides,
     pub adblock_enabled: bool,
     /// URL des listes de filtres du bloqueur.
     pub filter_lists: Vec<String>,
@@ -636,6 +639,7 @@ impl Default for Settings {
             rail_collapsed: false,
             search_engine: SearchEngine::default(),
             custom_search: Default::default(),
+            shortcuts: Default::default(),
             adblock_enabled: true,
             filter_lists: default_filter_lists(),
             gpu: GpuPreference::default(),
