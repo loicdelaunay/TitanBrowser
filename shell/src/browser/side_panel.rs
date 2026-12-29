@@ -519,7 +519,7 @@ impl Browser {
         app_id: Option<i64>,
         cx: &mut Context<Self>,
     ) {
-        let Some(Destination::Url(resolved)) = omnibox::resolve(&url, self.settings().search_engine) else {
+        let Some(Destination::Url(resolved)) = omnibox::resolve(&url, &self.settings().engines()) else {
             return;
         };
         let label = if title.trim().is_empty() {
@@ -564,7 +564,7 @@ impl Browser {
     fn save_config_side_panel(&mut self, id: u64, cx: &mut Context<Self>) {
         let raw_url = self.side_panel.url_input.read(cx).text().trim().to_owned();
         let raw_title = self.side_panel.title_input.read(cx).text().trim().to_owned();
-        let resolved_url = omnibox::resolve(&raw_url, self.settings().search_engine).and_then(|d| match d {
+        let resolved_url = omnibox::resolve(&raw_url, &self.settings().engines()).and_then(|d| match d {
             Destination::Url(u) => Some(u),
             Destination::Internal(_) => None,
         });

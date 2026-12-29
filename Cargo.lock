@@ -5059,7 +5059,7 @@ dependencies = [
  "bitflags 2.13.2",
  "block2 0.5.1",
  "objc2 0.5.3",
- "objc2-core-location",
+ "objc2-core-location 0.2.2",
  "objc2-foundation 0.2.2",
 ]
 
@@ -5083,6 +5083,16 @@ dependencies = [
  "block2 0.5.1",
  "objc2 0.5.3",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "objc2-contacts"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b034b578389f89a85c055eacc8d8b368be5f04a6c1b07f672bf3aec21d0ef621"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]
@@ -5164,8 +5174,21 @@ checksum = "000cfee34e683244f284252ee206a27953279d370e309649dc3ee317b37e5781"
 dependencies = [
  "block2 0.5.1",
  "objc2 0.5.3",
- "objc2-contacts",
+ "objc2-contacts 0.2.2",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "objc2-core-location"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca347214e24bc973fc025fd0d36ebb179ff30536ed1f80252706db19ee452009"
+dependencies = [
+ "block2 0.6.2",
+ "dispatch2",
+ "objc2 0.6.5",
+ "objc2-contacts 0.3.2",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]
@@ -5354,7 +5377,7 @@ dependencies = [
  "objc2-cloud-kit 0.2.2",
  "objc2-core-data 0.2.2",
  "objc2-core-image 0.2.2",
- "objc2-core-location",
+ "objc2-core-location 0.2.2",
  "objc2-foundation 0.2.2",
  "objc2-link-presentation",
  "objc2-quartz-core 0.2.2",
@@ -5407,7 +5430,7 @@ dependencies = [
  "bitflags 2.13.2",
  "block2 0.5.1",
  "objc2 0.5.3",
- "objc2-core-location",
+ "objc2-core-location 0.2.2",
  "objc2-foundation 0.2.2",
 ]
 
@@ -5420,6 +5443,7 @@ dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
  "objc2 0.6.5",
+ "objc2-core-location 0.3.2",
  "objc2-foundation 0.3.2",
 ]
 
@@ -7696,6 +7720,7 @@ dependencies = [
  "anyhow",
  "base64",
  "block2 0.6.2",
+ "core-foundation 0.10.1",
  "dispatch2",
  "embed-resource",
  "futures",
@@ -7708,9 +7733,10 @@ dependencies = [
  "material-colors",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "objc2-core-location 0.3.2",
  "objc2-foundation 0.3.2",
+ "objc2-user-notifications 0.3.2",
  "objc2-web-kit",
- "psl",
  "raw-window-handle",
  "resvg",
  "rusqlite",
@@ -7724,6 +7750,8 @@ dependencies = [
  "titanfox-ipc",
  "titanfox-mcp",
  "titanfox-pages",
+ "titanfox-passwords",
+ "titanfox-relay",
  "titanfox-translate",
  "unicode-segmentation",
  "ureq",
@@ -7789,7 +7817,9 @@ dependencies = [
  "titanfox-ipc",
  "titanfox-optimize",
  "titanfox-pages",
+ "titanfox-passwords",
  "uniffi",
+ "zeroize",
 ]
 
 [[package]]
@@ -7870,6 +7900,34 @@ dependencies = [
  "serde_json",
  "sha2",
  "titanfox-ipc",
+ "ureq",
+ "url",
+]
+
+[[package]]
+name = "titanfox-passwords"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "log",
+ "psl",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "titanfox-core",
+ "titanfox-ipc",
+ "titanfox-pages",
+ "url",
+ "zeroize",
+]
+
+[[package]]
+name = "titanfox-relay"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "serde",
+ "tokio",
  "ureq",
  "url",
 ]
@@ -8439,6 +8497,7 @@ dependencies = [
  "percent-encoding",
  "rustls",
  "rustls-pki-types",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "ureq-proto",

@@ -11,7 +11,7 @@ mkdir -p "$out"
 data="$HOME/Library/Application Support/TitanFox"
 if [ -e "$data" ]; then echo "profil déjà présent dans $data : essai annulé"; exit 1; fi
 mkdir -p "$data"
-echo '{"mcp_enabled": true, "mcp_notice": false, "check_updates": false, "addons_auto_update": false, "background_prompt_done": true, "restore_session": false}' > "$data/settings.json"
+echo '{"mcp_enabled": true, "mcp_notice": false, "check_updates": false, "addons_auto_update": false, "background_prompt_done": true, "edge_prompt_done": true, "restore_session": false}' > "$data/settings.json"
 
 site="$(mktemp -d)"
 for page in froid chaud fichier; do echo "<!doctype html><meta charset=utf-8><title>Page $page</title><h1>Page $page</h1>" > "$site/$page.html"; done
@@ -200,12 +200,14 @@ for letter in CommandLine.arguments[2].utf16 { press(0, [letter]) }
 press(36)
 SWIFT
 swiftc "$site/taper.swift" -o "$site/taper"
+# Le clavier va à l'application de devant : TitanFox, quoi qu'il se soit passé avant.
+front() { osascript -l JavaScript -e "ObjC.import('AppKit'); \$.NSRunningApplication.runningApplicationsWithBundleIdentifier('io.github.loicdelaunay.titanfox').objectAtIndex(0).activateWithOptions(3)" > /dev/null; sleep 1; }
 open -a "$app" "$base/prive.html"
 sleep 4; screencapture -x "$out/identifiants.png"
-"$site/taper" renard faux
+front; "$site/taper" renard faux
 sleep 3; screencapture -x "$out/identifiants-refuses.png"
 if shown "Prive ouvert"; then check "un mauvais mot de passe est refusé" 1; else check "un mauvais mot de passe est refusé" 0; fi
-"$site/taper" renard "terrier é"
+front; "$site/taper" renard "terrier é"
 wait_for 20 shown "Prive ouvert"; check "le site protégé s'ouvre avec le bon" $?
 open -a "$app" "$base/prive.csv"
 

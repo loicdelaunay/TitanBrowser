@@ -9,6 +9,7 @@ use std::time::Duration;
 use gpui::{ClickEvent, Context, Div, Window, div, prelude::*, px};
 use serde_json::Value;
 use titanfox_addons::catalogue::{Catalogue, DEFAULT_URL, Entry};
+use titanfox_addons::userscript::{self, Draft};
 use titanfox_addons::{Action, Addon, Context as AddonContext, Origin, Registry, SettingKind, Storage};
 use titanfox_ipc::{SiteDarkMode, SiteDarkRule, ShellMsg, TabId};
 
@@ -62,6 +63,8 @@ pub(super) struct AddonsState {
     /// Réglages dépliés dans la page des réglages.
     expanded: Option<String>,
     message: Option<(bool, String)>,
+    /// Script utilisateur lu, pas encore accepté.
+    draft: Option<Box<Draft>>,
     /// Dernier catalogue lu.
     catalogue: Option<Arc<Catalogue>>,
     /// Lecture du catalogue ou installation en cours.
@@ -420,7 +423,98 @@ impl Browser {
         .detach();
     }
 
+    /// Script utilisateur : lu, montré, puis installé s'il est accepté.
+    fn read_script(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.addons.message = Some((true, "Lecture du script…".into()));
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            // Ses bibliothèques sont téléchargées : hors du fil d'interface.
+            let read = cx
+                .background_spawn(async move {
+                    let code = std::fs::read_to_string(path).map_err(|_| anyhow::anyhow!("fichier illisible"))?;
+                    userscript::prepare(&code, "")
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match read {
+                    Ok(draft) => {
+                        this.addons.message = None;
+                        this.addons.draft = Some(Box::new(draft));
+                    },
+                    Err(error) => this.addons.message = Some((false, format!("Script refusé : {error:#}."))),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn accept_script(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = self.addons.draft.take() else { return };
+        match draft.install(&self.profile.data_dir) {
+            Ok(_) => {
+                self.addons.message = Some((true, format!("« {} » {} installé. Rechargez ses sites pour le voir.", draft.name, draft.version)));
+                self.addons_changed(window, cx);
+            },
+            Err(error) => {
+                self.addons.message = Some((false, format!("Script refusé : {error:#}.")));
+                cx.notify();
+            },
+        }
+    }
+
+    /// Ce que le script demande, avant de l'installer.
+    fn render_draft(&self, draft: &Draft, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let title = match draft.replaces(&self.profile.data_dir) {
+            Some(old) => format!("Mettre à jour « {} » ({old} → {}) ?", draft.name, draft.version),
+            None => format!("Installer « {} » {} ?", draft.name, draft.version),
+        };
+        let sites = if draft.all_sites { "tous les sites".to_owned() } else { draft.matches.join(", ") };
+        let mut facts = vec![
+            draft.description.clone(),
+            format!("Auteur : {}", if draft.author.is_empty() { "non précisé" } else { &draft.author }),
+            format!("Il lira et modifiera : {sites}"),
+        ];
+        if !draft.exclude.is_empty() {
+            facts.push(format!("Sauf : {}", draft.exclude.join(", ")));
+        }
+        if !draft.connect.is_empty() {
+            facts.push(format!("Il échangera avec : {}", draft.connect.join(", ").replace("*.", "")));
+        }
+        if draft.storage {
+            facts.push("Il gardera des données sur cet ordinateur.".into());
+        }
+        facts.extend(draft.record.requires.iter().map(|library| format!("Bibliothèque figée : {} (empreinte {}…)", library.url, &library.sha256[..16])));
+        let mut card = div()
+            .p(px(14.))
+            .rounded(shape::MEDIUM)
+            .bg(theme.surface_container_highest)
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(div().body_large().text_color(theme.on_surface).child(title));
+        for fact in facts.into_iter().filter(|fact| !fact.is_empty()) {
+            card = card.child(div().body_small().text_color(theme.on_surface_variant).child(fact));
+        }
+        for warning in &draft.warnings {
+            card = card.child(div().body_small().text_color(theme.error).child(warning.clone()));
+        }
+        card.child(
+            div()
+                .flex()
+                .gap(px(8.))
+                .child(filled_button("script-install", "Installer", theme).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.accept_script(window, cx))))
+                .child(text_button("script-cancel", "Annuler", theme.primary).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.addons.draft = None;
+                    cx.notify();
+                }))),
+        )
+    }
+
     fn install_addon(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if path.is_file() && path.to_string_lossy().to_lowercase().ends_with(".js") {
+            return self.read_script(path.to_owned(), window, cx);
+        }
         match titanfox_addons::install(&self.profile.data_dir, path) {
             Ok(addon) => {
                 let manifest = &addon.manifest;
@@ -453,6 +547,10 @@ impl Browser {
             let color = if *good { theme.primary } else { theme.error };
             list = list.child(div().body_medium().text_color(color).child(text.clone()));
         }
+        if let Some(draft) = self.addons.draft.take() {
+            list = list.child(self.render_draft(&draft, theme, cx));
+            self.addons.draft = Some(draft);
+        }
         for (folder, error) in &self.addons.errors {
             list = list.child(div().body_small().text_color(theme.error).child(format!("Dossier « {folder} » ignoré : {error}")));
         }
@@ -464,7 +562,7 @@ impl Browser {
             .flex()
             .flex_wrap()
             .gap(px(8.))
-            .child(filled_button("addon-install", "Installer un .zip…", theme).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.pick_addon(false, window, cx))))
+            .child(filled_button("addon-install", "Installer un fichier…", theme).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.pick_addon(false, window, cx))))
             .child(text_button("addon-install-folder", "Installer un dossier…", theme.primary).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.pick_addon(true, window, cx))))
             .child(text_button("addon-open-folder", "Ouvrir le dossier des addons", theme.primary).on_click(move |_, _, _| {
                 let _ = std::fs::create_dir_all(&dir);
@@ -496,10 +594,11 @@ impl Browser {
                 ))),
                 Row::new(
                     "Ajouter un addon",
-                    "Un addon peut lire et modifier les pages qu'il vise : n'installez que ceux de confiance. Pour en écrire \
-                     un : addons/README.md, dans le dépôt de TitanFox.",
+                    "Archive .zip, dossier, ou script utilisateur .user.js (Greasemonkey, Tampermonkey). Un addon peut lire et \
+                     modifier les pages qu'il vise : n'installez que ceux de confiance. Pour en écrire un : addons/README.md, \
+                     dans le dépôt de TitanFox.",
                 )
-                .keywords("installer zip dossier creer developper")
+                .keywords("installer zip dossier creer developper script utilisateur userscript greasemonkey tampermonkey")
                 .wide(actions),
             ],
             advanced: vec![

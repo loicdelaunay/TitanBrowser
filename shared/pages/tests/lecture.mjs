@@ -183,20 +183,89 @@ for (const [index, dark] of scripts.dark.entries()) {
 }
 
 // --- Lecture à voix haute (Chromium sans tête n'a pas de voix : elles sont simulées) ---
+const VOICES = `window.spoken = []; window.cancelled = 0;
+  Object.defineProperty(window, 'speechSynthesis', { value: Object.assign(new EventTarget(), {
+    speaking: true, speak: (u) => { window.spoken.push(u); }, cancel: () => { window.cancelled++; },
+    getVoices: () => window.sansVoix ? [] : [['voix-paul', 'Paul', 'fr-FR'], ['voix-anne', 'Anne', 'fr_CA'], ['voix-john', 'John', 'en-US']].map(([voiceURI, name, lang]) => ({ voiceURI, name, lang, localService: true })),
+  }) });
+  window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };`;
+const said = (page) => page.evaluate(() => { const u = window.spoken.at(-1); return u && { text: u.text, rate: u.rate, voice: u.voice && u.voice.name, lang: u.lang, count: window.spoken.length }; });
+const finished = (page) => page.evaluate(() => { window.spoken.at(-1).onend(); });
+const last = (messages, kind) => messages.filter((m) => m.startsWith('__tf_reader:voix:')).map((m) => JSON.parse(m.slice(17))).filter((m) => kind in m).at(-1)?.[kind];
+const highlighted = (page) => page.evaluate(() => { const h = CSS.highlights.get('titanfox-voix'); return h ? [...h].map((r) => r.toString().replace(/\s+/g, ' ').trim()).join() : null; });
 {
-  const { page, run } = await open(ARTICLE, `window.spoken = [];
-    Object.defineProperty(window, 'speechSynthesis', { value: { speak: (u) => { window.spoken.push(u); }, cancel: () => { window.cancelled = (window.cancelled || 0) + 1; } } });`);
+  const { page, run, messages } = await open(ARTICLE, VOICES);
+  await run(scripts.aloud.start);
+  await page.waitForFunction(() => window.spoken.length);
+  let now = await said(page);
+  check('voix, hors du mode lecture : commence par le titre, réglages repris', now.text === 'La traversée de la baie' && now.rate === 1.5 && now.voice === 'Paul' && now.lang === 'fr-FR', now);
+  check('voix : seules celles de la langue de la page', last(messages, 'voices').voices.map((v) => v.name).join() === 'Paul,Anne' && last(messages, 'voices').used === 'voix-paul', last(messages, 'voices'));
+  await finished(page);
+  now = await said(page);
+  check('voix : une phrase à la fois', now.text === 'Paragraphe 1.', now);
+  check('voix : rien n’est surligné ni affiché dans la page', await highlighted(page) === null && await page.locator('dialog').count() === 0);
+  const progress = last(messages, 'progress');
+  check('voix : avancement annoncé', progress.at === 1 && progress.playing && progress.count > 60, progress);
+  const texts = [];
+  for (let i = 0; i < 12; i++) { await finished(page); texts.push((await said(page)).text); }
+  check('voix : ni menu, ni formulaire piégé, morceaux courts', texts.every((t) => t.length <= 240 && !/Menu du site|Bandeau/.test(t)), texts);
+
+  // Le mode lecture s'ouvre pendant la lecture : même phrase, surlignée.
+  const before = await said(page);
+  await run(scripts.enter);
+  now = await said(page);
+  check('voix : le mode lecture ouvert suit la phrase en cours', now.count === before.count && await highlighted(page) === before.text, { before, highlighted: await highlighted(page) });
+  await shot(page, 'voix');
+  await run(scripts.aloud.next);
+  const after = await said(page);
+  await run(scripts.aloud.previous);
+  check('voix : phrase suivante, puis précédente', after.text !== before.text && (await said(page)).text === before.text && await highlighted(page) === before.text);
+  await run(scripts.aloud.rate);
+  await run(scripts.aloud.voice);
+  now = await said(page);
+  check('voix : vitesse et voix changées, la phrase reprend', now.rate === 2 && now.voice === 'Anne' && now.lang === 'fr_CA' && now.text === before.text, now);
+  await page.getByRole('button', { name: 'Mettre la lecture en pause' }).click();
+  await finished(page);
+  check('voix : pause depuis la vue', !last(messages, 'progress').playing && (await said(page)).count === now.count && await highlighted(page) === before.text);
+  await run(scripts.aloud.toggle);
+  check('voix : reprise à la même phrase', (await said(page)).text === before.text && last(messages, 'progress').playing);
+  const cancelled = await page.evaluate(() => window.cancelled);
+  await run(scripts.exit);
+  check('voix : quitter le mode lecture arrête tout', last(messages, 'ended') === true && await page.evaluate(() => window.cancelled) > cancelled && !(await run(scripts.aloud.active)) && await highlighted(page) === null);
   await run(scripts.enter);
   await page.getByRole('button', { name: 'Lire à voix haute' }).click();
-  const next = () => page.evaluate(() => { const last = window.spoken.at(-1); last.onend?.(); });
-  await next();
-  const state = await page.evaluate(() => ({ texts: window.spoken.map((u) => u.text), lang: window.spoken[0].lang }));
-  check('voix : titre puis paragraphes, en morceaux courts', state.texts[0] === 'La traversée de la baie' && state.texts[1].startsWith('Paragraphe 1.') && state.lang === 'fr' && state.texts.every((t) => t.length <= 240), state);
-  check('voix : passage lu mis en évidence', await inView(page, (shadow) => shadow.querySelectorAll('.spoken').length) === 1);
-  await page.getByRole('button', { name: 'Mettre la lecture en pause' }).click();
-  const count = await page.evaluate(() => window.spoken.length);
-  await next();
-  check('voix : pause', await inView(page, (shadow) => shadow.querySelectorAll('.spoken').length) === 0 && await page.evaluate(() => window.spoken.length) === count);
+  check('voix : le bouton de la vue demande la lecture à TitanFox', messages.at(-1) === '__tf_reader:jeton:{"speak":true}', messages.at(-1));
+  await run(scripts.exit);
+
+  // Fin du texte, erreur du moteur, page quittée.
+  await run(scripts.aloud.start);
+  await page.waitForFunction((n) => window.spoken.length > n, (await said(page)).count - 1);
+  await page.evaluate(() => { for (let i = 0; i < 500; i++) window.spoken.at(-1).onend(); });
+  check('voix : arrêt à la fin du texte', last(messages, 'ended') === true && !(await run(scripts.aloud.active)));
+  let count = (await said(page)).count;
+  await run(scripts.aloud.start);
+  await page.waitForFunction((n) => window.spoken.length > n, count);
+  await page.evaluate(() => window.spoken.at(-1).onerror({ error: 'synthesis-failed' }));
+  check('voix : une panne est signalée', last(messages, 'failed') === 'synthesis-failed' && !(await run(scripts.aloud.active)));
+  await page.evaluate(() => { window.sansVoix = true; });
+  await run(scripts.aloud.start);
+  await page.waitForFunction(() => !window.__tfAloud.active());
+  check('voix : ordinateur sans voix', last(messages, 'refused') === 'voix');
+  await page.evaluate(() => { window.sansVoix = false; });
+  await run(scripts.aloud.start);
+  await page.waitForFunction(() => window.__tfAloud.active());
+  const quiet = await page.evaluate(() => new Promise((done) => { const n = window.cancelled; dispatchEvent(new PageTransitionEvent('pagehide')); done(window.cancelled > n && !window.__tfAloud.active()); }));
+  check('voix : silence en quittant la page', quiet);
+  await page.close();
+}
+{
+  // Pas un article : le contenu visible, sans le menu ni les notes.
+  const { page, run, messages } = await open(PAGE('<main>Bonjour.<sup><a href="#n">[2]</a></sup> Ceci suit<br>la ligne. <span hidden>Caché.</span><div>Un <b>bloc</b> à part</div><button>Envoyer</button></main>'), VOICES);
+  await run(scripts.aloud.start);
+  await page.waitForFunction(() => window.spoken.length);
+  const texts = [(await said(page)).text];
+  while (!last(messages, 'ended')) { await finished(page); const now = await said(page); if (now.count > texts.length) texts.push(now.text); }
+  check('voix : page ordinaire', texts.join('|') === 'Bonjour.|Ceci suit|la ligne.|Un bloc à part', texts);
   await page.close();
 }
 

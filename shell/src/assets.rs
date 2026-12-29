@@ -36,6 +36,7 @@ macro_rules! icons {
 }
 
 icons! {
+    AccountCircle => "account_circle",
     Add => "add",
     Apps => "apps",
     ArrowBack => "arrow_back",
@@ -62,6 +63,7 @@ icons! {
     ContentCut => "content_cut",
     ContentPaste => "content_paste",
     Contrast => "contrast",
+    CreditCard => "credit_card",
     DarkMode => "dark_mode",
     Database => "database",
     Delete => "delete",
@@ -106,6 +108,13 @@ icons! {
     NoEncryption => "no_encryption",
     Notifications => "notifications",
     OpenInNew => "open_in_new",
+    Keyboard => "keyboard",
+    Reset => "restart_alt",
+    Later => "schedule",
+    Save => "save",
+    SkipNext => "skip_next",
+    SkipPrevious => "skip_previous",
+    Speak => "text_to_speech",
     Palette => "palette",
     PanelClose => "left_panel_close",
     PanelOpen => "left_panel_open",
@@ -115,6 +124,7 @@ icons! {
     PlayArrow => "play_arrow",
     Power => "power_settings_new",
     PhotoCamera => "photo_camera",
+    PictureInPicture => "picture_in_picture",
     Print => "print",
     Progress => "progress_activity",
     Public => "public",

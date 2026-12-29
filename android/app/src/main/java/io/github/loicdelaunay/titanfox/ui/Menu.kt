@@ -14,6 +14,7 @@ import androidx.core.graphics.drawable.IconCompat
 import io.github.loicdelaunay.titanfox.AppModel
 import io.github.loicdelaunay.titanfox.MainActivity
 import io.github.loicdelaunay.titanfox.R
+import io.github.loicdelaunay.titanfox.browser.Shot
 import io.github.loicdelaunay.titanfox.browser.Tab
 import kotlinx.coroutines.launch
 
@@ -77,6 +78,18 @@ fun BrowserMenu(model: AppModel, ui: UiState, tab: Tab?, wide: Boolean) {
             Item(R.drawable.ic_apps, "Ouvrir avec une application…") { openUrlWithApp(context, tab.url); close() }
             if (sync.signedIn && sync.devices.any { !it.current }) {
                 Item(R.drawable.ic_smartphone, "Envoyer vers un appareil") { ui.sendUrl = tab.url; close() }
+            }
+            var capture by remember(ui.menuOpen) { mutableStateOf(false) }
+            DropdownMenuItem(
+                text = { Text("Capturer la page") },
+                leadingIcon = { TfIcon(R.drawable.ic_photo_camera, null) },
+                trailingIcon = { TfIcon(if (capture) R.drawable.ic_expand_less else R.drawable.ic_expand_more, null) },
+                onClick = { capture = !capture },
+            )
+            if (capture) {
+                Item(R.drawable.ic_web, "Toute la page") { browser.capture.start(tab, Shot.FULL); close() }
+                Item(R.drawable.ic_screenshot_region, "La page visible") { browser.capture.start(tab, Shot.VISIBLE); close() }
+                Item(R.drawable.ic_select_window, "Un élément…") { browser.capture.start(tab, Shot.ELEMENT); close() }
             }
             Item(R.drawable.ic_search, "Rechercher dans la page") { browser.openFind(); close() }
             DropdownMenuItem(

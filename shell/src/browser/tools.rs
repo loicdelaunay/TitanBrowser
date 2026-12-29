@@ -27,6 +27,8 @@ pub(super) enum Pending {
     Find,
     /// Mode lecture.
     Reader(super::reader::Query),
+    /// Lecture à voix haute de l'onglet.
+    Aloud(TabId),
     /// État de la page, pour les logs de l'onglet.
     DevLog(TabId),
     /// Tâche qui attend la réponse (capture de la page).
@@ -34,6 +36,38 @@ pub(super) enum Pending {
 }
 
 impl Browser {
+    /// Menu › « Image dans l'image » : la plus grande vidéo de la page.
+    pub(super) fn toggle_pip(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active).filter(|tab| tab.is_web()) else { return };
+        let id = tab.id;
+        let script = titanfox_pages::scripts::pip_toggle_script();
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        // Chromium n'accepte que depuis un geste de l'utilisateur, ce que dit
+        // `userGesture` ; WebKit considère ainsi tout script de l'application.
+        self.request(Pending::Answer(sender), |request| {
+            if cfg!(windows) {
+                let params = json!({ "expression": script, "userGesture": true, "returnByValue": true }).to_string();
+                ShellMsg::Cdp { id, request, session: None, method: "Runtime.evaluate".into(), params }
+            } else {
+                ShellMsg::EvalJs { id, request, script }
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(answer)) = receiver.await else { return };
+            let notice = if answer.contains("cadre") {
+                "La vidéo est dans un lecteur intégré : survolez-la et utilisez son bouton « Image dans l'image »."
+            } else if answer.contains("aucune") {
+                "Aucune vidéo à détacher dans cette page. Lancez-la d'abord."
+            } else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.show_toast(notice, None, cx);
+            });
+        })
+        .detach();
+    }
+
     /// Envoie une requête au moteur et note qui attend la réponse.
     pub(super) fn request(&mut self, pending: Pending, build: impl FnOnce(u64) -> ShellMsg) -> u64 {
         let request = self.next_request;
@@ -65,6 +99,7 @@ impl Browser {
             Some(Pending::Inspector(query)) => self.on_inspector_result(query, result, cx),
             Some(Pending::Find) => self.on_find_result(result, cx),
             Some(Pending::Reader(query)) => self.on_reader_result(query, result, cx),
+            Some(Pending::Aloud(id)) => self.on_aloud_result(id, result, cx),
             Some(Pending::DevLog(id)) => self.finish_tab_log(id, Some(result.unwrap_or_else(|error| error)), cx),
             Some(Pending::Answer(sender)) => drop(sender.send(result)),
             None => {},
@@ -81,7 +116,7 @@ impl Browser {
                         dialog.fail(reason.to_owned());
                     }
                 },
-                Pending::Inspector(_) | Pending::Find | Pending::Reader(_) | Pending::DevLog(_) | Pending::Answer(_) => {},
+                Pending::Inspector(_) | Pending::Find | Pending::Reader(_) | Pending::Aloud(_) | Pending::DevLog(_) | Pending::Answer(_) => {},
             }
         }
         cx.notify();
@@ -295,7 +330,7 @@ impl Browser {
         match command {
             "new_page" => {
                 let input = args.get("url").and_then(Value::as_str).unwrap_or("about:blank");
-                let destination = omnibox::resolve(input, self.settings().search_engine).ok_or("url vide")?;
+                let destination = omnibox::resolve(input, &self.settings().engines()).ok_or("url vide")?;
                 let background = args["background"] == true;
                 if !self.visible && !background {
                     self.reveal(Vec::new(), window, cx);
@@ -327,7 +362,7 @@ impl Browser {
                 let script = match command {
                     "navigate" => {
                         let input = args.get("url").and_then(Value::as_str).ok_or("paramètre « url » manquant")?;
-                        match omnibox::resolve(input, self.settings().search_engine) {
+                        match omnibox::resolve(input, &self.settings().engines()) {
                             Some(Destination::Url(url)) => {
                                 self.send(ShellMsg::Navigate { id, url });
                                 return Ok(Value::Null);
@@ -393,7 +428,7 @@ impl Browser {
                 return Ok(Value::Array((0..self.tabs.len()).map(|i| self.tab_json(i)).collect()));
             },
             "open_tab" => match args.get("url").and_then(Value::as_str) {
-                Some(input) => match omnibox::resolve(input, self.settings().search_engine) {
+                Some(input) => match omnibox::resolve(input, &self.settings().engines()) {
                     Some(Destination::Url(url)) => self.open_url_in_new_tab(url, window, cx),
                     Some(Destination::Internal(page)) => self.show_page(page, window, cx),
                     None => return Err("url vide".into()),
@@ -443,7 +478,7 @@ impl Browser {
                     let index = self.target_tab(args)?;
                     self.activate(index, window, cx);
                 }
-                let destination = omnibox::resolve(input, self.settings().search_engine).ok_or("url vide")?;
+                let destination = omnibox::resolve(input, &self.settings().engines()).ok_or("url vide")?;
                 self.navigate(destination, window, cx);
             },
             "reload" => self.reload(cx),
@@ -477,6 +512,10 @@ impl Browser {
                 let name = args.get("name").cloned().ok_or("paramètre « name » manquant")?;
                 let shortcut: titanfox_ipc::Shortcut =
                     serde_json::from_value(name).map_err(|error| format!("raccourci inconnu : {error}"))?;
+                // Un assistant ne ferme pas le navigateur de l'utilisateur.
+                if shortcut == titanfox_ipc::Shortcut::Quit {
+                    return Err("ce raccourci est réservé à l'utilisateur".into());
+                }
                 self.on_shortcut(shortcut, window, cx);
             },
             _ => return Err(format!("outil inconnu : {tool}")),

@@ -10,7 +10,7 @@ use gpui::{
     Hsla, Image, MouseButton, MouseDownEvent, PathBuilder, Pixels, ScrollEvent, SharedString, Stateful,
     Transformation, Window, WindowControlArea, canvas, div, img, point, prelude::*, px, rgb,
 };
-use titanfox_ipc::Rect;
+use titanfox_ipc::{Rect, Shortcut};
 
 use super::groups::{GroupColor, GroupId};
 use super::overlay::OverlayKind;
@@ -310,7 +310,10 @@ impl Browser {
         layers.extend(self.render_edge_prompt(window, cx));
         layers.extend(self.render_popup_notice(window, cx));
         layers.extend(self.render_capture(window, cx));
+        layers.extend(self.render_aloud(window, cx));
+        layers.extend(self.render_toast(window, cx));
         layers.extend(self.render_password_layers(window, cx));
+        layers.extend(self.render_form_layers(window, cx));
 
         let mut root = root.id("window-root").on_drag_move::<DraggedTab>(cx.listener(|this, _, _, cx| {
             if this.tab_drop.is_none() {
@@ -465,6 +468,8 @@ impl Browser {
             TabContent::Page(InternalPage::Extensions) => Icon::Extension,
             TabContent::Page(InternalPage::SyncedTabs) => Icon::Cloud,
             TabContent::Page(InternalPage::Passwords) => Icon::Key,
+            TabContent::Page(InternalPage::Autofill) => Icon::CreditCard,
+            TabContent::Page(InternalPage::ReadingList) => Icon::Later,
             TabContent::Web if tab.crashed.is_some() => Icon::Error,
             TabContent::Web if tab.hibernated => Icon::Bedtime,
             TabContent::Web => Icon::Public,
@@ -1207,7 +1212,7 @@ impl Browser {
             .flex()
             .items_center()
             .justify_center()
-            .tooltip(crate::ui::tooltip("Nouvel onglet (Ctrl+T)"))
+            .tooltip(crate::ui::tooltip(self.with_keys("Nouvel onglet", Shortcut::NewTab)))
             .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx)))
             .child(
                 div()
@@ -1665,15 +1670,16 @@ impl Browser {
             .children((optional >= 3).then(|| {
                 icon_button("bookmarks", Icon::Bookmarks, &theme)
                     .occlude()
-                    .tooltip(crate::ui::tooltip("Marque-pages (Ctrl+Maj+O)"))
+                    .tooltip(crate::ui::tooltip(self.with_keys("Marque-pages", Shortcut::ShowBookmarks)))
                     .on_click(cx.listener(|this, _, window, cx| this.show_page(InternalPage::Bookmarks, window, cx)))
             }))
             .children((optional >= 4).then(|| {
                 icon_button("history", Icon::History, &theme)
                     .occlude()
-                    .tooltip(crate::ui::tooltip("Historique (Ctrl+H)"))
+                    .tooltip(crate::ui::tooltip(self.with_keys("Historique", Shortcut::ShowHistory)))
                     .on_click(cx.listener(|this, _, window, cx| this.show_page(InternalPage::History, window, cx)))
             }))
+            .children(self.render_profile_button(cx))
             .child(
                 icon_button("settings", Icon::Settings, &theme)
                     .occlude()
@@ -1737,7 +1743,8 @@ impl Browser {
         let focused = self.address.read(cx).is_focused(window);
         let lead = match &tab.content {
             TabContent::Page(_) => Icon::Search,
-            TabContent::Web if tab.url.starts_with("https://") => Icon::Lock,
+            TabContent::Web if tab.url.starts_with("https://") && !tab.certificate_accepted => Icon::Lock,
+            TabContent::Web if tab.url.starts_with("https://") => Icon::NoEncryption,
             TabContent::Web if tab.url.starts_with("http://") => Icon::NoEncryption,
             TabContent::Web if tab.url.starts_with("file:") => Icon::Description,
             TabContent::Web => Icon::Public,
@@ -1823,7 +1830,7 @@ impl Browser {
                     .child(format!("{} %", (tab.zoom * 100.0).round() as i32)),
             );
         }
-        let small_button = |id: &'static str, glyph: Icon, color, tip: &'static str| {
+        let small_button = |id: &'static str, glyph: Icon, color, tip: String| {
             let hover = theme.hover(color);
             div()
                 .id(id)
@@ -1864,15 +1871,15 @@ impl Browser {
         }
         if tab.is_web() && is_web_url(&tab.url) && !tab.hibernated && self.mode == Mode::Main {
             bar = bar.child(
-                small_button("install-app", Icon::Install, theme.on_surface_variant, "Installer l'application")
+                small_button("install-app", Icon::Install, theme.on_surface_variant, "Installer l'application".into())
                     .on_click(cx.listener(|this, _, window, cx| this.start_install(window, cx))),
             );
         }
         if let Some(open) = self.reader_button() {
             let (color, tip) =
-                if open { (theme.primary, "Quitter le mode lecture (F9)") } else { (theme.on_surface_variant, "Mode lecture (F9)") };
+                if open { (theme.primary, "Quitter le mode lecture") } else { (theme.on_surface_variant, "Mode lecture") };
             bar = bar.child(
-                small_button("reader", Icon::MenuBook, color, tip)
+                small_button("reader", Icon::MenuBook, color, self.with_keys(tip, Shortcut::ReaderMode))
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_reader(window, cx))),
             );
         }
@@ -1880,13 +1887,13 @@ impl Browser {
         let tab = &self.tabs[self.active];
         if tab.is_web() && is_web_url(&tab.url) {
             let (glyph, color, tip) = if self.is_bookmarked(&tab.url) {
-                (Icon::StarFill, theme.primary, "Modifier le favori (Ctrl+D)")
+                (Icon::StarFill, theme.primary, "Modifier le favori")
             } else {
-                (Icon::Star, theme.on_surface_variant, "Ajouter aux favoris (Ctrl+D)")
+                (Icon::Star, theme.on_surface_variant, "Ajouter aux favoris")
             };
             let corner = self.star_corner.clone();
             bar = bar.child(
-                small_button("bookmark", glyph, color, tip)
+                small_button("bookmark", glyph, color, self.with_keys(tip, Shortcut::ToggleBookmark))
                     .relative()
                     .child(
                         canvas(move |bounds, _, _| corner.set(Some(bounds.bottom_right() + point(px(0.), sp(6.)))), |_, _, _, _| {})

@@ -3,6 +3,35 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.35 — 2026-12-30
+
+Des profils séparés pour le travail et le personnel, le DNS sécurisé, les vidéos dans une fenêtre flottante ; sur Mac, les notifications des sites et les certificats de votre box ou de votre NAS.
+
+### Nouveautés
+- **Profils** (menu ⋮ › Profils) : travail, personnel… Chacun a ses onglets, marque-pages, mots de passe, connexions, extensions et réglages, dans ses propres fenêtres. Une pastille de couleur dit lequel est ouvert.
+- **DNS sécurisé** et **proxy** (Réglages › Confidentialité › Réseau) : votre opérateur ne voit plus le nom des sites que vous ouvrez. Cloudflare, Quad9, FDN, AdGuard, Google ou votre propre service, avec un bouton pour l'essayer. Proxy HTTP ou SOCKS 5, avec des exceptions.
+- **Image dans l'image** : au survol d'une vidéo, un bouton la détache dans une petite fenêtre qui reste devant les autres.
+- Mac : les **notifications des sites** (messageries, agenda…) s'affichent dans le centre de notifications, avec votre accord, tant que leur onglet est ouvert.
+- Mac : un **certificat non reconnu** (box, NAS, serveur personnel) n'est plus une impasse. TitanFox explique le risque et permet de continuer, pour 30 jours et pour ce certificat seulement.
+- Mac : les sites peuvent demander votre **position**, avec votre accord.
+- **Adresses et cartes bancaires** (Windows et Mac) : TitanFox propose de les enregistrer, puis de les remplir d'un clic. Les cartes, seulement sur les sites sécurisés et après confirmation par Windows Hello, Touch ID ou le mot de passe du Mac ; le cryptogramme n'est jamais gardé. Chez un prestataire (Stripe, Adyen…), la liste nomme le site qui recevra la carte. Tout se gère dans la page « Adresses et cartes ».
+- **Moteurs de recherche au choix** (Réglages › Recherche) : ajoutez le vôtre avec son adresse. Dans la barre d'adresse, un mot-clé suivi d'un espace cherche avec son moteur, comme « @google météo ».
+- **Raccourcis clavier personnalisables** (Réglages › Raccourcis) : cliquez sur une combinaison, tapez la nouvelle. Les conflits sont signalés, et les menus affichent vos raccourcis.
+- **Liste de lecture** : « Lire plus tard » au clic droit d'un onglet, d'une page ou d'un lien. La liste est dans ⋮ › Marque-pages.
+- **Lecture à voix haute** : ⋮ › Page et outils, ou le mode lecture, avec pause, phrase précédente ou suivante, vitesse et voix. La phrase lue est surlignée dans le mode lecture.
+- **Enregistrer la page** (Ctrl+S ou ⌘S) : complète en un seul fichier, ou en HTML seul.
+- **Scripts utilisateur** (`.user.js`, Greasemonkey et Tampermonkey) : TitanFox montre l'auteur, les sites visés et les permissions avant d'installer. Depuis un fichier sur ordinateur, depuis un lien ou un fichier sur Android.
+
+### Android
+- **Mots de passe** : TitanFox propose de les enregistrer après une connexion et les remplit au toucher. Ils sont chiffrés par le téléphone, visibles après déverrouillage, et synchronisables avec les ordinateurs sous Windows (à activer sur chaque appareil). Si Google ou une autre application s'en occupe déjà, TitanFox demande une fois qui doit le faire.
+- **Capturer la page**, dans le menu ⋮ : toute la page, la page visible ou un élément. L'image est copiée, à enregistrer ou à partager.
+- **Notifications des sites**, avec votre accord, tant que leur onglet est ouvert.
+
+### Corrections
+- Mac : ⌘1 à ⌘9, depuis une page, mènent au bon onglet. L'historique est ⌘Y, dans les pages comme dans l'interface.
+- Mac : après un changement de réglage (mode sombre, bloqueur, addons…), les pages suivantes perdaient les scripts de TitanFox, donc le mode sombre, les raccourcis et le choix d'un élément. Ils restent en place.
+- **Addons** : leur code reste cantonné aux sites qu'ils annoncent, et une page ne peut plus parler à leur place.
+
 ## 0.5.34 — 2026-12-29
 
 Clic droit dans une page : « Capturer la page » copie la page entière, sa partie visible ou un seul élément.

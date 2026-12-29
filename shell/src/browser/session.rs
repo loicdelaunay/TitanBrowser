@@ -147,6 +147,7 @@ impl Browser {
                     this.purge_history_if_due();
                     this.refresh_extension_settings(cx);
                     this.report_tabs_to_sync(cx);
+                    this.send_notice_decisions();
                     let on_home = this
                         .tabs
                         .get(this.active)

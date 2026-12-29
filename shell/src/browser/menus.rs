@@ -2,7 +2,7 @@
 //! contextuel des pages, listes `<select>` et panneau du bloqueur.
 
 use gpui::{Anchor, AnyElement, ClipboardItem, Context, Div, Pixels, Point, Window, div, prelude::*, px};
-use titanfox_ipc::{PageAction, PageMenuEntry, ShellMsg, TabId};
+use titanfox_ipc::{PageAction, PageMenuEntry, ShellMsg, Shortcut, TabId};
 
 use super::bookmarks_bar::{BarItem, Slot};
 use super::page_capture::Shot;
@@ -37,6 +37,7 @@ fn submenu_title(submenu: Submenu) -> &'static str {
         Submenu::Extensions => "Extensions et addons",
         Submenu::Page => "Page et outils",
         Submenu::View => "Affichage",
+        Submenu::Profiles => "Profils",
     }
 }
 
@@ -57,6 +58,7 @@ impl Browser {
             Submenu::Extensions => self.extensions_submenu(),
             Submenu::Page => self.page_submenu(),
             Submenu::View => self.view_submenu(),
+            Submenu::Profiles => self.profiles_submenu(),
         };
         entries.push(MenuEntry::Separator);
         entries.push(
@@ -78,13 +80,13 @@ impl Browser {
             MenuItem::new(submenu_title(submenu), move |this, _, cx| this.show_submenu(Some(submenu), cx)).icon(glyph).submenu().into()
         };
         let mut entries: Vec<MenuEntry> = vec![
-            MenuItem::new("Nouvel onglet", |this, window, cx| this.new_tab(window, cx)).icon(Icon::Add).shortcut("Ctrl+T").into(),
+            MenuItem::new("Nouvel onglet", |this, window, cx| this.new_tab(window, cx)).icon(Icon::Add).keys(self.key_label(Shortcut::NewTab)).into(),
             MenuItem::new("Nouvelle fenêtre", |_, _, cx| crate::open_detached_window(Vec::new(), None, 1.0, cx))
                 .icon(Icon::OpenInNew)
                 .into(),
             MenuItem::new("Nouvelle fenêtre privée", |_, _, cx| crate::open_private_window(Vec::new(), cx))
                 .icon(Icon::Incognito)
-                .shortcut("Ctrl+Maj+N")
+                .keys(self.key_label(Shortcut::NewPrivateWindow))
                 .into(),
             MenuEntry::Separator,
         ];
@@ -105,10 +107,13 @@ impl Browser {
             submenu(Submenu::Bookmarks, Icon::Bookmarks),
             MenuItem::new("Téléchargements", |this, window, cx| this.show_downloads(window, cx))
                 .icon(Icon::Download)
-                .shortcut("Ctrl+J")
+                .keys(self.key_label(Shortcut::ShowDownloads))
                 .into(),
             MenuItem::new("Mots de passe", |this, window, cx| this.show_page(InternalPage::Passwords, window, cx))
                 .icon(Icon::Key)
+                .into(),
+            MenuItem::new("Adresses et cartes", |this, window, cx| this.show_page(InternalPage::Autofill, window, cx))
+                .icon(Icon::CreditCard)
                 .into(),
             submenu(Submenu::Extensions, Icon::Extension),
             MenuEntry::Separator,
@@ -117,7 +122,11 @@ impl Browser {
             entries.push(MenuEntry::Custom(self.zoom_row(cx)));
         }
         entries.push(MenuEntry::Custom(self.theme_row(cx)));
-        entries.extend([submenu(Submenu::Page, Icon::Description), submenu(Submenu::View, Icon::DesktopWindows), MenuEntry::Separator]);
+        entries.extend([submenu(Submenu::Page, Icon::Description), submenu(Submenu::View, Icon::DesktopWindows)]);
+        if !self.is_private() && !self.is_app() {
+            entries.push(submenu(Submenu::Profiles, Icon::AccountCircle));
+        }
+        entries.push(MenuEntry::Separator);
         entries.push(
             MenuItem::new("Bloqueur de publicités…", |this, window, cx| {
                 let position = gpui::point(window.viewport_size().width - sp(8.), sp(92.));
@@ -139,11 +148,11 @@ impl Browser {
         entries.push(
             MenuItem::new("Tous les réglages", |this, window, cx| this.show_page(InternalPage::Settings, window, cx))
                 .icon(Icon::Settings)
-                .shortcut("Ctrl+,")
+                .keys(self.key_label(Shortcut::ShowSettings))
                 .into(),
         );
         entries.push(
-            MenuItem::new("Quitter TitanFox", |this, _, cx| this.quit(cx)).icon(Icon::Power).shortcut("Ctrl+Maj+Q").into(),
+            MenuItem::new("Quitter TitanFox", |this, _, cx| this.quit(cx)).icon(Icon::Power).keys(self.key_label(Shortcut::Quit)).into(),
         );
         entries
     }
@@ -152,11 +161,11 @@ impl Browser {
         let mut entries: Vec<MenuEntry> = vec![
             MenuItem::new("Tout l'historique", |this, window, cx| this.show_page(InternalPage::History, window, cx))
                 .icon(Icon::History)
-                .shortcut("Ctrl+H")
+                .keys(self.key_label(Shortcut::ShowHistory))
                 .into(),
             MenuItem::new("Rouvrir l'onglet fermé", |this, window, cx| this.reopen_closed_tab(window, cx))
                 .icon(Icon::Restore)
-                .shortcut("Ctrl+Maj+T")
+                .keys(self.key_label(Shortcut::ReopenClosedTab))
                 .enabled(!self.closed_tabs.is_empty())
                 .into(),
             MenuItem::new("Rouvrir la fenêtre fermée", |_, _, cx| crate::reopen_closed_window(cx))
@@ -186,14 +195,15 @@ impl Browser {
 
     fn bookmarks_submenu(&self) -> Vec<MenuEntry> {
         let bar_shown = self.settings().bookmarks_bar != BarVisibility::Never;
+        let web = is_web_url(&self.tabs[self.active].url);
         vec![
             MenuItem::new("Tous les marque-pages", |this, window, cx| this.show_page(InternalPage::Bookmarks, window, cx))
                 .icon(Icon::Bookmarks)
-                .shortcut("Ctrl+Maj+O")
+                .keys(self.key_label(Shortcut::ShowBookmarks))
                 .into(),
             MenuItem::new("Barre de favoris", |this, _, cx| this.toggle_bookmarks_bar(cx))
                 .checked(bar_shown)
-                .shortcut("Ctrl+Maj+B")
+                .keys(self.key_label(Shortcut::ToggleBookmarksBar))
                 .into(),
             MenuItem::new("Importer des marque-pages…", |this, window, cx| {
                 this.show_page(InternalPage::Bookmarks, window, cx);
@@ -203,6 +213,16 @@ impl Browser {
             })
             .icon(Icon::Import)
             .into(),
+            MenuEntry::Separator,
+            MenuItem::new("Lire la page plus tard", |this, _, cx| this.read_active_page_later(cx))
+                .icon(Icon::Later)
+                .keys(self.key_label(Shortcut::ReadLater))
+                .enabled(web)
+                .into(),
+            MenuItem::new("Liste de lecture", |this, window, cx| this.show_page(InternalPage::ReadingList, window, cx))
+                .icon(Icon::List)
+                .keys(self.key_label(Shortcut::ShowReadingList))
+                .into(),
         ]
     }
 
@@ -226,18 +246,21 @@ impl Browser {
         let is_web = tab.is_web();
         let mut entries: Vec<MenuEntry> = vec![self.translate_menu_item().into()];
         entries.extend(self.reader_menu_item());
+        entries.push(self.aloud_menu_item());
+        entries.extend(self.save_page_items());
         if is_web && is_web_url(&tab.url) && self.mode == Mode::Main {
             entries.push(MenuItem::new("Installer cette application…", |this, window, cx| this.start_install(window, cx)).icon(Icon::Install).into());
         }
+        entries.push(MenuItem::new("Image dans l'image", |this, _, cx| this.toggle_pip(cx)).icon(Icon::PictureInPicture).enabled(is_web).into());
         entries.extend([
-            MenuItem::new("Imprimer…", |this, _, cx| this.print(cx)).icon(Icon::Print).shortcut("Ctrl+P").enabled(is_web).into(),
+            MenuItem::new("Imprimer…", |this, _, cx| this.print(cx)).icon(Icon::Print).keys(self.key_label(Shortcut::Print)).enabled(is_web).into(),
             MenuItem::new("Ouvrir un fichier…", |this, window, cx| this.open_file(window, cx))
                 .icon(Icon::FolderOpen)
-                .shortcut("Ctrl+O")
+                .keys(self.key_label(Shortcut::OpenFile))
                 .into(),
             MenuItem::new("Outils de développement", |this, window, cx| this.toggle_inspector(window, cx))
                 .icon(Icon::Code)
-                .shortcut("F12")
+                .keys(self.key_label(Shortcut::DevTools))
                 .enabled(is_web)
                 .into(),
         ]);
@@ -249,12 +272,12 @@ impl Browser {
         let mut entries: Vec<MenuEntry> = vec![
             MenuItem::new(if full { "Quitter le plein écran" } else { "Plein écran" }, |this, window, cx| this.toggle_fullscreen(window, cx))
                 .icon(if full { Icon::FullscreenExit } else { Icon::Fullscreen })
-                .shortcut("F11")
+                .keys(self.key_label(Shortcut::Fullscreen))
                 .into(),
         ];
         if super::edge::supported() && !self.is_app() {
             entries.push(
-                MenuItem::new("Bord à bord", |this, _, cx| this.toggle_edge(cx)).checked(self.edge_wanted()).shortcut("⌃⌘E").into(),
+                MenuItem::new("Bord à bord", |this, _, cx| this.toggle_edge(cx)).checked(self.edge_wanted()).keys(self.key_label(Shortcut::EdgeToEdge)).into(),
             );
         }
         entries.push(
@@ -567,6 +590,7 @@ impl Browser {
             );
             entries.push(MenuItem::new("Copier l'adresse", move |this, _, cx| this.copy_text(copy_url.clone(), cx)).icon(Icon::Link).into());
         }
+        entries.extend(self.read_tabs_later_item(selected.clone()));
         if self.settings().developer_mode && !multi {
             entries.push(MenuItem::new("Copier les logs", move |this, _, cx| this.copy_tab_log(id, cx)).icon(Icon::Code).into());
         }
@@ -586,7 +610,7 @@ impl Browser {
                 },
             )
             .icon(Icon::Close)
-            .shortcut("Ctrl+W")
+            .keys(self.key_label(Shortcut::CloseTab))
             .into(),
         );
         if !multi {
@@ -605,7 +629,7 @@ impl Browser {
             entries.push(MenuEntry::Separator);
             entries.push(
                 MenuItem::new("Rouvrir l'onglet fermé", |this, window, cx| this.reopen_closed_tab(window, cx))
-                    .shortcut("Ctrl+Maj+T")
+                    .keys(self.key_label(Shortcut::ReopenClosedTab))
                     .enabled(!self.closed_tabs.is_empty())
                     .into(),
             );
@@ -825,6 +849,14 @@ impl Browser {
                             .icon(Icon::BookmarkAdd)
                             .into(),
                         );
+                        entries.extend(link_url.clone().map(|link| {
+                            MenuItem::new("Lire le lien plus tard", move |this, _, cx| {
+                                this.send(ShellMsg::PageMenuResult { action: None });
+                                this.read_later(&[(link.clone(), String::new())], cx);
+                            })
+                            .icon(Icon::Later)
+                            .into()
+                        }));
                     }
                 },
             }
@@ -832,6 +864,22 @@ impl Browser {
         if !last_separator {
             entries.push(MenuEntry::Separator);
         }
+        entries.push(
+            MenuItem::new("Lire la page plus tard", |this, _, cx| {
+                this.send(ShellMsg::PageMenuResult { action: None });
+                this.read_active_page_later(cx);
+            })
+            .icon(Icon::Later)
+            .into(),
+        );
+        entries.push(
+            MenuItem::new("Enregistrer la page…", move |this, _, cx| {
+                this.send(ShellMsg::PageMenuResult { action: None });
+                this.save_page(tab, super::save_page::Format::Complete, cx);
+            })
+            .icon(Icon::Save)
+            .into(),
+        );
         entries.push(MenuItem::new("Capturer la page", |this, _, cx| this.show_capture_menu(true, cx)).icon(Icon::PhotoCamera).submenu().into());
         entries.push(
             MenuItem::new("Inspecter", move |this, window, cx| {
@@ -1178,10 +1226,10 @@ impl Browser {
             ];
         }
         let mut entries: Vec<MenuEntry> = vec![
-            MenuItem::new("Actualiser", |this, _, cx| this.reload(cx)).icon(Icon::Refresh).shortcut("Ctrl+R").into(),
+            MenuItem::new("Actualiser", |this, _, cx| this.reload(cx)).icon(Icon::Refresh).keys(self.key_label(Shortcut::Reload)).into(),
             MenuItem::new("Actualiser sans le cache", |this, _, cx| this.hard_reload(false, cx))
                 .icon(Icon::Refresh)
-                .shortcut("Ctrl+Maj+R")
+                .keys(self.key_label(Shortcut::HardReload))
                 .into(),
             MenuItem::new("Vider tout le cache et actualiser", |this, _, cx| this.hard_reload(true, cx)).icon(Icon::Delete).into(),
         ];
@@ -1228,7 +1276,7 @@ impl Browser {
                 MenuItem::new("Bord à bord", |this, _, cx| this.toggle_edge(cx))
                     .icon(Icon::Fullscreen)
                     .checked(self.edge_wanted())
-                    .shortcut("⌃⌘E")
+                    .keys(self.key_label(Shortcut::EdgeToEdge))
                     .into(),
             );
         }

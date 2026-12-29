@@ -1,6 +1,6 @@
 // Essai des onglets d'une version de TitanFox, sous Windows.
 //
-//   node onglets.mjs <titanfox.exe> chargement|publicites|survol|cote-a-cote|lecture|traduction|mots-de-passe|assistant|optimisation|telechargements|telechargements-classiques|actualiser|capture [dossier des captures]
+//   node onglets.mjs <titanfox.exe> chargement|publicites|survol|cote-a-cote|lecture|traduction|mots-de-passe|formulaires|assistant|optimisation|telechargements|telechargements-classiques|actualiser|capture|reseau|outils [dossier des captures]
 //
 // « chargement » : aucun onglet ne doit rester en « Chargement… ».
 // « publicites » : de vrais clics dans une page ; les onglets publicitaires
@@ -13,6 +13,11 @@
 // l'exécutable est donné par TITANFOX_SYNC_EXE (voir optimisation.mjs).
 // « telechargements », « actualiser » : voir telechargements.mjs.
 // « capture » : « Capturer la page », relue dans le presse-papiers (capture.mjs).
+// « reseau » : DNS chiffré, proxy, image dans l'image et profils (reseau.mjs).
+// « formulaires » : adresses et cartes bancaires enregistrées puis remplies,
+// dans la page et dans le cadre d'un autre site (formulaires.mjs).
+// « outils » : moteurs de recherche, raccourcis, liste de lecture, voix,
+// enregistrement des pages (outils.mjs).
 // « cote-a-cote » : deux pages affichées ensemble, un clic donne la main à l'autre.
 //
 // Le navigateur est piloté par son interface d'automatisation (MCP), avec un
@@ -25,6 +30,8 @@ import os from 'node:os';
 import { assistant, httpClient } from './assistant.mjs';
 import { downloads, reloads, serve as serveDownloads } from './telechargements.mjs';
 import { captures as pageCaptures } from './capture.mjs';
+import { formPage, forms } from './formulaires.mjs';
+import { outils, settings as outilsSettings } from './outils.mjs';
 import { connect, optimisation, page as imagesPage } from './optimisation.mjs';
 
 const [exe, part = 'chargement', captures = 'essai-onglets'] = process.argv.slice(2);
@@ -76,6 +83,8 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/connexion/form') {
     return res.end('<!doctype html><html lang="fr"><title>Connexion</title><style>input{display:block;width:320px;height:36px;margin:0 0 150px 200px;font-size:18px}</style><h1>Connexion</h1><form action="/bienvenue" method="post"><input name="identifiant" autocomplete="username"><input name="secret" type="password" autocomplete="current-password"><button>Se connecter</button></form>');
   }
+  const form = formPage(url, `http://autre.localhost:${server.address().port}`);
+  if (form) return res.end(form);
   if (url.pathname === '/article/anglais') {
     res.setHeader('Content-Security-Policy', "default-src 'none'; require-trusted-types-for 'script'");
     return res.end('<!doctype html><html lang="en"><title>City news</title><h1>New bike lanes for the city</h1><p>The city council voted on Tuesday to build forty kilometres of new bike lanes over the next three years, despite strong opposition from several shopkeepers.</p><p>Work will begin in the spring, and the first section should open before the end of the year.</p>');
@@ -85,6 +94,7 @@ const server = http.createServer(async (req, res) => {
     const paragraph = 'Les randonneurs retrouvent ce matin les douze kilomètres du sentier, refait à neuf par une équipe de bénévoles qui y a passé deux étés entiers, malgré la pluie et le vent. ';
     return res.end(`<!doctype html><html lang="fr"><title>Le sentier des crêtes</title><nav>Accueil Sports Culture</nav><article><h1>Le sentier des crêtes rouvre</h1>${`<p>${paragraph.repeat(4)}</p>`.repeat(6)}</article><footer>Mentions</footer>`);
   }
+  if (url.pathname === '/texte.txt') { res.setHeader('Content-Type', 'text/plain; charset=utf-8'); return res.end('du texte'); }
   if (url.pathname === '/capture') return res.end(fs.readFileSync(new URL('./capture.html', import.meta.url)));
   if (url.pathname === '/photos') return res.end(imagesPage(IMAGES));
   const scene = scenes[url.pathname.slice(1)];
@@ -193,6 +203,16 @@ async function closeOthers() {
   for (const tab of (await tabs()).slice(1)) { try { await tool('close_tab', { id: tab.id }); } catch {} }
 }
 
+if (part === 'reseau') {
+  const { network } = await import('./reseau.mjs');
+  const failed = await network(exe, screenshot).catch((error) => { console.log(`ÉCHEC  ${error.stack}`); return 1; });
+  console.log(failed ? `${failed} ÉCHEC(S)` : 'Tout va bien.');
+  process.exit(failed ? 1 : 0);
+}
+if (part === 'outils') {
+  const file = path.join(dir, 'settings.json');
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), ...outilsSettings(BASE) }));
+}
 const syncServer = part === 'optimisation' ? await connect(process.env.TITANFOX_SYNC_EXE, dir) : null;
 const child = spawn(exe, [`${BASE}/accueil`], { stdio: 'ignore', env: { ...process.env, TITANFOX_PROFILE_DIR: dir, TITANFOX_CHRONO: '1' } });
 try {
@@ -237,9 +257,10 @@ try {
     const check = (what, ok, detail = '') => { console.log(`${ok ? 'ok    ' : 'ÉCHEC '} ${what}${ok ? '' : ` : ${JSON.stringify(detail)}`}`); if (!ok) failures.push(what); };
     if (part === 'actualiser') await reloads({ tool, sleep, base: BASE, pid: child.pid, check, screenshot });
     else await downloads({ tool, tabs, sleep, base: BASE, dir, folder, classic: part === 'telechargements-classiques', check, screenshot });
-  } else if (part === 'capture') {
+  } else if (part === 'capture' || part === 'outils') {
     const check = (what, ok, detail = '') => { console.log(`${ok ? 'ok    ' : 'ÉCHEC '} ${what}${ok ? '' : ` : ${JSON.stringify(detail)}`}`); if (!ok) failures.push(what); };
-    await pageCaptures({ tool, sleep, base: BASE, pid: child.pid, check, screenshot });
+    if (part === 'capture') await pageCaptures({ tool, sleep, base: BASE, pid: child.pid, check, screenshot });
+    else await outils({ tool, tabs, sleep, base: BASE, dir, folder, pid: child.pid, check, screenshot });
   } else if (part === 'cote-a-cote') {
     const check = (what, ok, detail = '') => { console.log(`${ok ? 'ok    ' : 'ÉCHEC '} ${what}${ok ? '' : ` : ${JSON.stringify(detail)}`}`); if (!ok) failures.push(what); };
     const size = (id) => tool('eval_js', { id, script: '({ w: innerWidth, h: innerHeight, vue: document.visibilityState, clavier: document.hasFocus() })' }).then((v) => (typeof v === 'string' ? JSON.parse(v) : v.result ? JSON.parse(v.result) : v));
@@ -385,6 +406,9 @@ try {
     const other = await values();
     check('un autre site n\'obtient rien', !other.u && !other.p, other);
     check('moteur toujours là', (await tool('get_state')).engine === 'ready');
+  } else if (part === 'formulaires') {
+    const check = (what, ok, detail = '') => { console.log(`${ok ? 'ok    ' : 'ÉCHEC '} ${what}${ok ? '' : ` : ${JSON.stringify(detail)}`}`); if (!ok) failures.push(what); };
+    await forms({ tool, sleep, base: BASE, dir, pid: child.pid, click, check, screenshot });
   } else if (part === 'assistant') {
     const check = (what, ok, detail = '') => { console.log(`${ok ? 'ok    ' : 'ÉCHEC '} ${what}${ok ? '' : ` : ${typeof detail === 'string' ? detail : JSON.stringify(detail)}`}`); if (!ok) failures.push(what); };
     const call = httpClient(`http://127.0.0.1:${PORT}/mcp`, () => fs.readFileSync(path.join(dir, 'mcp-token'), 'utf8').trim());

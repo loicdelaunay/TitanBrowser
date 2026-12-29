@@ -234,6 +234,12 @@ private fun Account(model: AppModel, sync: SyncManager.State) {
             ChoiceRow("Instantanés gardés", listOf(5 to "5", 10 to "10", 20 to "20", 50 to "50"), prefs.snapshotKeep) { v -> set { it.copy(snapshotKeep = v) } }
         }
         SwitchRow("Sessions nommées", "Groupes d'onglets enregistrés sous un nom", prefs.sessions) { v -> set { it.copy(sessions = v) } }
+        SwitchRow(
+            "Mots de passe",
+            "Ceux du gestionnaire de TitanFox, avec vos ordinateurs. Chiffrés de bout en bout comme le reste : ils dépendent alors aussi du mot de " +
+                "passe de votre compte de synchronisation, choisissez-le long. Désactivé par défaut, à activer sur chaque appareil.",
+            prefs.passwords,
+        ) { v -> set { it.copy(passwords = v) } }
     }
 
     Group("Appareils") {

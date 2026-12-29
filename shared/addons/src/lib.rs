@@ -13,6 +13,7 @@ mod host;
 mod install;
 pub mod manifest;
 mod pattern;
+pub mod userscript;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -177,6 +178,8 @@ struct Active {
     token: String,
     /// Nom, dans la page, de la fonction par laquelle le navigateur lui répond.
     door: String,
+    /// Étiquette qui enferme son code (voir [`enclose`]), inconnue de lui.
+    label: String,
 }
 
 fn secret() -> String {
@@ -186,6 +189,31 @@ fn secret() -> String {
         return String::new();
     }
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Fichier d'un addon, changé en fonction. Son code ne doit pas pouvoir en
+/// sortir en fermant lui-même l'accolade (`} partout(); function x() {`) : il
+/// tournerait alors sur tous les sites, sans regard pour ceux qu'il annonce.
+/// Le `break` de la fin nomme donc un bloc ouvert au début, d'un nom tiré au
+/// hasard : hors de ce bloc, c'est une erreur de syntaxe, et rien ne tourne.
+fn enclose(label: &str, code: &str) -> String {
+    let strict = if is_strict(code) { "'use strict';\n" } else { "" };
+    format!("function (titan) {{\n{strict}{label}: {{\n{code}\nbreak {label};\n}}\n}}")
+}
+
+/// Le fichier commence-t-il par la directive « use strict » ? Dans un bloc,
+/// elle n'aurait plus d'effet.
+fn is_strict(code: &str) -> bool {
+    let mut rest = code.trim_start_matches('\u{feff}').trim_start();
+    loop {
+        rest = if let Some(line) = rest.strip_prefix("//") {
+            line.split_once('\n').map_or("", |(_, next)| next).trim_start()
+        } else if let Some(block) = rest.strip_prefix("/*") {
+            block.split_once("*/").map_or("", |(_, next)| next).trim_start()
+        } else {
+            return rest.starts_with("'use strict'") || rest.starts_with("\"use strict\"");
+        };
+    }
 }
 
 /// Texte JSON sans risque dans un script.
@@ -209,6 +237,7 @@ impl Registry {
                     values: addon.values(states),
                     token: known.map_or_else(secret, |known| known.token.clone()),
                     door: known.map_or_else(|| format!("__tfa_{}", secret()), |known| known.door.clone()),
+                    label: known.map_or_else(|| format!("tf_{}", secret()), |known| known.label.clone()),
                     addon: addon.clone(),
                 }
             })
@@ -267,7 +296,7 @@ impl Registry {
         let code: Vec<String> = manifest
             .pages
             .iter()
-            .map(|page| page.js.iter().map(|name| format!("function (titan) {{\n{}\n}}", text(name))).collect::<Vec<_>>().join(",\n"))
+            .map(|page| page.js.iter().map(|name| enclose(&active.label, text(name))).collect::<Vec<_>>().join(",\n"))
             .map(|functions| format!("[{functions}]"))
             .collect();
         format!("(() => {{\n{RUNTIME}\ntitanfoxAddon({}, [{}]);\n}})();", js(&data), code.join(",\n"))
@@ -384,6 +413,10 @@ mod tests {
         assert_eq!(scripts.len(), 1);
         assert!(scripts[0].contains("titan.log('bonjour')") && scripts[0].contains("b{color:red}"));
         assert_eq!(registry.filters(), ["||pub.fr^"]);
+
+        // Le code est enfermé dans un bloc dont il ne connaît pas le nom.
+        assert!(scripts[0].contains(&format!("break {};", registry.active[0].label)));
+        assert!(is_strict("// a\n/* b */ 'use strict';\nx") && !is_strict("x; 'use strict'"));
 
         // Éteint, en navigation privée, ou prévu pour une autre plateforme : rien.
         let off = States::from([("essai".to_owned(), State { enabled: Some(false), ..State::default() })]);
