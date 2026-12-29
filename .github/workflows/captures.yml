@@ -10,16 +10,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { essai: niveaux, script: niveaux, os: macos-26 }
-          - { essai: gmail-connexion, script: gmail, os: macos-26, depart: "https://accounts.google.com/ServiceLogin?service=mail" }
-          - { essai: gmail-accueil, script: gmail, os: macos-26, depart: "https://workspace.google.com/intl/fr/gmail/" }
-          - { essai: gmail-direct, script: gmail, os: macos-26, depart: "https://accounts.google.com/signup" }
+          - { essai: bit-clair, script: bitgmail, os: macos-26 }
+          - { essai: bit-sombre, script: bitgmail, os: macos-26, reglages: ', "dark_mode": {"enabled": true, "anti_white_flash": true}' }
     name: finale ${{ matrix.essai }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     env:
       GH_TOKEN: ${{ github.token }}
       DEPART: ${{ matrix.depart }}
+      REGLAGES: ${{ matrix.reglages }}
     steps:
       - uses: actions/checkout@v4
       - run: gh release download v0.5.31 -p TitanFox-macos-arm64.zip -O app.zip && ditto -x -k app.zip dist
