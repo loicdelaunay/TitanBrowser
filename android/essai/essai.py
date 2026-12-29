@@ -97,7 +97,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b"document.querySelector('h2').textContent = Date.now() - start < 6000 ? 'Script rapide' : `Script lent ${Date.now() - start}`;")
             return
-        if self.path == "/prive" and self.headers.get("Authorization") != "Basic " + base64.b64encode(b"renard:terrier").decode():
+        if self.path.partition("?")[0] == "/prive" and self.headers.get("Authorization") != "Basic " + base64.b64encode(b"renard:terrier").decode():
             self.send_response(401)
             self.send_header("WWW-Authenticate", 'Basic realm="Terrier"')
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -262,14 +262,27 @@ def password_protected_site():
     wait("Terrier", 5)
     shot("identifiants")
     for password in ("faux", "terrier"):
-        tap("Identifiant")
+        # Les champs, pas les messages qui en parlent.
+        tap_exact("Identifiant")
         adb("shell", "input", "text", "renard")
-        tap("Mot de passe")
+        tap_exact("Mot de passe")
         adb("shell", "input", "text", password)
         tap("Se connecter")
         if password == "faux":
             wait("mot de passe refusé")
     wait("Espace privé ouvert")
+
+
+def login_stays_with_its_tab():
+    """Une page ouverte par une autre application n'est pas cachée par la question d'un autre onglet.
+
+    Avant la connexion : le moteur retient ensuite les identifiants.
+    """
+    open_url(f"{LOCAL}/prive?autre")
+    wait("Connexion à")
+    open_url(f"{LOCAL}/ui/sessions/signin")
+    wait("Page locale affichée")
+    absent("Connexion à")
 
 
 def insecure_site():
@@ -676,7 +689,7 @@ def main():
     if SYNC:
         sync_server = start_sync_server()
         optimize_steps = (sync_account, optimized_images, many_slow_images, without_the_server)
-    failures = run((declined, local_network, password_protected_site, back_after_a_link, back_after_a_link_with_result, insecure_site, accepted_site_opens_again, redirect_to_http, bad_certificate, unknown_site, page_after_an_error, addon_changes_the_page, user_script_installed, password_saved_then_filled, page_captured, site_notification, *optimize_steps))
+    failures = run((declined, local_network, login_stays_with_its_tab, password_protected_site, back_after_a_link, back_after_a_link_with_result, insecure_site, accepted_site_opens_again, redirect_to_http, bad_certificate, unknown_site, page_after_an_error, addon_changes_the_page, user_script_installed, password_saved_then_filled, page_captured, site_notification, *optimize_steps))
     # Application neuve : la proposition revient, acceptée cette fois.
     adb("uninstall", PACKAGE)
     adb("install", "-g", APK)
