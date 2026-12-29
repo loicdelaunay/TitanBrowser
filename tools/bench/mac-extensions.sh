@@ -142,7 +142,10 @@ screencapture -x "$out/bitwarden-saisie.png"
 sleep 6
 screencapture -x "$out/bitwarden-coffre.png"
 cp "$here/bitwarden/connexion.html" "$profile/"
-(cd "$profile" && exec python3 -m http.server 8199 --bind 127.0.0.1) > /dev/null 2>&1 &
+# Sans « -m http.server » : il cherche d'abord le nom de la machine, ce qui peut
+# prendre plus de vingt secondes sur un Mac.
+(cd "$profile" && exec python3 -c 'import http.server, socketserver
+socketserver.ThreadingTCPServer(("127.0.0.1", 8199), http.server.SimpleHTTPRequestHandler).serve_forever()') > /dev/null 2>&1 &
 server=$!
 wait_for 20 curl -sf -o /dev/null http://127.0.0.1:8199/connexion.html; check "le site d'essai répond" $?
 open -a "$app" "http://127.0.0.1:8199/connexion.html"

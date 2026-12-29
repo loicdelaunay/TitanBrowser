@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        essai: [corrigee, publiee, corrigee2]
+        essai: [bord, bord2, extensions]
     name: finale ${{ matrix.essai }}
     runs-on: macos-26
     timeout-minutes: 15
@@ -17,12 +17,9 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
+      - run: gh run download 52401865355 -n TitanFox-macos-test -D z && mv z/*.zip app.zip && ditto -x -k app.zip dist
       - run: |
-          if [ ${{ matrix.essai }} = publiee ]; then gh release download v0.5.29 -p TitanFox-macos-arm64.zip -O app.zip && ditto -x -k app.zip dist
-          else gh run download 52187670183 -n TitanFox-macos-test -D z && mv z/*.zip app.zip && ditto -x -k app.zip dist; fi
-      - run: bash tools/bench/mac-extensions.sh "$(find dist -maxdepth 2 -name TitanFox.app | head -1)" captures
-      - if: always()
-        run: log show --last 4m --style compact --info --debug --predicate 'subsystem == "com.apple.WebKit" AND process == "titanfox"' | cut -c1-420 | gzip > captures/webkit.log.gz
+          E=${{ matrix.essai }}; bash tools/bench/mac-${E%2}.sh "$(find "$PWD/dist" -maxdepth 2 -name TitanFox.app | head -1)" captures
       - uses: actions/upload-artifact@v4
         if: always()
         with:

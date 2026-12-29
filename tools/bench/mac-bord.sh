@@ -13,7 +13,8 @@ cat > "$profile/settings.json" <<JSON
 {"mcp_enabled": true, "mcp_port": $port, "mcp_notice": false, "check_updates": false, "addons_auto_update": false, "background_prompt_done": true, "restore_session": false, "edge_dock_asked": true}
 JSON
 failures=0
-check() { if [ "$2" = 0 ]; then echo "ok     $1"; else echo "ÉCHEC  $1"; failures=$((failures + 1)); fi; }
+# Le résultat d'abord : une commande dans le texte (« $(state) ») remplacerait « $? ».
+check() { if [ "$1" = 0 ]; then echo "ok     $2"; else echo "ÉCHEC  $2"; failures=$((failures + 1)); fi; }
 wait_for() { local end=$((SECONDS + $1)); shift; until "$@"; do [ $SECONDS -ge $end ] && return 1; sleep 0.5; done; }
 call() {
   curl -s -m 10 "http://127.0.0.1:$port/mcp" -H "Authorization: Bearer $(cat "$profile/mcp-token")" -H "Content-Type: application/json" \
@@ -71,108 +72,108 @@ page() { call list_tabs '{}' | grep -q "Bord à bord"; }
 echo '<!doctype html><meta charset=utf-8><title>Bord à bord</title><body style="margin:0;background:#cde"><h1>Haut de la page</h1>' > "$profile/page.html"
 start() { open -n -a "$app" --stdout "$out/bord.log" --stderr "$out/bord.log" --env "TITANFOX_PROFILE_DIR=$profile" "$@"; }
 start --env "TITANFOX_ENCOCHE=$(( ${screen%% *} / 2 - 100 )),200,33" --args "file://$profile/page.html"
-wait_for 60 ready; check "TitanFox est lancé" $?
+wait_for 60 ready; check $? "TitanFox est lancé"
 pid=$(pgrep -nx titanfox)
-wait_for 10 front TitanFox; check "TitanFox est devant" $?
-visible; check "la barre des menus est là ($("$profile/menus"))" $?
-wait_for 20 page; check "la page est ouverte" $?
+wait_for 10 front TitanFox; check $? "TitanFox est devant"
+visible; check $? "la barre des menus est là ($("$profile/menus"))"
+wait_for 20 page; check $? "la page est ouverte"
 sleep 2
 before="$(state)"
 echo "fenêtre : $before"
 screencapture -x "$out/bord-proposition.png"
 call shortcut '{"name":"edge_to_edge"}' > /dev/null
-wait_for 15 covers; check "la fenêtre couvre tout l'écran ($(state))" $?
+wait_for 15 covers; check $? "la fenêtre couvre tout l'écran ($(state))"
 sleep 3
 screencapture -x "$out/bord-a-bord.png"
-wait_for 5 covers; check "elle y reste" $?
-hidden; check "la barre des menus a disparu ($("$profile/menus"))" $?
+wait_for 5 covers; check $? "elle y reste"
+hidden; check $? "la barre des menus a disparu ($("$profile/menus"))"
 open -a Finder; sleep 2
-visible; check "une autre application la retrouve ($("$profile/menus"))" $?
+visible; check $? "une autre application la retrouve ($("$profile/menus"))"
 osascript -e "tell application \"$app\" to activate"; sleep 2
-hidden; check "elle repart quand TitanFox revient devant ($("$profile/menus"))" $?
+hidden; check $? "elle repart quand TitanFox revient devant ($("$profile/menus"))"
 call shortcut '{"name":"fullscreen"}' > /dev/null; sleep 2
 screencapture -x "$out/bord-plein-ecran.png"
-covers; check "F11 garde tout l'écran" $?
+covers; check $? "F11 garde tout l'écran"
 call shortcut '{"name":"fullscreen"}' > /dev/null; sleep 1
 call shortcut '{"name":"edge_to_edge"}' > /dev/null
-wait_for 15 back; check "la fenêtre retrouve sa taille ($(state))" $?
+wait_for 15 back; check $? "la fenêtre retrouve sa taille ($(state))"
 sleep 2
-visible; check "la barre des menus revient ($("$profile/menus"))" $?
+visible; check $? "la barre des menus revient ($("$profile/menus"))"
 screencapture -x "$out/bord-sortie.png"
 call shortcut '{"name":"edge_to_edge"}' > /dev/null
-wait_for 15 covers; check "le mode se remet" $?
+wait_for 15 covers; check $? "le mode se remet"
 call open_tab '{}' > /dev/null; sleep 1
 # Boutons de la fenêtre : réduire (pastille jaune), puis retour depuis le Dock.
 press 38 20
-wait_for 8 full 0; check "réduire range la fenêtre dans le Dock ($("$profile/menus" fenetres | tr '\n' ' '))" $?
+wait_for 8 full 0; check $? "réduire range la fenêtre dans le Dock ($("$profile/menus" fenetres | tr '\n' ' '))"
 sleep 1
-visible; check "la barre des menus revient, fenêtre réduite ($("$profile/menus"))" $?
+visible; check $? "la barre des menus revient, fenêtre réduite ($("$profile/menus"))"
 screencapture -x "$out/bord-reduit.png"
 open -a "$app"
-wait_for 10 full 1; check "elle revient du Dock" $?
-wait_for 5 hidden; check "sans barre des menus ($("$profile/menus"))" $?
-covers; check "toujours tout l'écran ($(state))" $?
+wait_for 10 full 1; check $? "elle revient du Dock"
+wait_for 5 hidden; check $? "sans barre des menus ($("$profile/menus"))"
+covers; check $? "toujours tout l'écran ($(state))"
 # Pastille verte : quitter le mode.
 press 58 20
-wait_for 10 back; check "la pastille verte rend la fenêtre d'avant ($(state))" $?
+wait_for 10 back; check $? "la pastille verte rend la fenêtre d'avant ($(state))"
 call shortcut '{"name":"edge_to_edge"}' > /dev/null
-wait_for 15 covers; check "et on y revient" $?
-kill -0 $pid; check "TitanFox tourne toujours" $?
+wait_for 15 covers; check $? "et on y revient"
+kill -0 $pid; check $? "TitanFox tourne toujours"
 kill $pid; sleep 3
 # Relancé, il reprend le mode tout seul.
 start
-wait_for 60 covers; check "au lancement suivant, tout l'écran" $?
+wait_for 60 covers; check $? "au lancement suivant, tout l'écran"
 sleep 2
-hidden; check "sans barre des menus non plus ($("$profile/menus"))" $?
+hidden; check $? "sans barre des menus non plus ($("$profile/menus"))"
 screencapture -x "$out/bord-sans-encoche.png"
 # Une application web, avec son propre réglage.
 sqlite3 "$profile/titanfox.db" ".timeout 5000" "INSERT INTO apps(id, name, start_url, icon_png, created) VALUES(77, 'Essai', 'file://$profile/page.html', x'', 0)"
 start --args --app=77
-wait_for 15 others 1; check "l'application web s'ouvre en fenêtre ordinaire" $?
+wait_for 15 others 1; check $? "l'application web s'ouvre en fenêtre ordinaire"
 sleep 2
-visible; check "avec la barre des menus, même si le navigateur est bord à bord ($("$profile/menus"))" $?
+visible; check $? "avec la barre des menus, même si le navigateur est bord à bord ($("$profile/menus"))"
 screencapture -x "$out/bord-application-avant.png"
 osascript -e 'tell application "System Events" to keystroke "e" using {control down, command down}'
-wait_for 10 full 2; check "⌃⌘E : elle passe bord à bord" $?
+wait_for 10 full 2; check $? "⌃⌘E : elle passe bord à bord"
 sleep 2
-hidden; check "sans barre des menus ($("$profile/menus"))" $?
+hidden; check $? "sans barre des menus ($("$profile/menus"))"
 screencapture -x "$out/bord-application.png"
-python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); s=s.get("settings", s); print(s["edge_apps"]); sys.exit(0 if len(s["edge_apps"])==1 and s["edge_to_edge"] else 1)' "$profile/settings.json"; check "son réglage est retenu" $?
+python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); s=s.get("settings", s); print(s["edge_apps"]); sys.exit(0 if len(s["edge_apps"])==1 and s["edge_to_edge"] else 1)' "$profile/settings.json"; check $? "son réglage est retenu"
 # Pastille rouge : fermer l'application, pas le navigateur.
 press 18 20
-wait_for 8 full 1; check "la pastille rouge la ferme" $?
-ready; check "le navigateur reste ouvert" $?
+wait_for 8 full 1; check $? "la pastille rouge la ferme"
+ready; check $? "le navigateur reste ouvert"
 start --args --app=77
-wait_for 15 full 2; check "rouverte, elle est bord à bord" $?
+wait_for 15 full 2; check $? "rouverte, elle est bord à bord"
 pkill -x titanfox; sleep 2
 # Le Dock gardé : la fenêtre s'arrête à son bord, et passe devant la barre des
 # menus tant qu'elle a le clavier.
 python3 -c 'import json,sys; p=sys.argv[1]; s=json.load(open(p)); s.get("settings", s)["edge_keep_dock"]=True; json.dump(s, open(p, "w"))' "$profile/settings.json"
-dock="$("$profile/menus" dock)"
-echo "Dock : $dock points"
-above_dock() { [ "$(state)" = "true ${screen%% *} $(( ${screen##* } - dock ))" ]; }
+# Mesuré à chaque fois : le Dock rétrécit quand l'icône de TitanFox s'y ajoute.
+dock() { "$profile/menus" dock; }
+above_dock() { [ "$(state)" = "true ${screen%% *} $(( ${screen##* } - $(dock) ))" ]; }
 level() { [ "$("$profile/menus" niveau)" "$1" 0 ]; }
 start
 wait_for 60 ready
-[ "$dock" -gt 0 ]; check "le Dock est affiché" $?
-wait_for 15 above_dock; check "Dock gardé : la fenêtre s'arrête à son bord ($(state))" $?
-wait_for 8 level -gt; check "elle passe devant la barre des menus ($("$profile/menus" niveau))" $?
-sleep 2; [ "$("$profile/menus" dock)" = "$dock" ]; check "le Dock reste affiché" $?
+sleep 2; [ "$(dock)" -gt 0 ]; check $? "le Dock est affiché ($(dock) points)"
+wait_for 15 above_dock; check $? "Dock gardé : la fenêtre s'arrête à son bord ($(state))"
+wait_for 8 level -gt; check $? "elle passe devant la barre des menus ($("$profile/menus" niveau))"
+sleep 2; [ "$(dock)" -gt 0 ] && above_dock; check $? "le Dock reste affiché, la fenêtre à son bord ($(dock) points)"
 screencapture -x "$out/bord-dock.png"
 open -a Finder; sleep 2
-level -eq; check "une autre application n'est pas recouverte ($("$profile/menus" niveau))" $?
+level -eq; check $? "une autre application n'est pas recouverte ($("$profile/menus" niveau))"
 screencapture -x "$out/bord-dock-finder.png"
 osascript -e "tell application \"$app\" to activate"
-wait_for 8 level -gt; check "elle repasse devant la barre des menus" $?
+wait_for 8 level -gt; check $? "elle repasse devant la barre des menus"
 call shortcut '{"name":"fullscreen"}' > /dev/null
-wait_for 10 covers; check "F11 prend aussi la place du Dock ($(state))" $?
+wait_for 10 covers; check $? "F11 prend aussi la place du Dock ($(state))"
 call shortcut '{"name":"fullscreen"}' > /dev/null
-wait_for 10 above_dock; check "et la rend ($(state))" $?
+wait_for 10 above_dock; check $? "et la rend ($(state))"
 sleep 1
 press 58 20
 left() { [ "$(state | cut -d' ' -f1)" = false ]; }
-wait_for 10 left; check "la pastille verte reçoit le clic, là où sont les menus ($(state))" $?
-wait_for 8 level -eq; check "la fenêtre reprend sa place ordinaire" $?
+wait_for 10 left; check $? "la pastille verte reçoit le clic, là où sont les menus ($(state))"
+wait_for 8 level -eq; check $? "la fenêtre reprend sa place ordinaire"
 screencapture -x "$out/bord-dock-sortie.png"
 pkill -x titanfox; sleep 1
 tail -5 "$out/bord.log"
