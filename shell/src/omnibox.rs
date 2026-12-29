@@ -21,6 +21,8 @@ pub enum InternalPage {
     Passwords,
     /// Adresses et cartes bancaires enregistrées.
     Autofill,
+    /// Pages gardées pour plus tard.
+    ReadingList,
 }
 
 impl InternalPage {
@@ -36,6 +38,7 @@ impl InternalPage {
             Self::SyncedTabs => "titanfox://synced-tabs",
             Self::Passwords => "titanfox://passwords",
             Self::Autofill => "titanfox://autofill",
+            Self::ReadingList => "titanfox://reading-list",
         }
     }
 
@@ -51,6 +54,7 @@ impl InternalPage {
             Self::SyncedTabs => "Onglets synchronisés",
             Self::Passwords => "Mots de passe",
             Self::Autofill => "Adresses et cartes",
+            Self::ReadingList => "Liste de lecture",
         }
     }
 
@@ -67,6 +71,7 @@ impl InternalPage {
             "synced-tabs" | "tabs" => Some(Self::SyncedTabs),
             "passwords" => Some(Self::Passwords),
             "autofill" => Some(Self::Autofill),
+            "reading-list" => Some(Self::ReadingList),
             _ => None,
         }
     }
@@ -384,6 +389,8 @@ mod tests {
             InternalPage::Updates,
             InternalPage::Downloads,
             InternalPage::Extensions,
+            InternalPage::Passwords,
+            InternalPage::ReadingList,
         ] {
             assert_eq!(page(p.url()), Some(Destination::Internal(p)));
         }

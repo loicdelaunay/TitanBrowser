@@ -191,6 +191,9 @@ La couleur du site actif teinte légèrement, d'une couleur unie, le cadre de la
 - Une combinaison retirée à TitanFox va à la page, pas à la fonction d'Edge (`IsBrowserAcceleratorKeyEnabled`).
 - Essai du script de page : `cargo run -q -p titanfox-ipc --example raccourcis > touches.json && node shared/ipc/tests/raccourcis.mjs touches.json`.
 
+### Entrées de TitanFox dans le menu des pages
+- Le menu est celui du moteur, complété par `webview/src/app/page_menu.rs` et `shell/src/webkit/page_menu.rs` ; le choix revient par `EngineMsg::PageCommand`. WebKit ne dit pas quel lien est visé : `page_bridge.js` l'annonce au clic droit (`__tf_menu:`), juste avant l'ouverture du menu.
+
 ### Moteurs de recherche (`shell/src/search_engines.rs`)
 - `search_engine` reste le dernier moteur intégré choisi ; les moteurs ajoutés, le choix de l'un d'eux par défaut et les mots-clés sont à part (`custom_search`), ignorés sans dommage par une version plus ancienne.
 - `Engines::pick` lit « mot-clé texte » ; `omnibox::resolve` et les suggestions passent par lui. Adresse vérifiée à l'ajout et à chaque lecture : `https`, ou `http` sur le réseau local, et `%s` hors du nom du site.
@@ -271,6 +274,7 @@ Partagée en mode WAL entre le shell et les moteurs :
 - `installed_apps` : PWA installées (nom, URL de démarrage, icône PNG, couleur de thème, préférence GPU).
 - `filter_lists` & `disk_cache` : listes de filtres en cache et cache HTTP de Servo.
 - Schéma 9 : index `history_frequent` (sites les plus visités) et `history_fts`, index FTS5 à trigrammes de l'adresse et du titre tenu par déclencheurs, pour les recherches « contient » de la barre d'adresse et de la page Historique (`Store::search_history` : d'abord les 1 000 premières entrées par leur index, puis l'index de recherche dès 3 caractères, sinon toute la table).
+- Schéma 10 : `reading_list` (liste de lecture, `shared/core/src/store/reading_list.rs`). Pas encore synchronisée ; `uid` (stable), `modified` et l'adresse unique sont là pour l'être.
 - Purge de l'historique (*Réglages › Stockage › Conserver l'historique*, un an par défaut, réglage partagé entre appareils) : chaque jour, les pages plus anciennes sont oubliées ; celles déjà sur le serveur de synchronisation y sont effacées par `sync_deleted`.
 
 Côté shell, le fil d'interface garde sa connexion pour les lectures et les écritures rares. Chaque fenêtre a deux fils de fond avec leur propre connexion (`shell/src/browser/db.rs`) : un fil d'écriture (visites, titres, icônes, session toutes les 5 s, purge), qui exécute tout dans l'ordre d'arrivée et qu'on attend (`flush_writes`) avant une écriture directe qui doit le suivre (fermeture de fenêtre, effacement de l'historique, sortie) ; un fil de recherche pour la barre d'adresse, qui ne traite que la dernière frappe.

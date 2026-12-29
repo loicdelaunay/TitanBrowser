@@ -33,6 +33,7 @@ mod shortcuts_settings;
 mod side_panel;
 mod sleep;
 mod sync_ui;
+mod toast;
 mod tools;
 mod updates_page;
 mod hover_card;
@@ -44,6 +45,7 @@ mod addons;
 mod blocked_windows;
 mod web_apps;
 mod reader;
+mod reading_list;
 mod translate;
 mod mcp_settings;
 mod forms_page;
@@ -452,6 +454,7 @@ struct PageData {
     bookmarks: Vec<Bookmark>,
     apps: Vec<InstalledApp>,
     cache: CacheUsage,
+    reading_list: Vec<crate::store::ReadingItem>,
 }
 
 /// Import de marque-pages en cours ou terminé.
@@ -714,6 +717,7 @@ pub struct Browser {
     engine_downloads: downloads::EngineDownloads,
     edge: edge::Edge,
     page_capture: page_capture::PageCapture,
+    toast: toast::Toast,
     /// Réglages › Recherche : moteur en cours d'édition.
     engine_form: Option<search_settings::EngineForm>,
     /// Réglages › Raccourcis : combinaison en cours de frappe.
@@ -1074,6 +1078,7 @@ impl Browser {
             engine_downloads: downloads::EngineDownloads::new(cx),
             edge: edge::Edge::default(),
             page_capture: page_capture::PageCapture::default(),
+            toast: toast::Toast::default(),
             engine_form: None,
             recording: None,
             dev_log: dev_log::DevLog::default(),
@@ -2411,6 +2416,8 @@ impl Browser {
             Shortcut::ShowDownloads => self.show_downloads(window, cx),
             Shortcut::ReaderMode => self.toggle_reader(window, cx),
             Shortcut::Quit => self.quit(cx),
+            Shortcut::ReadLater => self.read_active_page_later(cx),
+            Shortcut::ShowReadingList => self.show_page(InternalPage::ReadingList, window, cx),
         }
     }
 
@@ -2534,6 +2541,7 @@ impl Browser {
             InternalPage::Bookmarks => {
                 store.bookmarks(&query, 2000).map(|entries| self.page_data.bookmarks = entries)
             },
+            InternalPage::ReadingList => store.reading_list(&query).map(|items| self.page_data.reading_list = items),
             InternalPage::Settings => {
                 self.page_data.cache = store.cache_usage();
                 store.apps().map(|apps| self.page_data.apps = apps)

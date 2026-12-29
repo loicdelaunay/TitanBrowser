@@ -63,5 +63,16 @@ check('⌘K, choisi par l’utilisateur', (await press('k', 'KeyK', '⌘')).shor
 check('⌘; aussi', (await press(';', 'Comma', '⌘')).shortcut === 'print');
 check('⌘T est libre', (await press('t', 'KeyT', '⌘')).kept);
 
+// Clic droit : le lien visé est annoncé, même depuis un élément qu'il contient.
+const aimed = (html) => page.evaluate((html) => {
+  document.body.innerHTML = html;
+  window.sent = [];
+  document.getElementById('x').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, composed: true }));
+  return window.sent[0];
+}, html);
+check('clic droit sur un lien', (await aimed('<a href="/suite?a=1">Lire <b id="x"> la\n suite</b></a>')) === '__tf_menu:' + JSON.stringify({ url: 'https://exemple.test/suite?a=1', title: 'Lire la suite' }));
+check('clic droit ailleurs', (await aimed('<p id="x">texte</p>')) === '__tf_menu:');
+check('lien dans un dessin SVG', (await aimed('<svg><a href="/plan"><text id="x">Plan</text></a></svg>')) === '__tf_menu:' + JSON.stringify({ url: 'https://exemple.test/plan', title: 'Plan' }));
+
 await browser.close();
 if (failures) { console.log(`${failures} échec(s)`); process.exit(1); }

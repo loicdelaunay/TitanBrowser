@@ -195,6 +195,7 @@ impl Browser {
 
     fn bookmarks_submenu(&self) -> Vec<MenuEntry> {
         let bar_shown = self.settings().bookmarks_bar != BarVisibility::Never;
+        let web = is_web_url(&self.tabs[self.active].url);
         vec![
             MenuItem::new("Tous les marque-pages", |this, window, cx| this.show_page(InternalPage::Bookmarks, window, cx))
                 .icon(Icon::Bookmarks)
@@ -212,6 +213,16 @@ impl Browser {
             })
             .icon(Icon::Import)
             .into(),
+            MenuEntry::Separator,
+            MenuItem::new("Lire la page plus tard", |this, _, cx| this.read_active_page_later(cx))
+                .icon(Icon::Later)
+                .keys(self.key_label(Shortcut::ReadLater))
+                .enabled(web)
+                .into(),
+            MenuItem::new("Liste de lecture", |this, window, cx| this.show_page(InternalPage::ReadingList, window, cx))
+                .icon(Icon::List)
+                .keys(self.key_label(Shortcut::ShowReadingList))
+                .into(),
         ]
     }
 
@@ -577,6 +588,7 @@ impl Browser {
             );
             entries.push(MenuItem::new("Copier l'adresse", move |this, _, cx| this.copy_text(copy_url.clone(), cx)).icon(Icon::Link).into());
         }
+        entries.extend(self.read_tabs_later_item(selected.clone()));
         if self.settings().developer_mode && !multi {
             entries.push(MenuItem::new("Copier les logs", move |this, _, cx| this.copy_tab_log(id, cx)).icon(Icon::Code).into());
         }
@@ -835,6 +847,14 @@ impl Browser {
                             .icon(Icon::BookmarkAdd)
                             .into(),
                         );
+                        entries.extend(link_url.clone().map(|link| {
+                            MenuItem::new("Lire le lien plus tard", move |this, _, cx| {
+                                this.send(ShellMsg::PageMenuResult { action: None });
+                                this.read_later(&[(link.clone(), String::new())], cx);
+                            })
+                            .icon(Icon::Later)
+                            .into()
+                        }));
                     }
                 },
             }
@@ -842,6 +862,14 @@ impl Browser {
         if !last_separator {
             entries.push(MenuEntry::Separator);
         }
+        entries.push(
+            MenuItem::new("Lire la page plus tard", |this, _, cx| {
+                this.send(ShellMsg::PageMenuResult { action: None });
+                this.read_active_page_later(cx);
+            })
+            .icon(Icon::Later)
+            .into(),
+        );
         entries.push(MenuItem::new("Capturer la page", |this, _, cx| this.show_capture_menu(true, cx)).icon(Icon::PhotoCamera).submenu().into());
         entries.push(
             MenuItem::new("Inspecter", move |this, window, cx| {

@@ -88,6 +88,8 @@ pub static ACTIONS: &[Action] = &[
     action(LIBRARY, "toggle_bookmark", "Ajouter la page aux favoris", Shortcut::ToggleBookmark, &["ctrl-d"], &["cmd-d"]),
     action(LIBRARY, "show_bookmarks", "Tous les marque-pages", Shortcut::ShowBookmarks, &["ctrl-shift-o"], &["shift-cmd-o"]),
     action(LIBRARY, "toggle_bookmarks_bar", "Afficher ou masquer la barre de favoris", Shortcut::ToggleBookmarksBar, &["ctrl-shift-b"], &["shift-cmd-b"]),
+    action(LIBRARY, "read_later", "Lire la page plus tard", Shortcut::ReadLater, &[], &[]),
+    action(LIBRARY, "show_reading_list", "Liste de lecture", Shortcut::ShowReadingList, &[], &[]),
     action(LIBRARY, "show_history", "Historique", Shortcut::ShowHistory, &["ctrl-h"], &["cmd-y"]),
     action(LIBRARY, "show_downloads", "Téléchargements", Shortcut::ShowDownloads, &["ctrl-j"], &["cmd-j", "shift-cmd-j"]),
     action(APP, "fullscreen", "Plein écran", Shortcut::Fullscreen, &["f11"], &["f11"]),

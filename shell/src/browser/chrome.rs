@@ -310,6 +310,7 @@ impl Browser {
         layers.extend(self.render_edge_prompt(window, cx));
         layers.extend(self.render_popup_notice(window, cx));
         layers.extend(self.render_capture(window, cx));
+        layers.extend(self.render_toast(window, cx));
         layers.extend(self.render_password_layers(window, cx));
         layers.extend(self.render_form_layers(window, cx));
 
@@ -467,6 +468,7 @@ impl Browser {
             TabContent::Page(InternalPage::SyncedTabs) => Icon::Cloud,
             TabContent::Page(InternalPage::Passwords) => Icon::Key,
             TabContent::Page(InternalPage::Autofill) => Icon::CreditCard,
+            TabContent::Page(InternalPage::ReadingList) => Icon::Later,
             TabContent::Web if tab.crashed.is_some() => Icon::Error,
             TabContent::Web if tab.hibernated => Icon::Bedtime,
             TabContent::Web => Icon::Public,

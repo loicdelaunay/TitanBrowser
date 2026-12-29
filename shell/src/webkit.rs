@@ -279,6 +279,8 @@ struct Shared {
     unruled: RefCell<HashSet<TabId>>,
     /// Onglets et fenêtre présentés aux extensions (voir `extensions`).
     ext: RefCell<extensions::Tabs>,
+    /// Lien visé par le menu contextuel (voir `page_menu`).
+    menu_link: RefCell<Option<(TabId, page_menu::MenuLink)>>,
 }
 
 impl Shared {
@@ -468,6 +470,7 @@ impl WebKitEngine {
             controllers: RefCell::default(),
             unruled: RefCell::default(),
             ext: RefCell::default(),
+            menu_link: RefCell::default(),
         });
         let state = Rc::new(RefCell::new(State {
             parent: Parent(container),
@@ -1179,7 +1182,7 @@ impl State {
         let (load_shared, load_native) = (shared.clone(), native.clone());
         let title_shared = shared.clone();
         let (ipc_emit, download_emit, crash_emit) = (shared.emit.clone(), shared.emit.clone(), shared.emit.clone());
-        let popup_shared = shared.clone();
+        let (popup_shared, menu_shared) = (shared.clone(), shared.clone());
         let mut builder = WebViewBuilder::new();
         if let Some((configuration, _)) = configuration {
             builder = builder.with_webview_configuration(configuration);
@@ -1258,6 +1261,7 @@ impl State {
                 if icons::on_message(key, id, &address, request.body())
                     || notices::on_message(key, id, &address, request.body())
                     || position::on_message(key, id, &address, request.body())
+                    || page_menu::on_message(&menu_shared, id, request.body())
                 {
                     return;
                 }

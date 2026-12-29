@@ -46,6 +46,12 @@
     post('__tf_shortcut:' + JSON.stringify(shortcut));
   }, true);
   addEventListener('pointerdown', () => post('__tf_pointerdown'), true);
+  // Lien visé par le clic droit : le menu de WebKit ne le dit pas à TitanFox.
+  addEventListener('contextmenu', (e) => {
+    const link = e.composedPath().find((node) => node.localName === 'a' && node.href);
+    const url = link && String(link.href.baseVal === undefined ? link.href : new URL(link.href.baseVal, document.baseURI));
+    post('__tf_menu:' + (link ? JSON.stringify({ url, title: (link.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 300) }) : ''));
+  }, true);
   // Icônes du site, à l'ouverture puis à chaque changement (voir `icons`).
   let sent = null;
   let timer = 0;

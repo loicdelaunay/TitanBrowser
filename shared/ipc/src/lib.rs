@@ -700,6 +700,13 @@ pub struct TabStat {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PageCommand {
+    /// « Lire plus tard » : la page, ou le lien visé.
+    ReadLater {
+        link: Option<String>,
+        /// Texte du lien.
+        #[serde(default)]
+        title: String,
+    },
     CaptureFull,
     CaptureVisible,
     CaptureElement,
@@ -812,6 +819,9 @@ pub enum Shortcut {
     /// ⌃⌘E, sur Mac.
     EdgeToEdge,
     Quit,
+    /// Garde la page affichée dans la liste de lecture.
+    ReadLater,
+    ShowReadingList,
 }
 
 /// Messages du moteur vers le shell.

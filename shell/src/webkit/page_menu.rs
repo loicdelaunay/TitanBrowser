@@ -1,5 +1,5 @@
 //! Entrées de TitanFox dans le menu contextuel des pages, qui est celui de
-//! WebKit : « Capturer la page ».
+//! WebKit : « Lire plus tard », « Capturer la page ».
 //!
 //! AppKit prévient la vue juste avant d'ouvrir son menu
 //! (`willOpenMenu:withEvent:`) : c'est le moyen prévu pour le compléter. La
@@ -27,6 +27,25 @@ const CAPTURES: [(&str, &str, PageCommand); 3] = [
     ("Un élément…", "viewfinder", PageCommand::CaptureElement),
 ];
 
+/// Étiquette de « Lire plus tard ».
+const READ_LATER: isize = 100;
+
+/// Lien sous la souris au dernier clic droit : le menu de WebKit ne donne pas
+/// son adresse, le script de la page l'annonce juste avant qu'il s'ouvre.
+#[derive(serde::Deserialize)]
+pub(super) struct MenuLink {
+    url: String,
+    title: String,
+}
+
+/// Message du script de la page : le lien visé, ou rien.
+pub(super) fn on_message(shared: &Shared, id: TabId, body: &str) -> bool {
+    let Some(link) = body.strip_prefix("__tf_menu:") else { return false };
+    let link = serde_json::from_str::<MenuLink>(link).ok().filter(|link| link.url.starts_with("https://") || link.url.starts_with("http://"));
+    *shared.menu_link.borrow_mut() = link.map(|link| (id, link));
+    true
+}
+
 pub(super) struct TargetIvars {
     shared: Weak<Shared>,
     id: TabId,
@@ -45,9 +64,19 @@ define_class!(
         #[unsafe(method(titanfoxPageCommand:))]
         fn chosen(&self, item: &NSMenuItem) {
             let TargetIvars { shared, id } = self.ivars();
-            if let (Some(shared), Some((_, _, command))) = (shared.upgrade(), CAPTURES.get(item.tag() as usize)) {
-                shared.emit(EngineMsg::PageCommand { id: *id, command: command.clone() });
-            }
+            let Some(shared) = shared.upgrade() else { return };
+            let command = match item.tag() {
+                READ_LATER => {
+                    let link = shared.menu_link.take().filter(|(page, _)| page == id).map(|(_, link)| link);
+                    let title = link.as_ref().map(|link| link.title.clone()).unwrap_or_default();
+                    PageCommand::ReadLater { link: link.map(|link| link.url), title }
+                },
+                tag => match CAPTURES.get(tag as usize) {
+                    Some((_, _, command)) => command.clone(),
+                    None => return,
+                },
+            };
+            shared.emit(EngineMsg::PageCommand { id: *id, command });
         }
     }
 );
@@ -77,17 +106,24 @@ unsafe extern "C-unwind" fn will_open_menu(view: &AnyObject, _: Sel, menu: &NSMe
         item.setImage(NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(symbol), None).as_deref());
         item
     };
-    let captures = NSMenu::new(mtm);
-    for (index, (title, symbol, _)) in CAPTURES.iter().enumerate() {
+    let command = |title: &str, symbol: &str, tag: isize| {
         let entry = item(title, symbol, Some(sel!(titanfoxPageCommand:)));
-        entry.setTag(index as isize);
+        entry.setTag(tag);
         // SAFETY: la cible répond à ce sélecteur et vit autant que la page.
         unsafe { entry.setTarget(Some(&target)) };
-        captures.addItem(&entry);
+        entry
+    };
+    let captures = NSMenu::new(mtm);
+    for (index, (title, symbol, _)) in CAPTURES.iter().enumerate() {
+        captures.addItem(&command(title, symbol, index as isize));
     }
+    let TargetIvars { shared, id } = target.ivars();
+    let on_link = shared.upgrade().is_some_and(|shared| shared.menu_link.borrow().as_ref().is_some_and(|(page, _)| page == id));
     let parent = item("Capturer la page", "camera", None);
     parent.setSubmenu(Some(&captures));
     menu.addItem(&NSMenuItem::separatorItem(mtm));
+    menu.addItem(&command(if on_link { "Lire le lien plus tard" } else { "Lire la page plus tard" }, "clock", READ_LATER));
+    // Reste la dernière (essais : flèche du haut).
     menu.addItem(&parent);
 }
 
