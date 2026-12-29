@@ -135,7 +135,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        partie: [chargement, publicites, survol, cote-a-cote, lecture, traduction, mots-de-passe, assistant, optimisation, telechargements, telechargements-classiques, actualiser]
+        partie: [chargement, publicites, survol, cote-a-cote, lecture, traduction, mots-de-passe, assistant, optimisation, telechargements, telechargements-classiques, actualiser, capture]
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -355,6 +355,10 @@ jobs:
       - name: Bord à bord
         if: ${{ !cancelled() }}
         run: bash tools/bench/mac-bord.sh dist/TitanFox.app essai-mac
+      # « Capturer la page », relue dans le presse-papiers.
+      - name: Capture de la page
+        if: ${{ !cancelled() }}
+        run: bash tools/bench/mac-capture.sh dist/TitanFox.app essai-mac
       # Le vrai Bitwarden, avec un faux compte verrouillé.
       - name: Bitwarden
         if: ${{ !cancelled() }}

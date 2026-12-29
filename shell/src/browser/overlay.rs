@@ -234,6 +234,8 @@ pub(super) struct PageMenu {
     /// Point du clic, en pixels physiques dans la zone de page.
     pub x: i32,
     pub y: i32,
+    /// Sous-menu « Capturer la page » affiché.
+    pub capture: bool,
 }
 
 pub(super) struct SelectPopup {
@@ -309,6 +311,7 @@ impl Browser {
             self.update_toast_rect.get(),
             self.hover_card_rect.get(),
             self.popup_notice_rect.get(),
+            self.page_capture.rect.get(),
             self.edge.prompt_rect.get(),
             self.split_gap(),
             self.passwords.popup_rect.get(),
@@ -404,6 +407,7 @@ impl Browser {
             OverlayKind::BarBackground => self.bar_menu(),
             OverlayKind::Folder { path, root } => self.folder_menu(&path.clone(), &root.clone()),
             OverlayKind::Overflow { from } => self.overflow_menu(*from),
+            OverlayKind::Page(menu) if menu.capture => self.capture_menu(menu.tab),
             OverlayKind::Page(menu) => {
                 let (tab, items, link, image, x, y) =
                     (menu.tab, menu.items.clone(), menu.link_url.clone(), menu.image_url.clone(), menu.x, menu.y);

@@ -115,7 +115,7 @@ impl Browser {
         let id = tab.id;
         self.close_overlay(cx);
         self.picking = Some(id);
-        self.send(ShellMsg::PickElement { id });
+        self.send(ShellMsg::PickElement { id, capture: false });
         self.focus_content(window, cx);
     }
 
@@ -123,7 +123,7 @@ impl Browser {
     /// choix demandé par l'utilisateur est accepté, et l'hôte est celui de
     /// l'onglet (pas celui que dirait la page).
     pub(super) fn on_element_picked(&mut self, id: TabId, selector: String, cx: &mut Context<Self>) {
-        if self.picking != Some(id) {
+        if self.on_capture_picked(id, &selector, cx) || self.picking != Some(id) {
             return;
         }
         self.picking = None;

@@ -21,6 +21,7 @@ mod install;
 mod menus;
 mod omnibox_ui;
 mod overlay;
+mod page_capture;
 mod pages;
 mod permissions;
 mod session;
@@ -792,6 +793,7 @@ pub struct Browser {
     optimizing: optimize::Optimizing,
     engine_downloads: downloads::EngineDownloads,
     edge: edge::Edge,
+    page_capture: page_capture::PageCapture,
     /// Mode développeur : journal des onglets.
     dev_log: dev_log::DevLog,
     /// Synchronisation : champs du compte, formulaire choisi, confirmation de suppression.
@@ -1140,6 +1142,7 @@ impl Browser {
             optimizing: optimize::Optimizing::default(),
             engine_downloads: downloads::EngineDownloads::new(cx),
             edge: edge::Edge::default(),
+            page_capture: page_capture::PageCapture::default(),
             dev_log: dev_log::DevLog::default(),
             sync_inputs,
             user_agent_input,
@@ -2248,7 +2251,7 @@ impl Browser {
                     return;
                 }
                 let position = self.content_point(x, y, window);
-                let menu = overlay::PageMenu { tab: id, items, link_url, image_url, x, y };
+                let menu = overlay::PageMenu { tab: id, items, link_url, image_url, x, y, capture: false };
                 self.open_overlay(overlay::OverlayKind::Page(menu), position, gpui::Anchor::TopLeft, cx);
             },
             EngineMsg::SelectPopup { id, rect, options, selected, multiple } => {

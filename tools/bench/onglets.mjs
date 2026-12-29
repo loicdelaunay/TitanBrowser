@@ -1,6 +1,6 @@
 // Essai des onglets d'une version de TitanFox, sous Windows.
 //
-//   node onglets.mjs <titanfox.exe> chargement|publicites|survol|cote-a-cote|lecture|traduction|mots-de-passe|assistant|optimisation|telechargements|telechargements-classiques|actualiser [dossier des captures]
+//   node onglets.mjs <titanfox.exe> chargement|publicites|survol|cote-a-cote|lecture|traduction|mots-de-passe|assistant|optimisation|telechargements|telechargements-classiques|actualiser|capture [dossier des captures]
 //
 // « chargement » : aucun onglet ne doit rester en « Chargement… ».
 // « publicites » : de vrais clics dans une page ; les onglets publicitaires
@@ -12,6 +12,7 @@
 // « optimisation » : images et pages réduites par le vrai serveur, dont
 // l'exécutable est donné par TITANFOX_SYNC_EXE (voir optimisation.mjs).
 // « telechargements », « actualiser » : voir telechargements.mjs.
+// « capture » : « Capturer la page », relue dans le presse-papiers (capture.mjs).
 // « cote-a-cote » : deux pages affichées ensemble, un clic donne la main à l'autre.
 //
 // Le navigateur est piloté par son interface d'automatisation (MCP), avec un
@@ -23,6 +24,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { assistant, httpClient } from './assistant.mjs';
 import { downloads, reloads, serve as serveDownloads } from './telechargements.mjs';
+import { captures as pageCaptures } from './capture.mjs';
 import { connect, optimisation, page as imagesPage } from './optimisation.mjs';
 
 const [exe, part = 'chargement', captures = 'essai-onglets'] = process.argv.slice(2);
@@ -83,6 +85,7 @@ const server = http.createServer(async (req, res) => {
     const paragraph = 'Les randonneurs retrouvent ce matin les douze kilomètres du sentier, refait à neuf par une équipe de bénévoles qui y a passé deux étés entiers, malgré la pluie et le vent. ';
     return res.end(`<!doctype html><html lang="fr"><title>Le sentier des crêtes</title><nav>Accueil Sports Culture</nav><article><h1>Le sentier des crêtes rouvre</h1>${`<p>${paragraph.repeat(4)}</p>`.repeat(6)}</article><footer>Mentions</footer>`);
   }
+  if (url.pathname === '/capture') return res.end(fs.readFileSync(new URL('./capture.html', import.meta.url)));
   if (url.pathname === '/photos') return res.end(imagesPage(IMAGES));
   const scene = scenes[url.pathname.slice(1)];
   if (scene) return res.end(`<!doctype html><title>${url.pathname}</title><style>body,html{margin:0;height:100%}body>*{position:fixed;inset:0;width:100%;height:100%;border:0;font-size:40px;background:#dde}</style>${scene(`http://autre.localhost:${server.address().port}`, `http://pub.localhost:${server.address().port}`)}`);
@@ -234,6 +237,9 @@ try {
     const check = (what, ok, detail = '') => { console.log(`${ok ? 'ok    ' : 'ÉCHEC '} ${what}${ok ? '' : ` : ${JSON.stringify(detail)}`}`); if (!ok) failures.push(what); };
     if (part === 'actualiser') await reloads({ tool, sleep, base: BASE, pid: child.pid, check, screenshot });
     else await downloads({ tool, tabs, sleep, base: BASE, dir, folder, classic: part === 'telechargements-classiques', check, screenshot });
+  } else if (part === 'capture') {
+    const check = (what, ok, detail = '') => { console.log(`${ok ? 'ok    ' : 'ÉCHEC '} ${what}${ok ? '' : ` : ${JSON.stringify(detail)}`}`); if (!ok) failures.push(what); };
+    await pageCaptures({ tool, sleep, base: BASE, pid: child.pid, check, screenshot });
   } else if (part === 'cote-a-cote') {
     const check = (what, ok, detail = '') => { console.log(`${ok ? 'ok    ' : 'ÉCHEC '} ${what}${ok ? '' : ` : ${JSON.stringify(detail)}`}`); if (!ok) failures.push(what); };
     const size = (id) => tool('eval_js', { id, script: '({ w: innerWidth, h: innerHeight, vue: document.visibilityState, clavier: document.hasFocus() })' }).then((v) => (typeof v === 'string' ? JSON.parse(v) : v.result ? JSON.parse(v.result) : v));

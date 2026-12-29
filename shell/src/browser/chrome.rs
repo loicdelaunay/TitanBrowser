@@ -302,6 +302,7 @@ impl Browser {
         layers.extend(self.render_update_toast(window, cx));
         layers.extend(self.render_edge_prompt(window, cx));
         layers.extend(self.render_popup_notice(window, cx));
+        layers.extend(self.render_capture(window, cx));
         layers.extend(self.render_password_layers(window, cx));
 
         let mut root = root.id("window-root").on_drag_move::<DraggedTab>(cx.listener(|this, _, _, cx| {

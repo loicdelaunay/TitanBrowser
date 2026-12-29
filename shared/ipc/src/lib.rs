@@ -480,7 +480,15 @@ pub enum ShellMsg {
     SetPopupPolicy { level: PopupLevel, allowed: Vec<String> },
     /// Lance le sélecteur d'éléments dans la page de l'onglet : l'élément
     /// choisi revient par [`EngineMsg::ElementPicked`].
-    PickElement { id: TabId },
+    ///
+    /// `capture` : pour une image de l'élément ; un clic suffit, et c'est sa
+    /// zone dans la page (JSON `x`, `y`, `width`, `height`) qui revient, vide
+    /// si l'utilisateur annule.
+    PickElement {
+        id: TabId,
+        #[serde(default)]
+        capture: bool,
+    },
     /// Donne le focus clavier à la page.
     FocusContent,
     /// Vide le cache HTTP.
