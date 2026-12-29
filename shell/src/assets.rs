@@ -36,6 +36,7 @@ macro_rules! icons {
 }
 
 icons! {
+    AccountCircle => "account_circle",
     Add => "add",
     Apps => "apps",
     ArrowBack => "arrow_back",

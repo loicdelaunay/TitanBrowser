@@ -25,6 +25,7 @@ mod page_capture;
 mod pages;
 mod network_page;
 mod permissions;
+mod profiles_ui;
 mod session;
 mod settings_page;
 mod side_panel;
@@ -807,6 +808,7 @@ pub struct Browser {
     /// Agent utilisateur personnalisé (réglages, moteur de rendu).
     user_agent_input: Entity<TextInput>,
     network_ui: network_page::NetworkUi,
+    profiles_ui: profiles_ui::ProfilesUi,
     sync_form: sync_ui::AccountForm,
     sync_confirm_delete: bool,
     /// Mode lecture de chaque onglet.
@@ -996,6 +998,7 @@ impl Browser {
             input.set_text(settings.settings.custom_user_agent.clone(), cx);
             input
         });
+        let profiles_ui = profiles_ui::ProfilesUi::new(window, cx);
         let network_ui = network_page::NetworkUi::new(&settings.settings.network, window, cx);
         let user_agent_subscription = cx.subscribe_in(&user_agent_input, window, |this, _, event, _, cx| {
             if let TextInputEvent::Changed(text) | TextInputEvent::Submit(text) = event {
@@ -1156,6 +1159,7 @@ impl Browser {
             sync_inputs,
             user_agent_input,
             network_ui,
+            profiles_ui,
             sync_form: sync_ui::AccountForm::default(),
             sync_confirm_delete: false,
             reader: Default::default(),
@@ -3528,6 +3532,10 @@ impl Browser {
             (Mode::Private, Some(tab)) => format!("{} — Navigation privée — TitanFox", tab.display_title()),
             (Mode::Viewer { .. }, Some(tab)) => format!("{} — TitanFox", tab.display_title()),
             (_, None) => "TitanFox".into(),
+        };
+        let title = match self.profile_title().filter(|_| !self.is_app()) {
+            Some(profile) => format!("{title} ({profile})"),
+            None => title,
         };
         window.set_window_title(&title);
     }
