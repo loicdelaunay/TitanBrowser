@@ -41,6 +41,11 @@
       }
       return;
     }
+    // ⌘S : bien des sites y enregistrent leur document ; à eux d'abord.
+    if (shortcut === 'save_page') {
+      if (!e.repeat) setTimeout(() => { if (!e.defaultPrevented) post('__tf_shortcut:"save_page"'); });
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     post('__tf_shortcut:' + JSON.stringify(shortcut));

@@ -583,6 +583,9 @@ impl Engine {
                 self.outbox.send(&EngineMsg::CdpResult { request, result: Err("Servo ne connaît pas le protocole DevTools".into()) });
             },
             ShellMsg::CdpWatch { .. } => {},
+            ShellMsg::SaveArchive { request, .. } => {
+                self.outbox.send(&EngineMsg::EvalResult { request, result: Err("archive propre à WebKit".into()) });
+            },
             // Les addons, seuls à en avoir besoin, n'existent pas avec Servo.
             ShellMsg::ReadCookies { request, .. } => {
                 self.outbox.send(&EngineMsg::Cookies { request, result: Err("indisponible avec le moteur Servo".into()) });

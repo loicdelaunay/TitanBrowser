@@ -247,8 +247,10 @@ impl Browser {
                 .hover(move |style| style.bg(hover))
                 .tooltip(tooltip(tip))
                 .child(div().min_w_0().truncate().child(text))
-                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                    this.toggle_overlay(OverlayKind::Aloud(menu), event.position(), Anchor::BottomCenter, cx);
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    // Au-dessus de la barre.
+                    let position = point(event.position().x, window.viewport_size().height - sp(80.));
+                    this.toggle_overlay(OverlayKind::Aloud(menu), position, Anchor::BottomCenter, cx);
                 }))
         };
         let step = |id: &'static str, glyph: Icon, tip: &'static str, command: Command| {

@@ -63,6 +63,20 @@ check('⌘K, choisi par l’utilisateur', (await press('k', 'KeyK', '⌘')).shor
 check('⌘; aussi', (await press(';', 'Comma', '⌘')).shortcut === 'print');
 check('⌘T est libre', (await press('t', 'KeyT', '⌘')).kept);
 
+// ⌘S : au site d'abord.
+const save = (keep) => page.evaluate(async (keep) => {
+  window.__tfKeys = { 'cmd-s': 'save_page' };
+  window.sent = [];
+  const listen = (e) => { if (keep) e.preventDefault(); e.stopPropagation(); };
+  document.body.addEventListener('keydown', listen);
+  document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 's', code: 'KeyS', metaKey: true, bubbles: true, cancelable: true }));
+  await new Promise((done) => setTimeout(done, 30));
+  document.body.removeEventListener('keydown', listen);
+  return window.sent.join();
+}, keep);
+check('⌘S enregistre la page', (await save(false)) === '__tf_shortcut:"save_page"');
+check('⌘S gardé par le site', (await save(true)) === '');
+
 // Clic droit : le lien visé est annoncé, même depuis un élément qu'il contient.
 const aimed = (html) => page.evaluate((html) => {
   document.body.innerHTML = html;

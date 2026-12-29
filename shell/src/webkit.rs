@@ -819,6 +819,10 @@ impl State {
             ShellMsg::SetPasswordManager { enabled, capture } => self.set_password_manager(enabled, capture),
             ShellMsg::SetFormFiller { addresses, cards, capture } => self.set_form_filler(addresses, cards, capture),
             ShellMsg::FillForm { id, page, origin, frame, field, values } => self.fill_form(id, &page, &origin, frame, field, &values),
+            ShellMsg::SaveArchive { id, request, path } => match self.pages.get(&id) {
+                Some(page) => capture::save_archive(&page.view.webview(), request, path, self.shared.emit.clone()),
+                None => self.emit(EngineMsg::EvalResult { request, result: Err(format!("onglet {id} absent du moteur")) }),
+            },
             ShellMsg::SetShortcuts { keys } => self.set_shortcuts(&keys),
             ShellMsg::FillPassword { id, origin, field, username, password } => {
                 self.fill_password(id, &origin, field, username.as_deref(), password.as_ref());
@@ -1458,7 +1462,8 @@ fn replace_user_script(controller: &WKUserContentController, old: &WKUserScript,
 /// Message du script de la page (`window.ipc.postMessage`).
 fn on_page_message(emit: &Emit, id: TabId, body: &str) {
     if let Some(name) = body.strip_prefix("__tf_shortcut:") {
-        if let Ok(shortcut) = serde_json::from_str(name) {
+        // Une page peut imiter ce message : elle ne doit pas pouvoir tout fermer.
+        if let Some(shortcut) = serde_json::from_str(name).ok().filter(|shortcut| *shortcut != titanfox_ipc::Shortcut::Quit) {
             emit(EngineMsg::Shortcut { shortcut });
         }
     } else if let Some(rest) = body.strip_prefix("__tf_key:") {

@@ -515,6 +515,9 @@ pub enum ShellMsg {
     /// Commande du protocole DevTools (WebView2) ; `params` : objet JSON,
     /// `session` : cadre d'un autre site. Réponse : [`EngineMsg::CdpResult`].
     Cdp { id: TabId, request: u64, session: Option<String>, method: String, params: String },
+    /// Enregistre la page complète dans `path` (`.webarchive`, WebKit seulement).
+    /// Réponse : [`EngineMsg::EvalResult`].
+    SaveArchive { id: TabId, request: u64, path: String },
     /// Événements DevTools à remettre pour cet onglet ([`EngineMsg::CdpEvent`]) ;
     /// ils s'ajoutent à ceux déjà demandés.
     CdpWatch { id: TabId, events: Vec<String> },
@@ -707,6 +710,8 @@ pub enum PageCommand {
         #[serde(default)]
         title: String,
     },
+    /// Page complète, en un seul fichier.
+    SavePage,
     CaptureFull,
     CaptureVisible,
     CaptureElement,
@@ -824,6 +829,8 @@ pub enum Shortcut {
     ShowReadingList,
     /// Lit la page à voix haute, ou arrête.
     ReadAloud,
+    /// Ctrl+S ; la page peut le garder pour elle.
+    SavePage,
 }
 
 /// Messages du moteur vers le shell.

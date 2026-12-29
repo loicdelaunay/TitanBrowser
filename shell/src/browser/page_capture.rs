@@ -350,6 +350,7 @@ impl Browser {
                 let page = self.index_of(id).map(|index| (self.tabs[index].url.clone(), self.tabs[index].title.clone()));
                 return self.read_later(&page.into_iter().collect::<Vec<_>>(), cx);
             },
+            PageCommand::SavePage => return self.save_page(id, super::save_page::Format::Complete, cx),
             PageCommand::CaptureFull => Shot::Full,
             PageCommand::CaptureVisible => Shot::Visible,
             PageCommand::CaptureElement => Shot::Element,

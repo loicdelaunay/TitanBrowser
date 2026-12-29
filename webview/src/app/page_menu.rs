@@ -1,5 +1,5 @@
 //! Entrées de TitanFox dans le menu contextuel des pages, qui est celui de
-//! WebView2 : « Lire plus tard », « Capturer la page ». Le choix part au
+//! WebView2 : « Lire plus tard », « Enregistrer la page », « Capturer la page ». Le choix part au
 //! shell, qui agit.
 
 use std::rc::Rc;
@@ -40,6 +40,24 @@ fn read_later(args: &ICoreWebView2ContextMenuRequestedEventArgs) -> Result<(&'st
     Ok(("Lire la page plus tard", PageCommand::ReadLater { link: None, title: String::new() }))
 }
 
+/// « Enregistrer sous » de WebView2 : remplacé par celui de TitanFox, qui suit
+/// ses réglages de téléchargement.
+fn remove_native_save(items: &ICoreWebView2ContextMenuItemCollection) -> Result<()> {
+    // SAFETY: appels COM pendant le rappel du menu, sur des objets vivants.
+    unsafe {
+        let mut count = 0;
+        items.Count(&mut count)?;
+        for index in 0..count {
+            let mut name = PWSTR::null();
+            items.GetValueAtIndex(index)?.Name(&mut name)?;
+            if take_pwstr(name) == "saveAs" {
+                return items.RemoveValueAtIndex(index);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Ajoute les entrées à la fin du menu qui va s'ouvrir.
 pub(super) fn extend(shared: &Rc<Shared>, id: TabId, args: &ICoreWebView2ContextMenuRequestedEventArgs) -> Result<()> {
     let Some(environment) = shared.environment.borrow().clone() else { return Ok(()) };
@@ -67,8 +85,10 @@ pub(super) fn extend(shared: &Rc<Shared>, id: TabId, args: &ICoreWebView2Context
         }
         let (label, later) = read_later(args)?;
         let items = args.MenuItems()?;
+        remove_native_save(&items)?;
+        let save = command("Enregistrer la page…", PageCommand::SavePage)?;
         // « Capturer la page » reste la dernière (essais : flèche du haut).
-        for item in [create("", COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR)?, command(label, later)?, captures] {
+        for item in [create("", COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR)?, command(label, later)?, save, captures] {
             let mut count = 0;
             items.Count(&mut count)?;
             items.InsertValueAtIndex(count, &item)?;

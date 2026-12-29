@@ -47,6 +47,7 @@ mod blocked_windows;
 mod web_apps;
 mod reader;
 mod reading_list;
+mod save_page;
 mod translate;
 mod mcp_settings;
 mod forms_page;
@@ -719,6 +720,8 @@ pub struct Browser {
     edge: edge::Edge,
     page_capture: page_capture::PageCapture,
     toast: toast::Toast,
+    /// Dernière demande d'enregistrement d'une page.
+    saved_page_at: Option<Instant>,
     /// Lecture à voix haute.
     aloud: aloud::Aloud,
     /// Réglages › Recherche : moteur en cours d'édition.
@@ -1082,6 +1085,7 @@ impl Browser {
             edge: edge::Edge::default(),
             page_capture: page_capture::PageCapture::default(),
             toast: toast::Toast::default(),
+            saved_page_at: None,
             aloud: aloud::Aloud::default(),
             engine_form: None,
             recording: None,
@@ -2421,6 +2425,7 @@ impl Browser {
             Shortcut::ReaderMode => self.toggle_reader(window, cx),
             Shortcut::Quit => self.quit(cx),
             Shortcut::ReadAloud => self.toggle_read_aloud(cx),
+            Shortcut::SavePage => self.save_active_page(save_page::Format::Complete, cx),
             Shortcut::ReadLater => self.read_active_page_later(cx),
             Shortcut::ShowReadingList => self.show_page(InternalPage::ReadingList, window, cx),
         }

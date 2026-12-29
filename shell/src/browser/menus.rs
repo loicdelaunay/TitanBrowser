@@ -247,6 +247,7 @@ impl Browser {
         let mut entries: Vec<MenuEntry> = vec![self.translate_menu_item().into()];
         entries.extend(self.reader_menu_item());
         entries.push(self.aloud_menu_item());
+        entries.extend(self.save_page_items());
         if is_web && is_web_url(&tab.url) && self.mode == Mode::Main {
             entries.push(MenuItem::new("Installer cette application…", |this, window, cx| this.start_install(window, cx)).icon(Icon::Install).into());
         }
@@ -869,6 +870,14 @@ impl Browser {
                 this.read_active_page_later(cx);
             })
             .icon(Icon::Later)
+            .into(),
+        );
+        entries.push(
+            MenuItem::new("Enregistrer la page…", move |this, _, cx| {
+                this.send(ShellMsg::PageMenuResult { action: None });
+                this.save_page(tab, super::save_page::Format::Complete, cx);
+            })
+            .icon(Icon::Save)
             .into(),
         );
         entries.push(MenuItem::new("Capturer la page", |this, _, cx| this.show_capture_menu(true, cx)).icon(Icon::PhotoCamera).submenu().into());

@@ -1,5 +1,5 @@
 //! Entrées de TitanFox dans le menu contextuel des pages, qui est celui de
-//! WebKit : « Lire plus tard », « Capturer la page ».
+//! WebKit : « Lire plus tard », « Enregistrer la page », « Capturer la page ».
 //!
 //! AppKit prévient la vue juste avant d'ouvrir son menu
 //! (`willOpenMenu:withEvent:`) : c'est le moyen prévu pour le compléter. La
@@ -27,8 +27,9 @@ const CAPTURES: [(&str, &str, PageCommand); 3] = [
     ("Un élément…", "viewfinder", PageCommand::CaptureElement),
 ];
 
-/// Étiquette de « Lire plus tard ».
+/// Étiquettes des autres entrées.
 const READ_LATER: isize = 100;
+const SAVE_PAGE: isize = 101;
 
 /// Lien sous la souris au dernier clic droit : le menu de WebKit ne donne pas
 /// son adresse, le script de la page l'annonce juste avant qu'il s'ouvre.
@@ -71,6 +72,7 @@ define_class!(
                     let title = link.as_ref().map(|link| link.title.clone()).unwrap_or_default();
                     PageCommand::ReadLater { link: link.map(|link| link.url), title }
                 },
+                SAVE_PAGE => PageCommand::SavePage,
                 tag => match CAPTURES.get(tag as usize) {
                     Some((_, _, command)) => command.clone(),
                     None => return,
@@ -123,6 +125,7 @@ unsafe extern "C-unwind" fn will_open_menu(view: &AnyObject, _: Sel, menu: &NSMe
     parent.setSubmenu(Some(&captures));
     menu.addItem(&NSMenuItem::separatorItem(mtm));
     menu.addItem(&command(if on_link { "Lire le lien plus tard" } else { "Lire la page plus tard" }, "clock", READ_LATER));
+    menu.addItem(&command("Enregistrer la page…", "square.and.arrow.down", SAVE_PAGE));
     // Reste la dernière (essais : flèche du haut).
     menu.addItem(&parent);
 }

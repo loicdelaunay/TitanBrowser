@@ -226,8 +226,9 @@ impl Browser {
             ],
             advanced: Vec::new(),
         }];
-        // Bord à bord n'existe que sur Mac.
-        for action in ACTIONS.iter().filter(|action| MAC || action.shortcut != Shortcut::EdgeToEdge) {
+        // Bord à bord n'existe que sur Mac ; ⌘Q y est au menu de l'application.
+        let other_system = if MAC { Shortcut::Quit } else { Shortcut::EdgeToEdge };
+        for action in ACTIONS.iter().filter(|action| action.shortcut != other_system) {
             if blocks.last().is_none_or(|block| block.title != action.group) {
                 blocks.push(Block { id: action.id, title: action.group, rows: Vec::new(), advanced: Vec::new() });
             }

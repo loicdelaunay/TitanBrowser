@@ -289,6 +289,8 @@ struct Shared {
     forms: forms::Forms,
     /// Raccourcis en vigueur (voir `keys`).
     keymap: RefCell<titanfox_ipc::shortcuts::Keymap>,
+    /// Raccourci que la page peut garder pour elle, et quand il a été tapé.
+    left_to_page: Cell<Option<(titanfox_ipc::Shortcut, Instant)>>,
     /// Dernière navigation commencée, par onglet (identifiant de WebView2).
     navigations: RefCell<HashMap<TabId, u64>>,
     environment: RefCell<Option<ICoreWebView2Environment>>,
@@ -875,9 +877,12 @@ fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) 
         .with_hotkeys_zoom(true)
         .with_initialization_script(popup::CLICK_SCRIPT)
         .with_initialization_script(LINK_NEW_TAB_SCRIPT)
+        .with_initialization_script(keys::UNUSED_KEY_SCRIPT)
         .with_ipc_handler(move |request| {
             let body = request.body();
-            if let Some(message) = body.strip_prefix(titanfox_ipc::ADDON_MESSAGE_PREFIX) {
+            if body == keys::UNUSED_KEY {
+                keys::unused(&ipc_shared);
+            } else if let Some(message) = body.strip_prefix(titanfox_ipc::ADDON_MESSAGE_PREFIX) {
                 ipc_shared.send(&EngineMsg::AddonMessage { id, body: message.to_owned() });
             } else if let Some(message) = body.strip_prefix(titanfox_translate::PAGE_PREFIX) {
                 ipc_shared.send(&EngineMsg::TranslateMessage { id, body: message.to_owned() });
@@ -1565,6 +1570,7 @@ impl Engine {
             password_script: RefCell::default(),
             forms: forms::Forms::default(),
             keymap: RefCell::new(keys::default_keymap()),
+            left_to_page: Cell::new(None),
             navigations: RefCell::default(),
             environment: RefCell::default(),
             cpu_samples: RefCell::default(),
@@ -3790,6 +3796,10 @@ impl Engine {
             ShellMsg::SetPasswordManager { enabled, capture } => self.set_password_manager(enabled, capture),
             ShellMsg::SetFormFiller { addresses, cards, capture } => self.set_form_filler(addresses, cards, capture),
             ShellMsg::FillForm { id, page, origin, frame, field, values } => self.fill_form(id, &page, &origin, frame, field, &values),
+            // La page entière passe par le protocole DevTools (`Page.captureSnapshot`).
+            ShellMsg::SaveArchive { request, .. } => {
+                self.shared.send(&EngineMsg::EvalResult { request, result: Err("archive propre à WebKit".into()) });
+            },
             ShellMsg::SetShortcuts { keys } => *self.shared.keymap.borrow_mut() = keys,
             ShellMsg::FillPassword { id, origin, field, username, password } => {
                 self.fill_password(id, &origin, field, username.as_deref(), password.as_ref());

@@ -198,6 +198,11 @@ La couleur du site actif teinte légèrement, d'une couleur unie, le cadre de la
 - `search_engine` reste le dernier moteur intégré choisi ; les moteurs ajoutés, le choix de l'un d'eux par défaut et les mots-clés sont à part (`custom_search`), ignorés sans dommage par une version plus ancienne.
 - `Engines::pick` lit « mot-clé texte » ; `omnibox::resolve` et les suggestions passent par lui. Adresse vérifiée à l'ajout et à chaque lecture : `https`, ou `http` sur le réseau local, et `%s` hors du nom du site.
 
+### Enregistrer la page (`shell/src/browser/save_page.rs`)
+- Page complète : MHTML de `Page.captureSnapshot` sous WebView2, `.webarchive` écrit par WebKit (`ShellMsg::SaveArchive`). HTML seul : l'arbre affiché, recopié dans un document inerte. Un PDF, une image ou un texte ouvert dans un onglet est téléchargé tel quel, par la page elle-même.
+- Le fichier passe par le gestionnaire de téléchargements (`add_browser`) : dossier, « toujours demander », nom libre, liste.
+- Ctrl+S va d'abord à la page (éditeurs en ligne) : sous WebView2, la touche lui est laissée sans la fonction d'Edge, et un script signale qu'elle n'en a rien fait (`keys::UNUSED_KEY_SCRIPT`) ; sous WebKit, `page_bridge.js` attend de même.
+
 ### Mode développeur (`shell/src/browser/dev_log.rs`)
 - Journal des onglets en mémoire (messages du moteur, et erreurs des pages par un script ajouté à ceux des addons), seulement quand le mode est activé. Les rapports copiés passent tous par `mask` (paramètres des adresses, courriels, jetons, dossier personnel) et `plain_settings` (ni texte libre ni noms de sites).
 
