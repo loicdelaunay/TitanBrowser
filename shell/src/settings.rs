@@ -415,6 +415,10 @@ pub struct Settings {
     /// appareil, comme `edge_prompt_done` (proposé une seule fois).
     pub edge_to_edge: bool,
     pub edge_prompt_done: bool,
+    /// Bord à bord : le Dock reste affiché, la fenêtre s'arrête à son bord.
+    /// Demandé à la première utilisation (`edge_dock_asked`).
+    pub edge_keep_dock: bool,
+    pub edge_dock_asked: bool,
     /// Applications web (adresse de départ) affichées bord à bord.
     pub edge_apps: std::collections::BTreeSet<String>,
     pub tabs_side: TabsSide,
@@ -615,6 +619,8 @@ impl Default for Settings {
             tabs_in_toolbar: false,
             edge_to_edge: false,
             edge_prompt_done: false,
+            edge_keep_dock: false,
+            edge_dock_asked: false,
             edge_apps: Default::default(),
             tabs_side: TabsSide::default(),
             tabs_share: 45,
