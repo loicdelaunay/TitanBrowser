@@ -6,7 +6,7 @@ permissions:
   actions: read
 jobs:
   captures:
-    name: finale mac34 ${{ matrix.os }}
+    name: sonde sites ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -22,14 +22,10 @@ jobs:
         with:
           key: macos
       - run: cargo build --release -p titanfox
-      - run: bash .github/scripts/macos_app.sh 0.5.33-test dist target/release/titanfox
-      - run: bash tools/bench/mac-liens.sh dist/TitanFox.app captures
-      - if: ${{ !cancelled() }}
-        run: bash tools/bench/mac-capture.sh dist/TitanFox.app captures
-      - if: ${{ !cancelled() }}
-        run: bash tools/bench/mac-bord.sh dist/TitanFox.app captures
+      - run: bash .github/scripts/macos_app.sh 0.5.34-test dist target/release/titanfox
+      - run: bash tools/bench/mac-sites.sh dist/TitanFox.app captures
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: finale-mac34-${{ matrix.os }}
+          name: sonde-sites-${{ matrix.os }}
           path: captures

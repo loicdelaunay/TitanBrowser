@@ -58,7 +58,13 @@ libc = "0.2"
 # Icônes vectorielles des sites (déjà dans GPUI).
 resvg = { version = "0.49", default-features = false }
 # Clé du coffre des mots de passe, dans le Trousseau.
-security-framework = "3"
+security-framework = { version = "3", features = ["macos-12"] }
+# Certificats des sites que macOS refuse (`SecTrust`).
+core-foundation = "0.10"
+# Notifications des sites, par le centre de notifications.
+objc2-user-notifications = "0.3"
+# Position des pages.
+objc2-core-location = "0.3"
 objc2-foundation = { version = "0.3", features = ["NSArray", "NSDictionary", "NSNotification", "NSOperation", "NSUserDefaults", "NSValue", "NSURLAuthenticationChallenge", "NSURLCredential", "NSURLProtectionSpace", "NSURLSession", "NSString", "NSURL", "NSGeometry", "NSThread", "NSProcessInfo", "NSError"] }
 objc2-app-kit = { version = "0.3", features = ["NSView", "NSResponder", "NSWindow", "NSGraphics", "NSWorkspace", "NSApplication", "NSBezierPath", "NSColor", "NSControl", "NSDockTile", "NSEvent", "NSImage", "NSImageView", "NSMenu", "NSMenuItem", "block2"] }
 objc2-web-kit = { version = "0.3", features = ["WKWebView", "objc2-app-kit"] }
