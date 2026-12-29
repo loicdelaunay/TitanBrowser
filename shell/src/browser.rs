@@ -2079,6 +2079,11 @@ impl Browser {
                     self.tabs[index].favicon_color = None;
                     self.tabs[index].theme_color = None;
                     self.tabs[index].dark_report = None;
+                    // WebKit n'annonce pas que l'icône change : celle qu'on
+                    // connaît du nouveau site, en attendant la sienne.
+                    if cfg!(target_os = "macos") {
+                        self.tabs[index].favicon = self.favicon_for(&url);
+                    }
                     // Site qu'un addon veut toujours éveillé (musique).
                     self.send_keep_awake(index);
                     // Les demandes de l'ancien site n'ont plus lieu d'être.

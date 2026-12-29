@@ -7712,6 +7712,7 @@ dependencies = [
  "objc2-web-kit",
  "psl",
  "raw-window-handle",
+ "resvg",
  "rusqlite",
  "security-framework",
  "serde",

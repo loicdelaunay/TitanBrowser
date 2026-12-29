@@ -2,7 +2,7 @@
 # Essai sous un vrai macOS : TitanFox reçoit les liens des autres applications,
 # qu'il soit fermé ou déjà ouvert, et figure parmi les navigateurs du système.
 # Dans l'autre sens, une page ouvre une application (`claude://`…), avec
-# l'accord de l'utilisateur. Enfin, un téléchargement s'affiche sur le Dock.
+# l'accord de l'utilisateur. Puis l'icône des sites. Enfin, un téléchargement s'affiche sur le Dock.
 # Utilisation : mac-liens.sh <TitanFox.app> <dossier des captures>
 set -uo pipefail
 app="$(cd "$1" && pwd)"
@@ -26,10 +26,24 @@ echo "<!doctype html><title>Inconnue</title><script>location.href = 'titanfox-in
 echo "<!doctype html><title>Export</title><script>setTimeout(() => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['fabrique'])); a.download = 'titanfox-export.json'; document.body.append(a); a.click(); }, 500)</script>" > "$site/export.html"
 echo "<!doctype html><title>Reserve</title><script>document.cookie = 'session=ouverte; path=/'; setTimeout(() => { location.href = '/titanfox-reserve.bin' }, 500)</script>" > "$site/reserve.html"
 echo "<!doctype html><title>Formulaire</title><form method=post action=/titanfox-reponse.csv><input name=mois value=mars></form><script>setTimeout(() => document.forms[0].submit(), 500)</script>" > "$site/formulaire.html"
+# Icônes du site : annoncée (rouge), réservée à qui a le cookie (verte), puis
+# changée par la page (bleue).
+svg() { echo "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'><rect width='8' height='8' fill='$1'/></svg>"; }
+svg '#ff0000' > "$site/rouge.svg"
+echo "<!doctype html><title>Rouge</title><link rel=icon href=/rouge.svg><h1>Rouge" > "$site/rouge.html"
+echo "<!doctype html><title>Vert</title><script>document.cookie = 'session=ouverte; path=/'</script><link rel='shortcut icon' type=image/svg+xml href=/titanfox-reserve.svg><h1>Vert" > "$site/vert.html"
+echo "<!doctype html><title>Bleu</title><link rel=icon href=/rouge.svg><h1>Bleu</h1><script>setTimeout(() => { document.querySelector('link').href = \"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'%3E%3Crect width='8' height='8' fill='%230000ff'/%3E%3C/svg%3E\" }, 2000)</script>" > "$site/bleu.html"
 cat > "$site/serveur.py" <<'PYTHON'
 import http.server
 class Site(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/titanfox-reserve.svg" and "session=ouverte" in (self.headers.get("Cookie") or ""):
+            body = b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'><rect width='8' height='8' fill='#00ff00'/></svg>"
+            self.send_response(200)
+            self.send_header("Content-Type", "image/svg+xml")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            return self.wfile.write(body)
         if not self.path.startswith("/titanfox-reserve.bin"):
             return super().do_GET()
         allowed = "session=ouverte" in (self.headers.get("Cookie") or "")
@@ -124,6 +138,30 @@ open -a "$app" "$base/inconnue.html"
 sleep 4
 screencapture -x "$out/inconnue.png"
 cat "$received"
+
+# Couleur du premier point de l'icône enregistrée pour le site.
+icon() {
+  sqlite3 "$data/titanfox.db" ".timeout 5000" "SELECT hex(png) FROM favicons WHERE host = '127.0.0.1'" | python3 -c '
+import sys, zlib
+png, at, data = bytes.fromhex(sys.stdin.read().strip()), 8, b""
+while at < len(png):
+    size = int.from_bytes(png[at:at + 4], "big")
+    if png[at + 4:at + 8] == b"IDAT": data += png[at + 8:at + 8 + size]
+    at += size + 12
+print(zlib.decompress(data)[1:4].hex())' 2> /dev/null
+}
+colored() { [ "$(icon)" = "$1" ]; }
+open -a "$app" "$base/rouge.html"
+wait_for 20 colored ff0000; check "l'icône annoncée par le site est prise" $?
+sleep 1
+screencapture -x "$out/icone.png"
+open -a "$app" "$base/vert.html"
+wait_for 20 colored 00ff00; check "une icône réservée aux connectés aussi" $?
+open -a "$app" "$base/bleu.html"
+wait_for 20 colored 0000ff; check "l'icône changée par la page est suivie" $?
+echo "icône : $(icon)"
+sleep 1
+screencapture -x "$out/icones.png"
 
 holds() { [ "$(cat "$HOME/Downloads/$1" 2> /dev/null)" = "$2" ]; }
 open -a "$app" "$base/export.html"
