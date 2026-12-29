@@ -83,6 +83,11 @@ class Browser(
         previous?.onCancel()
     }
 
+    /** L'onglet quitte la page qui demandait : la question n'a plus d'objet. */
+    private fun forgetLogin(tab: Tab) {
+        if (loginPrompt?.tab == tab.id) askLogin(null)
+    }
+
     fun answerLogin(user: String, password: String) {
         val prompt = loginPrompt ?: return
         loginPrompt = null
@@ -470,6 +475,7 @@ class Browser(
     fun load(tab: Tab, url: String) {
         // Accueil depuis une page qui a échoué : rien d'utile à retrouver derrière.
         if (url == NEW_TAB_URL && tab.problem != null) destroyPage(tab)
+        forgetLogin(tab)
         tab.problem = null
         tab.pendingProblem = null
         tab.certificateAccepted = false
@@ -718,6 +724,7 @@ class Browser(
 
     private fun destroyPage(tab: Tab) {
         val view = tab.webView ?: return
+        forgetLogin(tab)
         tab.images.closeAll()
         tab.webView = null
         tab.scriptHandler = null

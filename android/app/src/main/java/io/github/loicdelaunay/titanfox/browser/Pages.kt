@@ -588,6 +588,7 @@ internal class PageClient(private val tab: Tab, private val browser: Browser) : 
         }
         browser.askLogin(
             LoginPrompt(
+                tab = tab.id,
                 server = address.authority?.substringAfterLast('@') ?: host,
                 realm = realm.orEmpty().trim().take(200),
                 refused = !handler.useHttpAuthUsernamePassword(),

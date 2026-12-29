@@ -72,7 +72,8 @@ fun Dialogs(model: AppModel, ui: UiState) {
         )
     }
 
-    browser.loginPrompt?.let { LoginDialog(it, browser::answerLogin) { browser.askLogin(null) } }
+    // Avec son onglet : elle passerait sinon pour la question d'une autre page.
+    browser.loginPrompt?.takeIf { it.tab == browser.active?.id }?.let { LoginDialog(it, browser::answerLogin) { browser.askLogin(null) } }
 
     ui.sendUrl?.let { url ->
         val sync by model.sync.state.collectAsState()
