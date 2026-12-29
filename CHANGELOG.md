@@ -3,6 +3,13 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.32 — 2026-12-29
+
+Sur Mac, les icônes des sites s'affichent enfin : onglets, favoris, historique et page d'accueil.
+
+### Corrections
+- Mac : **icônes des sites**. Le moteur de Safari ne les donne pas aux applications ; TitanFox va maintenant les chercher lui-même, y compris les icônes vectorielles, celles qu'un site réserve à ses visiteurs connectés et celles qui changent en cours de route. Un favori prend son icône dès que son site a été ouvert une fois. Les onglets reprennent aussi la couleur de leur site.
+
 ## 0.5.31 — 2026-12-28
 
 Sur Mac, le bord à bord peut garder le Dock à l'écran : TitanFox le demande à la première utilisation.

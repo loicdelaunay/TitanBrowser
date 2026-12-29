@@ -332,6 +332,10 @@ Servo dans la CI : `titanfox-engine.exe` est gardé en cache sous l'empreinte de
   `<select>`, sélecteur de fichiers et inspecteur web (F12) : ceux de
   WebKit (`native_ui`). Adresse des sites à une seule page suivie par
   observation (KVO) de `URL`.
+- Icônes des sites (`webkit/icons.rs`, `site_icon.rs`) : WebKit ne les donne
+  pas ; la page annonce ses liens (`PAGE_BRIDGE_JS`), TitanFox télécharge la
+  meilleure sans cookies (PNG, ICO, SVG…) et, s'il n'obtient rien, la demande
+  à la page elle-même.
 - Bloqueur (`webkit/rules.rs`) : WebKit n'intercepte pas les requêtes ; les
   listes (même cache `filter_lists` que les autres moteurs) sont converties
   en listes de règles de blocage de contenu (`titanfox_pages::content_rules`,
