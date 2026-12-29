@@ -3,6 +3,18 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.35 — 2026-12-30
+
+Des profils séparés pour le travail et le personnel, le DNS sécurisé, les vidéos dans une fenêtre flottante ; sur Mac, les notifications des sites et les certificats de votre box ou de votre NAS.
+
+### Nouveautés
+- **Profils** (menu ⋮ › Profils) : travail, personnel… Chacun a ses onglets, marque-pages, mots de passe, connexions, extensions et réglages, dans ses propres fenêtres. Une pastille de couleur dit lequel est ouvert.
+- **DNS sécurisé** et **proxy** (Réglages › Confidentialité › Réseau) : votre opérateur ne voit plus le nom des sites que vous ouvrez. Cloudflare, Quad9, FDN, AdGuard, Google ou votre propre service, avec un bouton pour l'essayer. Proxy HTTP ou SOCKS 5, avec des exceptions.
+- **Image dans l'image** : au survol d'une vidéo, un bouton la détache dans une petite fenêtre qui reste devant les autres.
+- Mac : les **notifications des sites** (messageries, agenda…) s'affichent dans le centre de notifications, avec votre accord, tant que leur onglet est ouvert.
+- Mac : un **certificat non reconnu** (box, NAS, serveur personnel) n'est plus une impasse. TitanFox explique le risque et permet de continuer, pour 30 jours et pour ce certificat seulement.
+- Mac : les sites peuvent demander votre **position**, avec votre accord.
+
 ## 0.5.34 — 2026-12-29
 
 Clic droit dans une page : « Capturer la page » copie la page entière, sa partie visible ou un seul élément.

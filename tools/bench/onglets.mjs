@@ -1,6 +1,6 @@
 // Essai des onglets d'une version de TitanFox, sous Windows.
 //
-//   node onglets.mjs <titanfox.exe> chargement|publicites|survol|cote-a-cote|lecture|traduction|mots-de-passe|assistant|optimisation|telechargements|telechargements-classiques|actualiser|capture [dossier des captures]
+//   node onglets.mjs <titanfox.exe> chargement|publicites|survol|cote-a-cote|lecture|traduction|mots-de-passe|assistant|optimisation|telechargements|telechargements-classiques|actualiser|capture|reseau [dossier des captures]
 //
 // « chargement » : aucun onglet ne doit rester en « Chargement… ».
 // « publicites » : de vrais clics dans une page ; les onglets publicitaires
@@ -13,6 +13,7 @@
 // l'exécutable est donné par TITANFOX_SYNC_EXE (voir optimisation.mjs).
 // « telechargements », « actualiser » : voir telechargements.mjs.
 // « capture » : « Capturer la page », relue dans le presse-papiers (capture.mjs).
+// « reseau » : DNS chiffré, proxy, image dans l'image et profils (reseau.mjs).
 // « cote-a-cote » : deux pages affichées ensemble, un clic donne la main à l'autre.
 //
 // Le navigateur est piloté par son interface d'automatisation (MCP), avec un
@@ -193,6 +194,12 @@ async function closeOthers() {
   for (const tab of (await tabs()).slice(1)) { try { await tool('close_tab', { id: tab.id }); } catch {} }
 }
 
+if (part === 'reseau') {
+  const { network } = await import('./reseau.mjs');
+  const failed = await network(exe, screenshot).catch((error) => { console.log(`ÉCHEC  ${error.stack}`); return 1; });
+  console.log(failed ? `${failed} ÉCHEC(S)` : 'Tout va bien.');
+  process.exit(failed ? 1 : 0);
+}
 const syncServer = part === 'optimisation' ? await connect(process.env.TITANFOX_SYNC_EXE, dir) : null;
 const child = spawn(exe, [`${BASE}/accueil`], { stdio: 'ignore', env: { ...process.env, TITANFOX_PROFILE_DIR: dir, TITANFOX_CHRONO: '1' } });
 try {

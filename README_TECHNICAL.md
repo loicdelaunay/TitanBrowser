@@ -138,6 +138,28 @@ La couleur du site actif teinte légèrement, d'une couleur unie, le cadre de la
 - Presse-papiers de Windows : PNG et DIB (`platform::copy_image`), GPUI n'écrivant que le PNG.
 - Essais : `tools/bench/capture.mjs` (partie « capture » d'`onglets.mjs`) et `tools/bench/mac-capture.sh` relisent le presse-papiers.
 
+### Ce que WebKit ne donne pas aux applications (macOS)
+- **Certificats refusés** (`shell/src/webkit/certificates.rs`, `shell/src/site_certificates.rs`) : à chaque connexion chiffrée, macOS décide, sauf pour un certificat déjà accepté. Quand la page échoue pour cette raison, TitanFox affiche son avertissement ; « Continuer quand même » vaut pour ce serveur (hôte et port) et cette empreinte, 30 jours (`certificats.json`), ou le temps de la fenêtre en navigation privée. Le lien porte un nombre au hasard : une page ne peut pas l'imiter. Le cadenas devient « non sécurisé » (`EngineMsg::CertificateState`) et retire l'accord.
+- **Notifications** (`webkit/notices.rs`) : le script commun `shared/pages/assets/notifications.js` fournit l'API, le centre de notifications de macOS les montre. L'origine vient de WebKit, l'autorisation est revérifiée à chaque notification ; les décisions du shell arrivent par `ShellMsg::SetNotificationDecisions`. Seulement tant que l'onglet est ouvert (pas de « push »).
+- **Position** (`webkit/position.rs`, `shared/pages/assets/geolocation.js`) : `navigator.geolocation` par CoreLocation. WebKit ne le propose aux applications qu'à partir de macOS 27.
+- **Passkeys** : réservées aux navigateurs qui ont l'autorisation `com.apple.developer.web-browser.public-key-credential`, donnée par Apple à un compte développeur.
+- Essai : `tools/bench/mac-sites.sh`.
+
+### Réseau : DNS chiffré et proxy (`shared/relay`, `shell/src/network.rs`)
+- Ni WebView2 ni WebKit ne laissent une application choisir son DNS. Un relais local (proxy HTTP sur 127.0.0.1, port au hasard) reçoit le nom du site, le résout par DNS sur HTTPS (RFC 8484, A et AAAA, cache selon la durée de vie), ouvre la connexion et passe les octets, qui restent chiffrés entre la page et le site. Il ne démarre que si un réglage l'emploie.
+- « Chiffré » se rabat sur le DNS du système en cas de panne ou de nom inconnu, « Chiffré, strict » jamais. Les noms et adresses du réseau local restent au système et vont en direct.
+- Proxy de l'utilisateur : HTTP (sa demande de mot de passe est transmise au moteur, puis retenue en mémoire) ou SOCKS 5 ; c'est lui qui résout les noms. Avec le DNS chiffré seul, le proxy fixe du système est respecté ; un script de configuration (PAC) ne l'est pas.
+- Moteurs : `--proxy-server` pour WebView2 (option `relay=<port>` de `ENV_ENGINE_FLAGS`), `proxyConfigurations` pour WebKit (macOS 14). Les requêtes de TitanFox et yt-dlp suivent par `HTTPS_PROXY`, posé au lancement ; les torrents non.
+- Essais : `cargo test -p titanfox-relay` ; `cargo run -p titanfox-relay --example relais`, puis `curl -x` ; partie « reseau » d'`onglets.mjs`.
+
+### Profils (`shell/src/profiles.rs`, `shell/src/browser/profiles_ui.rs`)
+- Un profil est un dossier de données, et chaque profil ouvert est un TitanFox de plus (`--profile=<id>`) : fenêtres, connexions, coffre et extensions sont séparés sans rien changer au reste. Le principal garde l'emplacement d'origine ; les autres sont dans `profiles/<id>/`, leur liste dans `profiles.json`.
+- WebKit range les données des sites par application : un profil secondaire a son propre `WKWebsiteDataStore` (macOS 14 ; avant, il partage celui du principal).
+- Les mises à jour préparées sont communes (dossier du principal) et ne s'installent que si aucun autre profil n'est ouvert. Un lien venu d'une autre application va au principal, ou à un profil déjà ouvert si le principal ne l'est pas.
+
+### Image dans l'image (`shared/pages/assets/pip.js`)
+- Bouton au survol des vidéos, dans tous les cadres, dans une racine fermée que la page ne voit pas ; il n'agit que sur un vrai clic. La commande du menu prend la plus grande vidéo de la page (`Runtime.evaluate` avec `userGesture` sous WebView2).
+
 ### Mode développeur (`shell/src/browser/dev_log.rs`)
 - Journal des onglets en mémoire (messages du moteur, et erreurs des pages par un script ajouté à ceux des addons), seulement quand le mode est activé. Les rapports copiés passent tous par `mask` (paramètres des adresses, courriels, jetons, dossier personnel) et `plain_settings` (ni texte libre ni noms de sites).
 
