@@ -3786,9 +3786,9 @@ impl Engine {
                 self.fill_password(id, &origin, field, username.as_deref(), password.as_ref());
             },
             ShellMsg::SetPopupPolicy { level, allowed } => *self.shared.popup_policy.borrow_mut() = (level, allowed),
-            ShellMsg::PickElement { id } => {
+            ShellMsg::PickElement { id, capture } => {
                 if let Some(tab) = self.tabs.get(&id) {
-                    let _ = tab.webview.evaluate_script("window.__tfPickElement && window.__tfPickElement()");
+                    let _ = tab.webview.evaluate_script(&format!("window.__tfPickElement && window.__tfPickElement({capture})"));
                 }
             },
             ShellMsg::EvalJs { id, request, script } => match self.tabs.get(&id) {

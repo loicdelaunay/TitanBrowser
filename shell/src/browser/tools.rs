@@ -29,6 +29,8 @@ pub(super) enum Pending {
     Reader(super::reader::Query),
     /// État de la page, pour les logs de l'onglet.
     DevLog(TabId),
+    /// Tâche qui attend la réponse (capture de la page).
+    Answer(futures::channel::oneshot::Sender<Result<String, String>>),
 }
 
 impl Browser {
@@ -64,6 +66,7 @@ impl Browser {
             Some(Pending::Find) => self.on_find_result(result, cx),
             Some(Pending::Reader(query)) => self.on_reader_result(query, result, cx),
             Some(Pending::DevLog(id)) => self.finish_tab_log(id, Some(result.unwrap_or_else(|error| error)), cx),
+            Some(Pending::Answer(sender)) => drop(sender.send(result)),
             None => {},
         }
     }
@@ -78,7 +81,7 @@ impl Browser {
                         dialog.fail(reason.to_owned());
                     }
                 },
-                Pending::Inspector(_) | Pending::Find | Pending::Reader(_) | Pending::DevLog(_) => {},
+                Pending::Inspector(_) | Pending::Find | Pending::Reader(_) | Pending::DevLog(_) | Pending::Answer(_) => {},
             }
         }
         cx.notify();
@@ -457,6 +460,18 @@ impl Browser {
                 let index = self.target_tab(args)?;
                 let id = self.tabs[index].id;
                 self.translate_from_tool(id, args.get("original").and_then(Value::as_bool).unwrap_or(false), cx)?;
+            },
+            // Menu de la page › « Capturer la page » (essais).
+            "capture_page" => {
+                use super::page_capture::Shot;
+                let shot = match args.get("area").and_then(Value::as_str) {
+                    Some("full") => Shot::Full,
+                    Some("visible") => Shot::Visible,
+                    Some("element") => Shot::Element,
+                    _ => return Err("« area » doit valoir « full », « visible » ou « element »".into()),
+                };
+                let id = self.active_web_tab().ok_or("aucune page affichée")?.id;
+                self.capture_page(id, shot, window, cx);
             },
             "shortcut" => {
                 let name = args.get("name").cloned().ok_or("paramètre « name » manquant")?;

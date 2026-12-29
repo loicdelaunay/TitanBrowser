@@ -39,6 +39,42 @@ mod imp {
             None
         }
     }
+
+    pub fn copy_image(png: &[u8], bitmap: &[u8]) -> anyhow::Result<()> {
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData};
+        use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+        const DIB: u32 = 8;
+        struct Open;
+        impl Drop for Open {
+            fn drop(&mut self) {
+                // SAFETY: ouvert par ce thread, juste en dessous.
+                let _ = unsafe { CloseClipboard() };
+            }
+        }
+        // SAFETY: presse-papiers ouvert par ce thread jusqu'à la fin ; chaque
+        // bloc a la taille copiée, et Windows en devient propriétaire.
+        unsafe {
+            // Un autre programme peut le tenir un instant.
+            let mut tries = 0;
+            while let Err(error) = OpenClipboard(None) {
+                tries += 1;
+                anyhow::ensure!(tries < 10, "occupé : {error}");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let _open = Open;
+            EmptyClipboard()?;
+            for (format, bytes) in [(RegisterClipboardFormatW(windows::core::w!("PNG")), png), (DIB, bitmap)] {
+                let block = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
+                let target = GlobalLock(block);
+                anyhow::ensure!(!target.is_null(), "mémoire indisponible");
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), target.cast(), bytes.len());
+                let _ = GlobalUnlock(block);
+                SetClipboardData(format, Some(HANDLE(block.0)))?;
+            }
+        }
+        Ok(())
+    }
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dxgi::{
         CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
@@ -1440,7 +1476,8 @@ pub fn minimize_borderless(_: &Window) {}
 /// Ailleurs, le mode n'existe que simulé (voir `browser::edge`).
 #[cfg(not(target_os = "macos"))]
 pub fn battery() -> Option<Battery> {
-    Some(Battery { percent: 82, charging: false })
+    // `TITANFOX_ENERGIE=secteur` : branché.
+    Some(Battery { percent: 82, charging: std::env::var("TITANFOX_ENERGIE").is_ok_and(|state| state == "secteur") })
 }
 
 /// Raison d'économiser la mémoire et l'énergie.
@@ -1463,6 +1500,39 @@ pub fn power_saving() -> Option<PowerSaving> {
         Ok("secteur") => None,
         _ => imp::power_saving(),
     }
+}
+
+/// Copie une image. Windows : en PNG, et dans le format qu'attendent les
+/// programmes plus anciens (Paint, Word), que GPUI n'écrit pas.
+pub fn copy_image(png: &[u8], image: &image::RgbaImage, cx: &gpui::App) {
+    #[cfg(windows)]
+    match imp::copy_image(png, &bitmap(image)) {
+        Ok(()) => return,
+        Err(error) => log::warn!("presse-papiers : {error}"),
+    }
+    let _ = image;
+    cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(gpui::ImageFormat::Png, png.to_vec())));
+}
+
+/// Image « DIB » de Windows : en-tête, puis lignes de bas en haut en bleu,
+/// vert, rouge, alignées sur quatre octets. La transparence devient du blanc.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn bitmap(image: &image::RgbaImage) -> Vec<u8> {
+    let (width, height) = image.dimensions();
+    let row = (width as usize * 3).next_multiple_of(4);
+    let size = row * height as usize;
+    let mut out = Vec::with_capacity(40 + size);
+    for value in [40, width, height, 1 | (24 << 16), 0, size as u32, 3780, 3780, 0, 0] {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    for line in image.rows().rev() {
+        for image::Rgba([red, green, blue, alpha]) in line {
+            let over = |color: &u8| ((u32::from(*color) * u32::from(*alpha) + 255 * (255 - u32::from(*alpha))) / 255) as u8;
+            out.extend_from_slice(&[over(blue), over(green), over(red)]);
+        }
+        out.resize(out.len().next_multiple_of(4), 0);
+    }
+    out
 }
 
 /// Version du système (« 26.1 », « 26200 »), pour les rapports.
@@ -1587,6 +1657,17 @@ pub fn open_folder(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_bitmaps_are_bottom_up_and_aligned() {
+        let mut image = image::RgbaImage::from_pixel(3, 2, image::Rgba([10, 20, 30, 255]));
+        image.put_pixel(0, 1, image::Rgba([200, 100, 50, 0]));
+        let bitmap = bitmap(&image);
+        // 40 octets d'en-tête, puis deux lignes de 9 octets portées à 12.
+        assert_eq!(bitmap.len(), 40 + 24);
+        assert_eq!(&bitmap[40..46], [255, 255, 255, 30, 20, 10], "ligne du bas d'abord, transparence en blanc");
+        assert_eq!(&bitmap[52..55], [30, 20, 10]);
+    }
 
     /// Niveaux relevés sous macOS 15 et 26.
     #[test]

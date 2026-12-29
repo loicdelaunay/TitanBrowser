@@ -3,6 +3,15 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.34 — 2026-12-29
+
+Clic droit dans une page : « Capturer la page » copie la page entière, sa partie visible ou un seul élément.
+
+### Nouveautés
+- **Capturer la page**, au clic droit dans une page : « Toute la page », « La page visible » ou « Un élément… », à choisir d'un clic. L'image va dans le presse-papiers ; un aperçu s'affiche en bas à droite, avec « Enregistrer » pour la garder dans les téléchargements. Une très longue page est réduite, puis coupée si besoin.
+- Mac, bord à bord : la disposition des onglets est respectée. Par défaut, les onglets prennent la place de la barre des menus, de part et d'autre de l'encoche, et l'adresse garde sa ligne dessous. Avec la **Barre unique** (Réglages › Onglets), tout tient sur une seule ligne, comme avant.
+- Mac, bord à bord : un **éclair** montre que le Mac est branché, à côté de la batterie.
+
 ## 0.5.33 — 2026-12-29
 
 Les captchas ne sont plus gênés par la protection contre le pistage.

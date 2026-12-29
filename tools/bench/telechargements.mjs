@@ -105,7 +105,7 @@ export async function downloads({ tool, tabs, sleep, base, dir, folder, classic,
 }
 
 /** Clic de souris (`right` : droit) à `x`, `y` du coin de la fenêtre. */
-function press(pid, x, y, right = false) {
+export function press(pid, x, y, right = false) {
   const [down, up] = right ? [8, 16] : [2, 4];
   execFileSync('powershell', ['-NoProfile', '-Command', `Add-Type -Namespace W -Name U -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);[DllImport("user32.dll")] public static extern void mouse_event(int f,int x,int y,int d,int e);[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out RECT r);[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);public struct RECT{public int L,T,R,B;}';$h=(Get-Process -Id ${pid}).MainWindowHandle;$r=New-Object W.U+RECT;[void][W.U]::GetWindowRect($h,[ref]$r);[void][W.U]::SetForegroundWindow($h);[void][W.U]::SetCursorPos($r.L+${x},$r.T+${y});Start-Sleep -Milliseconds 250;[W.U]::mouse_event(${down},0,0,0,0);Start-Sleep -Milliseconds 40;[W.U]::mouse_event(${up},0,0,0,0)`], { timeout: 30000 });
 }

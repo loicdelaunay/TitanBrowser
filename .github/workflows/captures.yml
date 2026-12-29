@@ -6,32 +6,24 @@ permissions:
   actions: read
 jobs:
   captures:
-    strategy:
-      fail-fast: false
-      matrix:
-        essai: [tel1, tel2]
-    name: finale ${{ matrix.essai }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    env:
-      GH_TOKEN: ${{ github.token }}
+    name: finale mac34
+    runs-on: macos-26
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - run: gh run download 52536707258 -n TitanFox-android-debug -D apk && gh run download 52536707258 -n titanfox-sync -D serveur && find apk serveur -type f | head
-      - run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-      - uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 35
-          target: google_apis
-          arch: x86_64
-          profile: pixel_7
-          disable-animations: true
-          script: python3 android/essai/essai.py "$(find apk -name '*.apk' | head -1)" essai-android serveur/linux-x64/titanfox-sync
+          fetch-depth: 0
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos
+      - run: cargo build --release -p titanfox
+      - run: bash .github/scripts/macos_app.sh 0.5.33-test dist target/release/titanfox
+      - run: bash tools/bench/mac-capture.sh dist/TitanFox.app captures
+      - if: ${{ !cancelled() }}
+        run: bash tools/bench/mac-bord.sh dist/TitanFox.app captures
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: finale-${{ matrix.essai }}
-          path: essai-android
+          name: finale-mac34
+          path: captures

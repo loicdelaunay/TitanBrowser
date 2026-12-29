@@ -775,8 +775,9 @@ const RUNTIME_JS: &str = r#"(() => {
   // Sélecteur d'éléments (demandé par le navigateur) : l'élément sous la
   // souris est encadré ; un clic ou un appui le choisit, « Plus large »
   // remonte au parent, « Masquer » l'envoie au navigateur qui l'ajoute à
-  // « Mes filtres ».
-  window.__tfPickElement = function () {
+  // « Mes filtres ». `capture` : pour une image ; un clic suffit, et la zone
+  // de l'élément part une fois les repères retirés.
+  window.__tfPickElement = function (capture) {
     if (window.top !== window || window.__tfPicking || !document.documentElement) return;
     window.__tfPicking = true;
     const box = document.createElement('div');
@@ -787,7 +788,7 @@ const RUNTIME_JS: &str = r#"(() => {
       + 'display:flex;gap:6px;align-items:center;padding:8px 10px;border-radius:18px;background:#2b2930;color:#e6e0e9;'
       + 'font:14px system-ui,sans-serif;box-shadow:0 6px 20px rgba(0,0,0,.45)';
     const label = document.createElement('span');
-    label.textContent = "Cliquez ou touchez l'élément à masquer";
+    label.textContent = capture ? "Cliquez l'élément à capturer (Échap : annuler)" : "Cliquez ou touchez l'élément à masquer";
     label.style.cssText = 'padding:0 6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:46vw';
     const button = (text, primary) => {
       const b = document.createElement('button');
@@ -800,7 +801,7 @@ const RUNTIME_JS: &str = r#"(() => {
     const hide = button('Masquer', true);
     const cancel = button('Annuler', false);
     wider.disabled = hide.disabled = true;
-    bar.append(label, wider, hide, cancel);
+    bar.append(...(capture ? [label, cancel] : [label, wider, hide, cancel]));
     document.documentElement.append(box, bar);
     let chosen = null;
     const pickable = (el) => el && el !== box && !bar.contains(el) && el !== document.documentElement && el !== document.body;
@@ -830,7 +831,12 @@ const RUNTIME_JS: &str = r#"(() => {
       if (e.type === 'click') {
         e.preventDefault();
         const el = under(e.clientX, e.clientY);
-        if (el) choose(el);
+        if (el && capture) {
+          const r = el.getBoundingClientRect();
+          const area = JSON.stringify({ x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height });
+          stop();
+          requestAnimationFrame(() => requestAnimationFrame(() => post('__tf_pick:' + area)));
+        } else if (el) choose(el);
       }
     };
     const events = ['click', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'auxclick', 'contextmenu'];
@@ -843,7 +849,7 @@ const RUNTIME_JS: &str = r#"(() => {
       events.forEach((type) => document.removeEventListener(type, swallow, true));
     };
     const key = (e) => {
-      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); stop(); }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancel.onclick(); }
     };
     wider.onclick = () => { if (chosen && pickable(chosen.parentElement)) choose(chosen.parentElement); };
     hide.onclick = () => {
@@ -854,7 +860,7 @@ const RUNTIME_JS: &str = r#"(() => {
       }
       stop();
     };
-    cancel.onclick = stop;
+    cancel.onclick = () => { stop(); if (capture) post('__tf_pick:'); };
     document.addEventListener('mousemove', move, true);
     document.addEventListener('keydown', key, true);
     events.forEach((type) => document.addEventListener(type, swallow, true));

@@ -453,6 +453,7 @@ fn own_tools() -> Vec<Value> {
         tool("go_forward", "", json!({}), &[], false, true),
         tool("eval_js", "", json!({ "script": { "type": "string" }, "id": id }), &["script"], false, true),
         tool("screenshot", "", json!({ "id": id }), &[], true, true),
+        tool("capture_page", "", json!({ "area": { "type": "string", "enum": ["full", "visible", "element"] } }), &["area"], false, true),
     ]
 }
 

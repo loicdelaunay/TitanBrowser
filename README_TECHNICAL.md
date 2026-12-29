@@ -132,6 +132,11 @@ La couleur du site actif teinte légèrement, d'une couleur unie, le cadre de la
 - Une extension de mots de passe active (`managers.rs`) met TitanFox en retrait. Pas couverts : Servo, panneaux latéraux et fenêtres popup des pages (connexions OAuth).
 - Essais : `cargo test -p titanfox passwords`, `cargo test -p titanfox-core password`, et `cargo build -p titanfox-pages --example pont_passwords && node shared/pages/tests/essai-mots-de-passe.mjs` (Chromium, faux sites).
 
+### Capturer la page (`shell/src/browser/page_capture.rs`)
+- Le moteur rend la partie visible (`ShellMsg::Screenshot`). Au-delà : `Page.captureScreenshot` avec une zone sous WebView2 ; sous WebKit, la page défile écran par écran et les images sont assemblées, barres fixes cachées après la première. L'élément vient du sélecteur d'éléments (`__tfPickElement(true)`), qui rend sa zone.
+- Presse-papiers de Windows : PNG et DIB (`platform::copy_image`), GPUI n'écrivant que le PNG.
+- Essais : `tools/bench/capture.mjs` (partie « capture » d'`onglets.mjs`) et `tools/bench/mac-capture.sh` relisent le presse-papiers.
+
 ### Mode développeur (`shell/src/browser/dev_log.rs`)
 - Journal des onglets en mémoire (messages du moteur, et erreurs des pages par un script ajouté à ceux des addons), seulement quand le mode est activé. Les rapports copiés passent tous par `mask` (paramètres des adresses, courriels, jetons, dossier personnel) et `plain_settings` (ni texte libre ni noms de sites).
 

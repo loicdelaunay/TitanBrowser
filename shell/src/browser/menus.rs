@@ -5,6 +5,7 @@ use gpui::{Anchor, AnyElement, ClipboardItem, Context, Div, Pixels, Point, Windo
 use titanfox_ipc::{PageAction, PageMenuEntry, ShellMsg, TabId};
 
 use super::bookmarks_bar::{BarItem, Slot};
+use super::page_capture::Shot;
 use super::overlay::{MenuEntry, MenuItem, OverlayKind, Submenu};
 use super::{Browser, Mode, TabContent, UpdateStatus, host_of, is_web_url};
 use crate::assets::Icon;
@@ -831,6 +832,7 @@ impl Browser {
         if !last_separator {
             entries.push(MenuEntry::Separator);
         }
+        entries.push(MenuItem::new("Capturer la page", |this, _, cx| this.show_capture_menu(true, cx)).icon(Icon::PhotoCamera).submenu().into());
         entries.push(
             MenuItem::new("Inspecter", move |this, window, cx| {
                 this.send(ShellMsg::PageMenuResult { action: None });
@@ -840,6 +842,32 @@ impl Browser {
             .into(),
         );
         entries
+    }
+
+    fn show_capture_menu(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if let Some(super::overlay::Overlay { kind: OverlayKind::Page(menu), .. }) = self.overlay.as_mut() {
+            menu.capture = shown;
+        }
+        cx.notify();
+    }
+
+    /// Menu de la page › « Capturer la page ».
+    pub(super) fn capture_menu(&self, tab: TabId) -> Vec<MenuEntry> {
+        let item = |label: &'static str, glyph: Icon, shot: Shot| -> MenuEntry {
+            MenuItem::new(label, move |this, window, cx| {
+                this.send(ShellMsg::PageMenuResult { action: None });
+                this.capture_page(tab, shot, window, cx);
+            })
+            .icon(glyph)
+            .into()
+        };
+        vec![
+            item("Toute la page", Icon::Description, Shot::Full),
+            item("La page visible", Icon::DesktopWindows, Shot::Visible),
+            item("Un élément…", Icon::ScreenshotRegion, Shot::Element),
+            MenuEntry::Separator,
+            MenuItem::new("Capturer la page", |this, _, cx| this.show_capture_menu(false, cx)).icon(Icon::ArrowBack).back().into(),
+        ]
     }
 
     // --- Liste <select> ------------------------------------------------------

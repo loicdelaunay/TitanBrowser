@@ -712,9 +712,9 @@ impl State {
             },
             ShellMsg::SetAdblock { enabled, lists, user_filters } => self.set_adblock(enabled, lists, user_filters),
             ShellMsg::SetAdblockExceptions { hosts } => self.set_adblock_exceptions(hosts),
-            ShellMsg::PickElement { id } => {
+            ShellMsg::PickElement { id, capture } => {
                 if let Some(page) = self.pages.get(&id) {
-                    let _ = page.view.evaluate_script("window.__tfPickElement && window.__tfPickElement()");
+                    let _ = page.view.evaluate_script(&format!("window.__tfPickElement && window.__tfPickElement({capture})"));
                 }
             },
             // Le clavier suit le focus de GPUI, que le shell donne à la page
