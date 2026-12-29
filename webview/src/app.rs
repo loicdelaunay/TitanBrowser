@@ -66,6 +66,7 @@ mod cdp;
 mod downloads;
 mod native_blocker;
 mod optimize;
+mod page_menu;
 mod reload;
 use cdp::{Driven, PageDialog};
 use native_blocker::{NativeBlocker, NativeEvent};
@@ -3071,10 +3072,11 @@ impl Engine {
                 let shared = shared_ref.clone();
                 let _ = core11.add_ContextMenuRequested(
                     &ContextMenuRequestedEventHandler::create(Box::new(move |_, args| {
-                        if let Some(args) = args
-                            && let Err(error) = add_beside_item(&shared, id, &args)
-                        {
-                            eprintln!("titanfox-webview : menu d'un lien : {error}");
+                        if let Some(args) = args {
+                            let added = add_beside_item(&shared, id, &args).and_then(|()| page_menu::extend(&shared, id, &args));
+                            if let Err(error) = added {
+                                eprintln!("titanfox-webview : menu de la page : {error}");
+                            }
                         }
                         Ok(())
                     })),

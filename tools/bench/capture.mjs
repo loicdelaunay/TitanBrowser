@@ -69,9 +69,16 @@ export async function captures({ tool, sleep, base, pid, check, screenshot }) {
     image = await wait(points);
     check(`l'élément « ${id} » est copié seul`, Math.abs(image.largeur - width * r) < 3 && Math.abs(image.hauteur - height * r) < 3 && image.couleurs.map(stripe).join() === colors, { image, r });
   }
-  // Le menu, pour l'œil : clic droit dans la page.
+  // Par le menu, comme une personne : clic droit, dernière entrée, premier choix.
   await js('scrollTo({ top: 0, behavior: "instant" }); 1');
+  clear();
   press(pid, 260, 330, true);
   await sleep(1200);
+  const keys = (list) => execFileSync('powershell', ['-NoProfile', '-Command', `Add-Type -AssemblyName System.Windows.Forms;[System.Windows.Forms.SendKeys]::SendWait('${list}')`], { timeout: 60000 });
+  keys('{UP}{RIGHT}');
+  await sleep(700);
   screenshot('capture-menu');
+  keys('{ENTER}');
+  image = await wait([at(20, 20)]);
+  check('« Capturer la page » est dans le menu du clic droit', Math.abs(image.hauteur - 3000 * r) < 3, { image, r });
 }

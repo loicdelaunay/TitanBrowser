@@ -27,6 +27,7 @@ mod downloads;
 mod external;
 mod extensions;
 mod icons;
+mod page_menu;
 mod popups;
 mod rules;
 mod translator;
@@ -942,7 +943,9 @@ impl State {
         self.shared.forget_app_links(id);
         let frozen = self.watchdog.forget(id);
         let pid = self.pages.get(&id).filter(|_| frozen).and_then(|page| capture::web_process(&page.view.webview()));
-        self.pages.remove(&id);
+        if let Some(page) = self.pages.remove(&id) {
+            page_menu::detach(&page.view.webview());
+        }
         if let Some(pid) = pid {
             // Figée, la page n'entendra pas qu'on la ferme : son processus
             // garderait un cœur occupé.
@@ -1329,6 +1332,9 @@ impl State {
         }
         let navigation = delegates::Navigation::install(&webview, shared.clone(), id, mtm);
         let ui = delegates::Ui::install(&webview, shared.clone(), id, mtm);
+        if extension.is_none() {
+            page_menu::attach(&webview, &shared, id, mtm);
+        }
         let url_observer = delegates::UrlObserver::new(&webview, shared.clone(), id, mtm);
         self.pages.insert(
             id,
