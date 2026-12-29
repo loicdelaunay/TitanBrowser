@@ -1367,6 +1367,11 @@ fn browser_args(gpu: &str, smooth_scrolling: bool, engine_flags: &str, devtools_
     if flags.contains(&"webrtc_block") {
         args.push("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
     }
+    // DNS chiffré ou proxy : tout passe par le relais de TitanFox, qui résout
+    // les noms. Chromium garde « localhost » en direct.
+    let relay = flags.iter().find_map(|flag| flag.strip_prefix("relay=")?.parse::<u16>().ok());
+    let relay = relay.map(|port| format!("--proxy-server=http://127.0.0.1:{port}"));
+    args.extend(relay.as_deref());
     let debugging = devtools_port.map(|port| format!("--remote-debugging-port={port}"));
     args.extend(debugging.as_deref());
     args.join(" ")
@@ -4222,6 +4227,8 @@ mod tests {
         assert!(browser_args("auto", true, "gpu_raster,webrtc_block", None).contains("--enable-gpu-rasterization"));
         assert!(browser_args("auto", true, "no_hw_accel", None).contains("--disable-gpu"));
         assert!(browser_args("auto", true, "web_payments", None).contains("--enable-features=HardwareMediaKeyHandling,WebPayments"));
+        assert!(browser_args("auto", true, "relay=4100", None).ends_with(" --proxy-server=http://127.0.0.1:4100"));
+        assert!(!browser_args("auto", true, "relay", None).contains("--proxy-server"));
         assert!(browser_args("auto", true, "", Some(6080)).ends_with(" --remote-debugging-port=6080"));
         assert_eq!(titanfox_ipc::webview_folder("auto", true), "webview2");
         assert_eq!(titanfox_ipc::webview_folder("high_performance", false), "webview2-hp-noss");

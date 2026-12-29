@@ -31,6 +31,7 @@ mod icons;
 mod notices;
 mod page_menu;
 mod position;
+mod proxy;
 mod popups;
 mod rules;
 mod translator;
@@ -469,6 +470,8 @@ struct State {
     password_script: String,
     /// Icônes des sites (voir `icons`).
     icons: icons::Icons,
+    /// Port du relais réseau de TitanFox (voir `proxy`).
+    relay: Option<u16>,
     notices: notices::Notices,
     positions: position::Positions,
 }
@@ -488,6 +491,7 @@ impl WebKitEngine {
         private: bool,
         database: Option<PathBuf>,
         extensions: Option<PathBuf>,
+        relay: Option<u16>,
         emit: Emit,
     ) -> anyhow::Result<Self> {
         let RawWindowHandle::AppKit(handle) = window else { anyhow::bail!("fenêtre macOS attendue") };
@@ -549,6 +553,7 @@ impl WebKitEngine {
             translator: None,
             password_script: String::new(),
             icons: icons::Icons::default(),
+            relay,
             notices: notices::Notices::default(),
             positions: position::Positions::default(),
         }));
@@ -1346,6 +1351,9 @@ impl State {
             },
         };
         let webview = view.webview();
+        if !proxy::attach(&webview, self.relay) {
+            log::warn!("DNS chiffré et proxy : macOS 14 au moins");
+        }
         let _ = native.set(webview.clone());
         // Scripts de TitanFox, après celui de wry (`window.ipc`) : raccourcis
         // (page principale seule : dans un cadre, ils passent par les menus

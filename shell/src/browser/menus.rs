@@ -229,6 +229,7 @@ impl Browser {
         if is_web && is_web_url(&tab.url) && self.mode == Mode::Main {
             entries.push(MenuItem::new("Installer cette application…", |this, window, cx| this.start_install(window, cx)).icon(Icon::Install).into());
         }
+        entries.push(MenuItem::new("Image dans l'image", |this, _, cx| this.toggle_pip(cx)).icon(Icon::PictureInPicture).enabled(is_web).into());
         entries.extend([
             MenuItem::new("Imprimer…", |this, _, cx| this.print(cx)).icon(Icon::Print).shortcut("Ctrl+P").enabled(is_web).into(),
             MenuItem::new("Ouvrir un fichier…", |this, window, cx| this.open_file(window, cx))

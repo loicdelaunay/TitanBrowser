@@ -115,6 +115,7 @@ icons! {
     PlayArrow => "play_arrow",
     Power => "power_settings_new",
     PhotoCamera => "photo_camera",
+    PictureInPicture => "picture_in_picture",
     Print => "print",
     Progress => "progress_activity",
     Public => "public",

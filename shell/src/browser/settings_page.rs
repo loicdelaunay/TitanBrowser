@@ -225,6 +225,7 @@ impl Browser {
                     self.privacy_shields_block(&theme, window, cx),
                     self.blocker_block(&theme, cx),
                     self.permissions_block(&theme, cx),
+                    self.network_block(&theme, cx),
                     self.passwords_block(&theme, cx),
                 ],
             },
@@ -2230,6 +2231,16 @@ impl Browser {
                 .keywords("lazy loading images medias vitesse chargement")
                 .control(switch("perf-lazy-media", perf.lazy_media, theme).on_click(cx.listener(|this, _, _, cx| {
                     this.update_settings(cx, |s| s.performance.lazy_media = !s.performance.lazy_media);
+                    this.send_performance_settings();
+                }))),
+                Row::new(
+                    "Bouton « Image dans l'image »",
+                    "Au survol d'une vidéo, un bouton la détache dans une petite fenêtre qui reste devant les autres. \
+                     Aussi dans le menu ⋮ › Page et outils.",
+                )
+                .keywords("pip video picture detacher fenetre flottante")
+                .control(switch("perf-pip", perf.pip_button, theme).on_click(cx.listener(|this, _, _, cx| {
+                    this.update_settings(cx, |s| s.performance.pip_button = !s.performance.pip_button);
                     this.send_performance_settings();
                 }))),
                 Row::new(

@@ -18,6 +18,7 @@ mod instance;
 mod keys;
 mod logging;
 mod mcp;
+mod network;
 mod omnibox;
 mod passwords;
 mod platform;
@@ -96,6 +97,7 @@ fn main() {
     {
         let settings = settings::SettingsFile::load(&profile.data_dir).settings;
         webview_folders::prepare(&profile.data_dir, browser::gpu_name(settings.gpu), settings.smooth_scrolling);
+        network::start(&settings.network);
     }
     if let Some(dir) = profile::exe_dir() {
         update::cleanup(&dir);
