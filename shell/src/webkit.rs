@@ -22,12 +22,15 @@
 //! un événement dans sa boucle.
 
 mod capture;
+mod certificates;
 mod delegates;
 mod downloads;
 mod external;
 mod extensions;
 mod icons;
+mod notices;
 mod page_menu;
+mod position;
 mod popups;
 mod rules;
 mod translator;
@@ -317,6 +320,11 @@ struct Shared {
     /// Page de TitanFox (site bloqué) en cours de chargement, par onglet :
     /// son adresse passe une fois.
     allowed_once: RefCell<HashMap<TabId, (String, Instant)>>,
+    /// Certificats acceptés par l'utilisateur, derniers vus (par serveur) et
+    /// avertissements affichés (voir `certificates`).
+    certificates: RefCell<crate::site_certificates::Accepted>,
+    certificates_seen: RefCell<HashMap<String, String>>,
+    certificate_offers: RefCell<HashMap<TabId, certificates::Offer>>,
     /// Dialogue JavaScript en attente de la réponse de l'utilisateur.
     dialog: RefCell<Option<delegates::PendingDialog>>,
     /// Demandes de caméra et de micro en attente, par numéro.
@@ -461,6 +469,8 @@ struct State {
     password_script: String,
     /// Icônes des sites (voir `icons`).
     icons: icons::Icons,
+    notices: notices::Notices,
+    positions: position::Positions,
 }
 
 /// Moteur WebKit d'une fenêtre ; le détruire ferme ses pages.
@@ -498,6 +508,12 @@ impl WebKitEngine {
             fresh: RefCell::default(),
             allowed_once: RefCell::default(),
             dialog: RefCell::default(),
+            certificates: RefCell::new(crate::site_certificates::Accepted::load(
+                database.as_ref().filter(|_| !private).and_then(|file| Some(file.parent()?.join("certificats.json"))),
+                certificates::now(),
+            )),
+            certificates_seen: RefCell::default(),
+            certificate_offers: RefCell::default(),
             permissions: RefCell::default(),
             app_links: RefCell::default(),
             next_request: Cell::new(0),
@@ -533,6 +549,8 @@ impl WebKitEngine {
             translator: None,
             password_script: String::new(),
             icons: icons::Icons::default(),
+            notices: notices::Notices::default(),
+            positions: position::Positions::default(),
         }));
         ENGINES.with(|engines| engines.borrow_mut().insert(key, Rc::downgrade(&state)));
         // Extensions : WKWebExtension (macOS 15.4), jamais en navigation privée.
@@ -721,6 +739,8 @@ impl State {
             // Le clavier suit le focus de GPUI, que le shell donne à la page
             // (`Browser::focus_content`) : la page ne le prend pas d'elle-même.
             ShellMsg::FocusContent => {},
+            ShellMsg::SetNotificationDecisions { decisions } => self.set_notice_decisions(decisions),
+            ShellMsg::ForgetCertificate { url } => self.forget_certificate(&url),
             ShellMsg::ClearCache => {
                 let stores = self.pages.values().map(|page| page.view.webview()).collect::<Vec<_>>();
                 capture::clear_cache(&stores);
@@ -777,6 +797,7 @@ impl State {
                 }
             },
             ShellMsg::PermissionResult { request, allow } if self.shared.answer_app_link(request, allow) => {},
+            ShellMsg::PermissionResult { request, allow } if self.answer_notice(request, allow) || self.answer_position(request, allow) => {},
             ShellMsg::PermissionResult { request, allow } => {
                 let pending = self.shared.permissions.borrow_mut().remove(&request);
                 if let Some(pending) = pending {
@@ -945,6 +966,8 @@ impl State {
         let pid = self.pages.get(&id).filter(|_| frozen).and_then(|page| capture::web_process(&page.view.webview()));
         if let Some(page) = self.pages.remove(&id) {
             page_menu::detach(&page.view.webview());
+            notices::forget(&self.shared, id);
+            self.forget_positions(id);
         }
         if let Some(pid) = pid {
             // Figée, la page n'entendra pas qu'on la ferme : son processus
@@ -959,6 +982,7 @@ impl State {
         self.shared.blocked.borrow_mut().remove(&id);
         self.shared.fresh.borrow_mut().remove(&id);
         self.shared.allowed_once.borrow_mut().remove(&id);
+        self.shared.certificate_offers.borrow_mut().remove(&id);
     }
 
     /// Ferme une page de lui-même (fenêtre publicitaire) : le shell ferme l'onglet.
@@ -1093,8 +1117,9 @@ impl State {
     }
 
     fn addon_user_scripts(&self, mtm: MainThreadMarker) -> Vec<Retained<WKUserScript>> {
+        let notices = self.notice_script() + "\n" + titanfox_pages::geolocation::SCRIPT;
         let passwords = Some(&self.password_script).filter(|script| !script.is_empty());
-        passwords.into_iter().chain(&self.addon_scripts).map(|source| user_script(&NSString::from_str(source), false, mtm)).collect()
+        std::iter::once(&notices).chain(passwords).chain(&self.addon_scripts).map(|source| user_script(&NSString::from_str(source), false, mtm)).collect()
     }
 
     /// Addons changés : leurs scripts sont remplacés pour les prochains
@@ -1222,6 +1247,15 @@ impl State {
                 };
                 // Adresse finale (après redirections) : listes de règles du site.
                 load_shared.sync_rules(id, &url);
+                certificates::report(&load_shared, id, &url);
+                let address = url.clone();
+                let started = matches!(state, LoadState::HeadParsed);
+                later(key, move |state| {
+                    state.notice_page_changed(id, &address);
+                    if started {
+                        state.forget_positions(id);
+                    }
+                });
                 load_shared.emit(EngineMsg::UrlChanged { id, url });
                 load_shared.emit(EngineMsg::LoadStateChanged { id, state });
                 load_shared.ext_tab_changed(
@@ -1251,7 +1285,11 @@ impl State {
                     }
                     return;
                 }
-                if icons::on_message(key, id, &request.uri().to_string(), request.body()) {
+                let address = request.uri().to_string();
+                if icons::on_message(key, id, &address, request.body())
+                    || notices::on_message(key, id, &address, request.body())
+                    || position::on_message(key, id, &address, request.body())
+                {
                     return;
                 }
                 on_page_message(&ipc_emit, id, request.body())

@@ -417,6 +417,8 @@ struct Tab {
     /// Dernière fois que l'onglet était affiché.
     last_active: Instant,
     crashed: Option<String>,
+    /// Certificat refusé, accepté par l'utilisateur : page non sécurisée.
+    certificate_accepted: bool,
     /// La page ne répond plus.
     frozen: Frozen,
     /// Icône du site.
@@ -459,6 +461,7 @@ impl Tab {
             hibernated: false,
             last_active: Instant::now(),
             crashed: None,
+            certificate_accepted: false,
             frozen: Frozen::No,
             favicon: None,
             blocked_hosts: Vec::new(),
@@ -760,6 +763,8 @@ pub struct Browser {
     star_corner: Rc<Cell<Option<gpui::Point<Pixels>>>>,
     /// Navigation privée : autorisations accordées « toujours », le temps de la fenêtre.
     private_permissions: HashMap<(String, String), bool>,
+    /// Dernières décisions de notifications connues du moteur (macOS).
+    sent_notice_decisions: Option<std::collections::BTreeMap<String, bool>>,
     /// Un téléchargement a été lancé : le bouton reste dans la barre d'outils.
     downloads_seen: bool,
     /// Un téléchargement s'est terminé depuis la dernière ouverture du panneau.
@@ -1124,6 +1129,7 @@ impl Browser {
             bookmark_editor: None,
             star_corner: Rc::default(),
             private_permissions: HashMap::new(),
+            sent_notice_decisions: None,
             downloads_seen: false,
             downloads_fresh: false,
             downloads_active_before: false,
@@ -2062,6 +2068,8 @@ impl Browser {
                 self.send(ShellMsg::SetColorScheme { dark: Theme::get(cx).dark });
                 self.send_engine_options();
                 self.send_adblock_settings();
+                self.sent_notice_decisions = None;
+                self.send_notice_decisions();
                 self.sent_occlusion.clear();
                 self.sync_occlusion();
                 // Envoie d'abord les dimensions réelles (`SetBounds`) avant tout `CreateTab`,
@@ -2221,6 +2229,21 @@ impl Browser {
             EngineMsg::WindowBlocked { id, url, .. } => self.on_window_blocked(id, url, cx),
             EngineMsg::AdblockStatus { enabled, rules } => {
                 self.adblock_rules = enabled.then_some(rules);
+            },
+            EngineMsg::NotificationClicked { id } => {
+                if let Some(index) = self.index_of(id) {
+                    self.activate(index, window, cx);
+                    if let Some(id) = self.window_id {
+                        platform::show_window(id, true);
+                    }
+                    cx.activate(true);
+                    window.activate_window();
+                }
+            },
+            EngineMsg::CertificateState { id, accepted } => {
+                if let Some(index) = self.index_of(id) {
+                    self.tabs[index].certificate_accepted = accepted;
+                }
             },
             EngineMsg::ElementPicked { id, selector } => self.on_element_picked(id, selector, cx),
             EngineMsg::PageFocused { id } => self.on_page_focused(id, window, cx),

@@ -1731,12 +1731,14 @@ impl Browser {
                         })
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.with_store(|store| store.set_permission(&toggle_origin, &toggle_kind, !allow, super::now()));
+                            this.send_notice_decisions();
                             cx.notify();
                         })),
                     )
                     .child(text_button(("permission-remove", index), "Retirer", theme.on_surface_variant).on_click(cx.listener(
                         move |this, _: &ClickEvent, _, cx| {
                             this.with_store(|store| store.remove_permission(&origin, &kind));
+                            this.send_notice_decisions();
                             cx.notify();
                         },
                     ))),

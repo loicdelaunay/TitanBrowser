@@ -24,6 +24,8 @@ mod platform;
 mod profile;
 mod settings;
 #[cfg(any(target_os = "macos", test))]
+mod site_certificates;
+#[cfg(any(target_os = "macos", test))]
 mod site_icon;
 mod store;
 mod suggest;

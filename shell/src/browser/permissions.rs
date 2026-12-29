@@ -2,6 +2,7 @@
 //! demande à l'utilisateur, mémorisation par site, panneau du cadenas.
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gpui::{AnyElement, Anchor, ClickEvent, Context, Window, anchored, deferred, div, point, prelude::*, px};
@@ -25,6 +26,10 @@ pub(super) struct PermissionPrompt {
 
 /// Lien qu'aucune application installée n'ouvre : simple information.
 const NO_APP: &str = "sans-app:";
+
+/// Le site est autorisé, mais macOS refuse à TitanFox les notifications ou la
+/// position : simple information, donnée par le moteur.
+const SYSTEM_DENIED: &str = "system_";
 
 /// Libellé et icône d'une autorisation.
 pub(super) fn describe(kind: &str) -> (String, Icon) {
@@ -102,6 +107,11 @@ pub(super) fn origin_of(url: &str) -> Option<String> {
 impl Browser {
     /// Demande d'autorisation d'une page.
     pub(super) fn on_permission_request(&mut self, tab: TabId, request: u64, origin: String, kind: String, cx: &mut Context<Self>) {
+        if kind.starts_with(SYSTEM_DENIED) {
+            self.permission_prompts.push(PermissionPrompt { tab, request, origin, kind });
+            cx.notify();
+            return;
+        }
         let engine = self.settings().engine;
         if let Some(allow) = automatic_answer(&kind, engine) {
             self.send(ShellMsg::PermissionResult { request, allow });
@@ -140,6 +150,7 @@ impl Browser {
             self.private_permissions.insert((prompt.origin.clone(), prompt.kind.clone()), allow);
         } else if remember {
             self.with_store(|store| store.set_permission(&prompt.origin, &prompt.kind, allow, now()));
+            self.send_notice_decisions();
         }
         // La même demande, en double (caméra puis micro d'une visio…), reçoit
         // la même réponse.
@@ -156,6 +167,25 @@ impl Browser {
         self.permission_rect.set(None);
         self.sync_occlusion();
         cx.notify();
+    }
+
+    /// WebKit n'a pas de notifications : TitanFox les fournit aux pages, qui
+    /// doivent savoir d'avance si leur site est autorisé. Rien n'est envoyé
+    /// si rien n'a changé.
+    pub(super) fn send_notice_decisions(&mut self) {
+        if !cfg!(target_os = "macos") || self.is_private() {
+            return;
+        }
+        let Some(all) = self.store.as_ref().and_then(|store| store.permissions().ok()) else { return };
+        let decisions: BTreeMap<String, bool> = all
+            .into_iter()
+            .filter(|p| p.kind == titanfox_pages::notifications::PERMISSION)
+            .map(|p| (p.origin, p.allow))
+            .collect();
+        if self.sent_notice_decisions.as_ref() != Some(&decisions) {
+            self.sent_notice_decisions = Some(decisions.clone());
+            self.send(ShellMsg::SetNotificationDecisions { decisions });
+        }
     }
 
     /// L'onglet a fermé ou changé de site : ses demandes sont refusées.
@@ -187,7 +217,16 @@ impl Browser {
         let missing = prompt.kind.strip_prefix(NO_APP).map(str::to_owned);
         // Page sans adresse (fenêtre vide) : rien à retenir pour elle.
         let nameless = prompt.origin.is_empty();
+        let system = prompt.kind.starts_with(SYSTEM_DENIED);
         let (what, glyph) = match &missing {
+            None if prompt.kind == "system_geolocation" => (
+                "peut connaître votre position, mais macOS la refuse à TitanFox. Autorisez-la dans Réglages Système › Confidentialité et sécurité › Service de localisation.".to_owned(),
+                Icon::LocationOn,
+            ),
+            None if system => (
+                "peut afficher des notifications, mais macOS les refuse à TitanFox. Autorisez-les dans Réglages Système › Notifications › TitanFox.".to_owned(),
+                Icon::Notifications,
+            ),
             Some(scheme) => (format!("Aucune application de cet ordinateur n'ouvre les liens « {scheme}: »."), Icon::OpenInNew),
             None => {
                 let (what, glyph) = describe(&prompt.kind);
@@ -196,7 +235,7 @@ impl Browser {
         };
         let host = if nameless { "Cette page".to_owned() } else { origin_host(&prompt.origin) };
         let buttons = div().flex().justify_end().gap(sp(8.));
-        let buttons = if missing.is_some() {
+        let buttons = if missing.is_some() || system {
             buttons.child(filled_button("permission-close", "Fermer", &theme).on_click(cx.listener(
                 move |this, _: &ClickEvent, _, cx| this.answer_permission(request, false, false, cx),
             )))
@@ -255,16 +294,35 @@ impl Browser {
     pub(super) fn site_menu(&mut self) -> Vec<MenuEntry> {
         let Some(tab) = self.tabs.get(self.active) else { return Vec::new() };
         let url = tab.url.clone();
-        let secure = url.starts_with("https://");
+        let (secure, accepted) = (url.starts_with("https://") && !tab.certificate_accepted, tab.certificate_accepted);
         let mut entries: Vec<MenuEntry> = Vec::new();
         let Some(origin) = origin_of(&url) else { return entries };
         entries.push(MenuEntry::Header(origin_host(&origin).into()));
         entries.push(
-            MenuItem::new(if secure { "Connexion sécurisée" } else { "Connexion non sécurisée" }, |_, _, _| {})
+            MenuItem::new(
+                match (secure, accepted) {
+                    (true, _) => "Connexion sécurisée",
+                    (_, true) => "Certificat non reconnu, accepté par vous",
+                    _ => "Connexion non sécurisée",
+                },
+                |_, _, _| {},
+            )
                 .icon(if secure { Icon::Lock } else { Icon::NoEncryption })
                 .enabled(false)
                 .into(),
         );
+        // WebView2 garde lui-même ses exceptions, jusqu'à sa fermeture.
+        if accepted && cfg!(target_os = "macos") {
+            let url = url.clone();
+            entries.push(
+                MenuItem::new("Ne plus accepter ce certificat", move |this, _, cx| {
+                    this.send(ShellMsg::ForgetCertificate { url: url.clone() });
+                    this.reload(cx);
+                })
+                .icon(Icon::Delete)
+                .into(),
+            );
+        }
         let decisions: Vec<(String, bool)> = self
             .store
             .as_ref()
@@ -285,6 +343,7 @@ impl Browser {
             entries.push(
                 MenuItem::new(label, move |this, _, cx| {
                     this.with_store(|store| store.set_permission(&origin, &kind_owned, !allow, now()));
+                    this.send_notice_decisions();
                     cx.notify();
                 })
                 .icon(glyph)
@@ -307,6 +366,7 @@ impl Browser {
                 for kind in kinds {
                     this.with_store(|store| store.remove_permission(&forget_origin, &kind));
                 }
+                this.send_notice_decisions();
                 cx.notify();
             })
             .icon(Icon::Delete)
