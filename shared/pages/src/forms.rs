@@ -480,7 +480,9 @@ mod tests {
 
     #[test]
     fn the_page_script_never_reads_a_security_code() {
-        assert!(document_script(true, false, true).ends_with(r#"({"addresses":true,"capture":true,"cards":false});"#));
+        let script = document_script(true, false, true);
+        let config = script.trim_end_matches(");").rsplit_once('(').unwrap().1;
+        assert_eq!(serde_json::from_str::<serde_json::Value>(config).unwrap(), json!({ "addresses": true, "cards": false, "capture": true }));
         assert!(SCRIPT.contains(MESSAGE_PREFIX) && !SCRIPT.contains("addEventListener('message'"));
         // Reconnu pour être écarté, absent de ce qui se lit ou s'écrit.
         assert!(!SCRIPT[SCRIPT.find("const CARD = ").unwrap()..].lines().next().unwrap().contains("csc"));

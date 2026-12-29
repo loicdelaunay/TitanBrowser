@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { formPage } from '../../../tools/bench/formulaires.mjs';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -337,7 +338,29 @@ async function privateAndStopped() {
   await s.close();
 }
 
-for (const run of [complete, guessed, hidden, cards, react, frames, hostile, privateAndStopped]) {
+/** Pages de l'essai de bout en bout sous Windows : reconnues ici aussi. */
+async function windowsPages() {
+  const page = (name) => formPage(new URL(`http://localhost:3000/formulaires/${name}`), 'http://autre.localhost:3000');
+  const sites = Object.fromEntries(['adresse', 'carte', 'cadre'].map((name) => [`localhost:3000/formulaires/${name}`, page(name)]));
+  sites['autre.localhost:3000/formulaires/prestataire'] = page('prestataire');
+  const t = await open('http://localhost:3000/formulaires/adresse', sites);
+  const address = await t.focus('[name=rue]');
+  check('pages de Windows : adresse', address?.tokens.join() === 'name,address-line1,postal-code,address-level2,country', address);
+  await t.fill(address);
+  same('pages de Windows : adresse remplie', await t.values(), { nom: 'Camille Essai', pays: '33', piege: '' });
+  await t.page.goto('http://localhost:3000/formulaires/carte');
+  check('pages de Windows : carte', (await t.focus('[name=num]'))?.tokens.join() === 'cc-number,cc-exp', t.messages.slice(-1));
+  await t.page.goto('http://localhost:3000/formulaires/cadre');
+  const frame = t.page.frames().find((f) => f.url().includes('prestataire'));
+  const inner = await t.focus('[name=num]', frame);
+  check('pages de Windows : carte dans un cadre d\'un autre site', inner?.frame && inner.place, inner);
+  await t.fill(inner);
+  const told = await t.page.evaluate(() => window.recu);
+  check('pages de Windows : le cadre dit ce qu\'il a reçu', told.num === '4242424242424242' && told.cvc === '', told);
+  await t.close();
+}
+
+for (const run of [windowsPages, complete, guessed, hidden, cards, react, frames, hostile, privateAndStopped]) {
   try { await run(); } catch (error) { check(run.name, false, String(error.stack || error).slice(0, 600)); }
 }
 await browser.close();

@@ -132,6 +132,18 @@ La couleur du site actif teinte légèrement, d'une couleur unie, le cadre de la
 - Une extension de mots de passe active (`managers.rs`) met TitanFox en retrait. Pas couverts : Servo, panneaux latéraux et fenêtres popup des pages (connexions OAuth).
 - Essais : `cargo test -p titanfox passwords`, `cargo test -p titanfox-core password`, et `cargo build -p titanfox-pages --example pont_passwords && node shared/pages/tests/essai-mots-de-passe.mjs` (Chromium, faux sites).
 
+### Adresses et cartes bancaires (`shell/src/browser/forms_ui.rs`, `forms_page.rs`, ordinateur)
+
+- Rangement : le coffre des mots de passe (`shell/src/passwords/vault/wallet.rs`), même clé et même chiffrement, avec d'autres genres d'enregistrements (`address`, `card`, `never-address`, `never-card`). La forme de la base ne change pas : rien à migrer, et une version plus ancienne les ignore. Identifiants stables et dates, mais pas encore de synchronisation (la page le dit).
+- Le cryptogramme n'a de place nulle part : le script le reconnaît seulement pour l'écarter, aucun type Rust ne le porte.
+- Reconnaissance (`shared/pages/assets/forms.js`) : attribut `autocomplete`, puis libellé, nom, identifiant et exemple du champ, en français et en anglais. Les champs sont rangés par groupe (livraison, facturation) ; il en faut trois d'une adresse, ou deux déclarés par le site.
+- Visibilité : un champ transparent, coupé, hors de la page, recouvert ou trop petit n'est ni annoncé ni rempli, et elle est revérifiée au remplissage. La liste dit tout ce qu'elle remplira. Non détecté : un champ visible mais trompeur (texte de la couleur du fond), ou recouvert plus bas dans la page, hors de l'écran.
+- Cadre d'un autre site (Stripe, Adyen…) : le moteur donne son adresse avec chaque message (`ICoreWebView2Frame2`, `WKFrameInfo`), et la page principale sa place (`FormFrame`). La liste nomme alors le site du cadre. `ShellMsg::FillForm` désigne le cadre, et le script y revérifie `location.origin`. Une case par cadre : un clic par case. La carte saisie dans un cadre est annoncée au shell (`draft`), qui réunit les morceaux et attend l'envoi de la page.
+- Cartes : page et cadre en https (ou cet ordinateur), confirmation du système avant de remplir ou de montrer un numéro (valable une minute) ; sans Windows Hello configuré, rien n'est demandé et la page le dit.
+- Enregistrer : proposé quand la page change après l'envoi, ou que le formulaire disparaît ; jamais en navigation privée. Une adresse connue n'est que complétée, une carte connue que renouvelée (`forms::address::decide`, `forms::card::decide`).
+- Pas couverts : Servo, panneaux latéraux et fenêtres popup des pages, comme les mots de passe ; listes déroulantes dessinées par le site (sans `<select>`).
+- Essais : `cargo test -p titanfox-pages forms`, `cargo test -p titanfox wallet`, `cargo build -p titanfox-pages --example pont_forms && node shared/pages/tests/essai-formulaires.mjs` (Chromium), et la partie « formulaires » d'`onglets.mjs` sous Windows.
+
 ### Capturer la page (`shell/src/browser/page_capture.rs`)
 - Le moteur rend la partie visible (`ShellMsg::Screenshot`). Au-delà : `Page.captureScreenshot` avec une zone sous WebView2 ; sous WebKit, la page défile écran par écran et les images sont assemblées, barres fixes cachées après la première. L'élément vient du sélecteur d'éléments (`__tfPickElement(true)`), qui rend sa zone.
 - Menu du clic droit : celui du moteur, complété par TitanFox (`webview/src/app/page_menu.rs`, `shell/src/webkit/page_menu.rs`) ; le choix arrive par `EngineMsg::PageCommand`.

@@ -215,6 +215,7 @@ De petits modules propres à TitanFox, à installer depuis *Réglages › Addons
 - **Traduction sur votre ordinateur**, vers le français ou une cinquantaine d'autres langues. Le moteur et les modèles sont ceux de Firefox, téléchargés une fois (environ 25 Mo par langue) : le texte des pages ne part nulle part.
 - **Mode lecture** (F9) : l'article seul, thème, police et largeur au choix, lecture à voix haute, impression, et « toujours » pour un site.
 - **Deux pages côte à côte** : la séparation se glisse, les pages s'inversent, la paire revient au lancement suivant.
+- **Adresses et cartes bancaires** : dans le même coffre chiffré, proposées au clic dans les formulaires (cartes en https seulement, après confirmation par le système) ; le cryptogramme n'est jamais enregistré. Pas encore synchronisées.
 - **Mots de passe** : coffre chiffré, clé gardée par Windows ou le Trousseau du Mac, remplissage au clic seulement, import depuis Chrome, Edge, Firefox et Bitwarden. Si une extension comme Bitwarden est active, TitanFox lui laisse la place.
 
 > **Ailleurs** : ces quatre fonctions existent partout. Pour traduire, Chrome, Edge et Brave envoient le texte à des serveurs ; Firefox et TitanFox le font sur place.
