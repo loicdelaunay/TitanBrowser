@@ -76,10 +76,11 @@ wait_for 10 is_at "titanfox://history"; check $? "⌘2, depuis la page, au deuxi
 keys "[18, $command]"
 sleep 1
 
-# --- Liste de lecture : clic droit, troisième entrée en partant du bas ---
+# --- Liste de lecture : clic droit, entrée choisie en tapant son début (macOS
+# ajoute parfois « Services » en bas du menu) ---
 press 3 4 1
 sleep 1
-keys "[126, 0], [126, 0], [126, 0]"
+keys "[37, 0], [34, 0], [15, 0]"
 sleep 1; screencapture -x "$out/outils-menu.png"
 keys "[36, 0]"
 kept() { sqlite3 "$profile/titanfox.db" "SELECT url || ' ' || title FROM reading_list" 2> /dev/null; }

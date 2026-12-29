@@ -1105,10 +1105,10 @@ impl State {
             let controller = page.view.manager();
             // SAFETY: contrôleur et scripts vivants, sur le fil principal.
             unsafe {
-                let all = controller.userScripts();
-                controller.removeAllUserScripts();
-                for script in all.iter().filter(|script| !page.addon_scripts.iter().any(|old| std::ptr::eq(&**script, &**old))) {
-                    controller.addUserScript(&script);
+                for script in take_user_scripts(&controller) {
+                    if !page.addon_scripts.iter().any(|old| std::ptr::eq(&*script, &**old)) {
+                        controller.addUserScript(&script);
+                    }
                 }
                 for script in &new {
                     controller.addUserScript(script);
@@ -1436,16 +1436,28 @@ fn user_script(source: &NSString, main_frame_only: bool, mtm: MainThreadMarker) 
     }
 }
 
+/// Retire tous les scripts et les rend, pour en remettre une partie. Ils sont
+/// copiés d'abord : la liste de WebKit est vivante, et se vide avec eux.
+///
+/// # Safety
+/// Contrôleur vivant, sur le fil principal.
+unsafe fn take_user_scripts(controller: &WKUserContentController) -> Vec<Retained<WKUserScript>> {
+    // SAFETY: garanti par l'appelant.
+    unsafe {
+        let scripts = controller.userScripts().iter().collect();
+        controller.removeAllUserScripts();
+        scripts
+    }
+}
+
 /// Remplace le script `old` par `new`, à sa place parmi les scripts de la
 /// page (après celui de wry, qui définit `window.ipc`). WebKit ne sait
 /// retirer un script qu'en les retirant tous.
 fn replace_user_script(controller: &WKUserContentController, old: &WKUserScript, new: &WKUserScript) {
     // SAFETY: contrôleur et scripts vivants, sur le fil principal.
     unsafe {
-        let scripts = controller.userScripts();
-        controller.removeAllUserScripts();
         let mut placed = false;
-        for script in scripts.iter() {
+        for script in take_user_scripts(controller) {
             if std::ptr::eq(&*script, old) {
                 controller.addUserScript(new);
                 placed = true;

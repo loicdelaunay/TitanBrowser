@@ -29,6 +29,7 @@ Des profils séparés pour le travail et le personnel, le DNS sécurisé, les vi
 
 ### Corrections
 - Mac : ⌘1 à ⌘9, depuis une page, mènent au bon onglet. L'historique est ⌘Y, dans les pages comme dans l'interface.
+- Mac : après un changement de réglage (mode sombre, bloqueur, addons…), les pages suivantes perdaient les scripts de TitanFox, donc le mode sombre, les raccourcis et le choix d'un élément. Ils restent en place.
 - **Addons** : leur code reste cantonné aux sites qu'ils annoncent, et une page ne peut plus parler à leur place.
 
 ## 0.5.34 — 2026-12-29

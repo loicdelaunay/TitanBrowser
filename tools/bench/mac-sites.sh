@@ -99,6 +99,27 @@ call navigate '{"url": "https://127.0.0.1:8127/coffre.html"}' > /dev/null
 wait_for 20 titled "Connexion non sûre"; check $? "un autre certificat demande un autre accord"
 grep -q "127.0.0.1:8126" "$profile/certificats.json"; check $? "l'accord est écrit pour 30 jours"
 
+# Application témoin : ces Mac montrent-ils la question des notifications ?
+witness="$site/Temoin.app/Contents"; mkdir -p "$witness/MacOS"
+cat > "$site/temoin.swift" <<'SWIFT'
+import AppKit
+import UserNotifications
+UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, error in
+    try? "répond : \(granted) \(error?.localizedDescription ?? "")".write(toFile: "/tmp/titanfox-temoin.txt", atomically: true, encoding: .utf8)
+    exit(0)
+}
+NSApplication.shared.setActivationPolicy(.regular)
+DispatchQueue.main.asyncAfter(deadline: .now() + 9) { exit(1) }
+NSApplication.shared.run()
+SWIFT
+swiftc "$site/temoin.swift" -o "$witness/MacOS/temoin"
+plutil -create xml1 "$witness/Info.plist"
+for pair in CFBundleIdentifier:io.github.loicdelaunay.temoin CFBundleExecutable:temoin CFBundlePackageType:APPL CFBundleName:Temoin; do plutil -insert "${pair%%:*}" -string "${pair#*:}" "$witness/Info.plist"; done
+codesign --force --sign - "$site/Temoin.app"; rm -f /tmp/titanfox-temoin.txt
+open -n "$site/Temoin.app"; sleep 5; shot temoin; sleep 6
+echo "page : application témoin → $(cat /tmp/titanfox-temoin.txt 2> /dev/null || echo 'sans réponse de macOS')"
+osascript -l JavaScript -e "ObjC.import('AppKit'); \$.NSRunningApplication.runningApplicationsWithBundleIdentifier('io.github.loicdelaunay.titanfox').objectAtIndex(0).activateWithOptions(3)" > /dev/null; sleep 1
+
 # Notifications : la page a l'API, et la décision du site lui arrive.
 call navigate '{"url": "http://127.0.0.1:8125/"}' > /dev/null; wait_for 20 titled Sites
 [ "$(js 'typeof Notification + Notification.permission')" = functiondefault ]; check $? "les pages ont l'API Notification"

@@ -146,13 +146,14 @@ impl State {
             self.report_notice(tab, notice.id, Event::Failed);
             return;
         };
+        log::info!("notification demandée à macOS pour un site");
         // macOS pose sa propre question la première fois, puis répond aussitôt.
         let answered = RcBlock::new(move |granted: Bool, error: *mut NSError| {
             // SAFETY: erreur nulle ou vivante pendant le rappel.
             let error = unsafe { error.as_ref() }.map(|error| error.localizedDescription().to_string());
             let (origin, notice, granted) = (origin.clone(), notice.clone(), granted.as_bool());
             later(key, move |state| {
-                log::debug!("notifications : macOS {}", if granted { "autorise TitanFox" } else { "refuse" });
+                log::info!("notifications : macOS {}", if granted { "autorise TitanFox" } else { "refuse" });
                 if granted {
                     deliver(key, tab, &origin, &notice);
                 } else {
