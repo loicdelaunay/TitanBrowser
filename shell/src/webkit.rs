@@ -29,6 +29,7 @@ mod external;
 mod extensions;
 mod forms;
 mod icons;
+mod keys;
 mod messages;
 mod notices;
 mod page_menu;
@@ -1308,6 +1309,7 @@ impl State {
             },
         };
         let webview = view.webview();
+        keys::attach(&webview);
         if !proxy::attach(&webview, self.relay) {
             log::warn!("DNS chiffré et proxy : macOS 14 au moins");
         }

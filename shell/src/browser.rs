@@ -91,6 +91,13 @@ actions!(browser, [DismissOverlay]);
 #[action(namespace = browser, no_json)]
 struct RunShortcut(Shortcut);
 
+/// Le même, que la page peut garder pour elle : ⌘S enregistre le document
+/// ouvert dans bien des sites. Sur Mac, les autres sont servis avant la page
+/// (voir `adopt_native_pages`) ; ailleurs, le moteur fait la différence.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = browser, no_json)]
+struct RunPageShortcut(Shortcut);
+
 /// Raccourcis du navigateur quand le focus est dans l'interface. Quand il
 /// est dans la page, le moteur reconnaît les mêmes et les signale par
 /// [`EngineMsg::Shortcut`].
@@ -98,7 +105,11 @@ pub fn key_bindings(overrides: &shortcuts::Overrides, cx: &App) -> Vec<KeyBindin
     let bind = |keys: &str, action| crate::keys::binding(cx, keys, action, None);
     let own = shortcuts::keymap(overrides, crate::keys::MAC);
     own.iter()
-        .filter_map(|(keys, shortcut)| bind(keys, Box::new(RunShortcut(*shortcut)) as Box<dyn Action>))
+        .filter_map(|(keys, shortcut)| {
+            let action: Box<dyn Action> =
+                if *shortcut == Shortcut::SavePage { Box::new(RunPageShortcut(*shortcut)) } else { Box::new(RunShortcut(*shortcut)) };
+            bind(keys, action)
+        })
         .chain(bind("escape", Box::new(DismissOverlay)))
         .collect()
 }
@@ -3800,6 +3811,9 @@ impl Browser {
             for (id, page) in adopted {
                 // Couleur montrée le temps que la page suive un redimensionnement.
                 page.set_background(background, cx);
+                // Fermer l'onglet, en changer, quitter… même si la page est figée.
+                page.reserve_action::<RunShortcut>();
+                page.reserve_action::<crate::Quit>();
                 self.native_pages.insert(id, page);
             }
         }
@@ -3933,6 +3947,7 @@ impl Render for Browser {
             .key_context("Browser")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, action: &RunShortcut, window, cx| this.on_shortcut(action.0, window, cx)))
+            .on_action(cx.listener(|this, action: &RunPageShortcut, window, cx| this.on_shortcut(action.0, window, cx)))
             .on_action(cx.listener(|this, _: &DismissOverlay, _, cx| {
                 if this.overlay.is_some() {
                     this.close_overlay(cx);
