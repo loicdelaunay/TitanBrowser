@@ -6,10 +6,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -36,6 +38,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import uniffi.titanfox_core_ffi.CoreException
+import uniffi.titanfox_core_ffi.isUserScript
 
 /** Liste des addons, telle que le cœur Rust l'écrit. */
 @Serializable
@@ -52,6 +55,9 @@ internal data class AddonInfo(
     val enabled: Boolean = true,
     val supported: Boolean = true,
     val settings: List<AddonSetting> = emptyList(),
+    /** Script utilisateur (`.user.js`), et les sites qu'il vise. */
+    val script: Boolean = false,
+    val sites: List<String> = emptyList(),
 )
 
 @Serializable
@@ -88,7 +94,7 @@ internal fun AddonsSection(model: AppModel, s: AppSettings, update: ((AppSetting
     var version by remember { mutableIntStateOf(0) }
     var opened by remember { mutableStateOf<String?>(null) }
     // `configure` d'abord : la liste contient les valeurs en vigueur.
-    val list = remember(s.addons, version) {
+    val list = remember(s.addons, version, model.browser.addonsInstalled) {
         runCatching {
             addons?.configure(s.addons.toString())
             JSON.decodeFromString<AddonList>(addons?.list().orEmpty())
@@ -143,6 +149,13 @@ internal fun AddonsSection(model: AppModel, s: AppSettings, update: ((AppSetting
                 val copy = File(context.cacheDir, "addon.zip")
                 try {
                     context.contentResolver.openInputStream(uri)?.use { input -> copy.outputStream().use(input::copyTo) }
+                    // Une archive commence par « PK » ; un script est un texte, montré avant d'être installé.
+                    val text = copy.takeIf { it.length() < 4_000_000 && it.inputStream().use { file -> file.read() } != 'P'.code }?.readText()
+                    if (text != null && isUserScript(text)) {
+                        val draft = addons.prepareScript(text, "")
+                        withContext(Dispatchers.Main) { model.browser.userScript = draft }
+                        return@withContext null
+                    }
                     "« ${addons.install(copy.path)} » installé. Rechargez ses sites pour le voir."
                 } catch (error: CoreException.Failed) {
                     "Addon refusé : ${error.detail}"
@@ -153,8 +166,15 @@ internal fun AddonsSection(model: AppModel, s: AppSettings, update: ((AppSetting
                 }
             }
             refresh()
-            model.browser.messages.tryEmit(message)
+            message?.let { model.browser.messages.tryEmit(it) }
         }
+    }
+
+    var asking by remember { mutableStateOf(false) }
+    if (asking) ScriptAddressDialog({ asking = false }) { url ->
+        asking = false
+        val address = if ("://" in url) url else "https://$url"
+        if (!model.browser.offerUserScript(null, address)) model.browser.messages.tryEmit("L'adresse d'un script finit par « .user.js ».")
     }
 
     Group(null) {
@@ -164,7 +184,13 @@ internal fun AddonsSection(model: AppModel, s: AppSettings, update: ((AppSetting
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        ActionRow("Installer un addon", "Archive .zip", R.drawable.ic_add) { picker.launch("*/*") }
+        ActionRow("Installer un addon", "Archive .zip, ou script utilisateur .user.js", R.drawable.ic_add) { picker.launch("*/*") }
+        ActionRow(
+            "Installer un script depuis son adresse",
+            "Scripts utilisateur de Greasemonkey et Tampermonkey ; toucher un lien en .user.js les propose aussi. " +
+                "Les extensions de Chrome ne peuvent pas tourner sur Android.",
+            R.drawable.ic_link,
+        ) { asking = true }
         SwitchRow(
             "Mettre à jour automatiquement",
             "Les addons livrés ou venus du catalogue. Un addon installé à la main n'est jamais remplacé.",
@@ -204,7 +230,11 @@ internal fun AddonsSection(model: AppModel, s: AppSettings, update: ((AppSetting
         Group("${addon.name} ${addon.version}") {
             SwitchRow(
                 "Activer",
-                if (addon.supported) addon.description else "Pas prévu pour Android",
+                when {
+                    !addon.supported -> "Pas prévu pour Android"
+                    addon.script -> listOf("Script utilisateur", addon.sites.take(3).joinToString().replace("<all_urls>", "tous les sites"), addon.description).filter { it.isNotEmpty() }.joinToString(" · ")
+                    else -> addon.description
+                },
                 addon.enabled && addon.supported,
                 enabled = addon.supported,
             ) { v -> update { it.withAddon(addon.id, v) } }
@@ -234,6 +264,18 @@ internal fun AddonsSection(model: AppModel, s: AppSettings, update: ((AppSetting
             }
         }
     }
+}
+
+@Composable
+private fun ScriptAddressDialog(onClose: () -> Unit, onOpen: (String) -> Unit) {
+    var url by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Adresse du script") },
+        text = { OutlinedTextField(url, { url = it.trim() }, Modifier.fillMaxWidth(), placeholder = { Text("https://…/nom.user.js") }, singleLine = true) },
+        confirmButton = { TextButton(enabled = url.isNotEmpty(), onClick = { onOpen(url) }) { Text("Continuer") } },
+        dismissButton = { TextButton(onClick = onClose) { Text("Annuler") } },
+    )
 }
 
 @Composable

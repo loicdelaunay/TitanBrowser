@@ -1,0 +1,20 @@
+[package]
+name = "titanfox-passwords"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+description = "Gestionnaire de mots de passe de TitanFox, commun à l'ordinateur et à Android : coffre chiffré, choix du site, proposition d'enregistrer, mots de passe forts."
+
+[dependencies]
+titanfox-core = { path = "../core" }
+titanfox-pages = { path = "../pages" }
+titanfox-ipc = { path = "../ipc" }
+anyhow = "1"
+log = "0.4"
+# Domaine d'un site (liste des suffixes publics) : à qui va un mot de passe.
+psl = "2"
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2.5"
+zeroize = "1"

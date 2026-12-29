@@ -311,6 +311,7 @@ impl Browser {
         layers.extend(self.render_popup_notice(window, cx));
         layers.extend(self.render_capture(window, cx));
         layers.extend(self.render_password_layers(window, cx));
+        layers.extend(self.render_form_layers(window, cx));
 
         let mut root = root.id("window-root").on_drag_move::<DraggedTab>(cx.listener(|this, _, _, cx| {
             if this.tab_drop.is_none() {
@@ -465,6 +466,7 @@ impl Browser {
             TabContent::Page(InternalPage::Extensions) => Icon::Extension,
             TabContent::Page(InternalPage::SyncedTabs) => Icon::Cloud,
             TabContent::Page(InternalPage::Passwords) => Icon::Key,
+            TabContent::Page(InternalPage::Autofill) => Icon::CreditCard,
             TabContent::Web if tab.crashed.is_some() => Icon::Error,
             TabContent::Web if tab.hibernated => Icon::Bedtime,
             TabContent::Web => Icon::Public,
@@ -1674,6 +1676,7 @@ impl Browser {
                     .tooltip(crate::ui::tooltip("Historique (Ctrl+H)"))
                     .on_click(cx.listener(|this, _, window, cx| this.show_page(InternalPage::History, window, cx)))
             }))
+            .children(self.render_profile_button(cx))
             .child(
                 icon_button("settings", Icon::Settings, &theme)
                     .occlude()
@@ -1737,7 +1740,8 @@ impl Browser {
         let focused = self.address.read(cx).is_focused(window);
         let lead = match &tab.content {
             TabContent::Page(_) => Icon::Search,
-            TabContent::Web if tab.url.starts_with("https://") => Icon::Lock,
+            TabContent::Web if tab.url.starts_with("https://") && !tab.certificate_accepted => Icon::Lock,
+            TabContent::Web if tab.url.starts_with("https://") => Icon::NoEncryption,
             TabContent::Web if tab.url.starts_with("http://") => Icon::NoEncryption,
             TabContent::Web if tab.url.starts_with("file:") => Icon::Description,
             TabContent::Web => Icon::Public,

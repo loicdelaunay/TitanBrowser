@@ -36,8 +36,29 @@ les réglages.
 
 ### Installer à la main
 
-Un addon se partage aussi en archive `.zip` : *Installer un .zip…*. Sur ordinateur,
-on peut aussi choisir directement son dossier. Rechargez ensuite les pages concernées.
+Un addon se partage aussi en archive `.zip` : *Installer un fichier…* (ordinateur) ou
+*Installer un addon* (Android). Sur ordinateur, on peut aussi choisir directement son
+dossier. Rechargez ensuite les pages concernées.
+
+### Scripts utilisateur (`.user.js`)
+
+Les scripts de Greasemonkey et Tampermonkey s'installent aussi : depuis un fichier, et
+sur Android en touchant un lien qui finit par `.user.js` ou en donnant son adresse. Avant
+d'installer, TitanFox montre le nom, l'auteur, les sites visés, les domaines joints, les
+bibliothèques et ce qui ne marchera pas.
+
+| Pris en charge | Limites |
+|---|---|
+| `@match`, `@exclude`, `@include` simple | Ni expression régulière, ni étoile au milieu d'un domaine, ni port ; une adresse non comprise est signalée |
+| `@run-at` `document-start`, `-body`, `-end`, `-idle` | Les trois derniers : page lue |
+| `@require` en https (20 au plus) | Téléchargées à l'installation et figées, empreinte gardée ; `#sha256=…` vérifié |
+| `GM_addStyle`, `GM_getValue`, `GM_setValue`, `GM_deleteValue`, `GM_listValues`, `GM_info`, `GM_log`, `unsafeWindow` et les versions `GM.*` | Avec les fonctions `GM_…Value`, le script démarre un peu après la page, le temps de lire ses données |
+| `GM_xmlhttpRequest` vers les domaines de `@connect` | https, réponse en texte ou JSON, sans les cookies ; ni `@connect *`, ni adresse IP |
+
+Pas pris en charge : les autres fonctions `GM_`, `@resource`, les mises à jour
+automatiques (réinstallez le script), et la navigation privée. Un script garde ses
+données quand on le réinstalle. Le script tourne dans la page, comme tout addon : le
+site peut voir ce qu'il fait.
 
 ### Addons disponibles
 

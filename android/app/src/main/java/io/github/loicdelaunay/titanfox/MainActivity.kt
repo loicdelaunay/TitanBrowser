@@ -1,13 +1,17 @@
 package io.github.loicdelaunay.titanfox
 
+import android.app.KeyguardManager
 import android.app.SearchManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
 import android.net.Uri
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.ValueCallback
@@ -133,6 +137,10 @@ class MainActivity : ComponentActivity(), BrowserHost {
         val browser = model.browser
         when (intent.action) {
             ACTION_SHOW_DOWNLOADS -> ui.open(Screen.DOWNLOADS)
+            ACTION_SITE_NOTIFICATION -> {
+                ui.screen = null
+                browser.notifications.onClicked(intent)
+            }
             Intent.ACTION_VIEW -> {
                 val data = intent.dataString
                 when {
@@ -185,6 +193,7 @@ class MainActivity : ComponentActivity(), BrowserHost {
         super.onResume()
         takeOver()
         model.browser.active?.webView?.onResume()
+        model.browser.refreshPasswordRole()
     }
 
     override fun onPause() {
@@ -263,6 +272,23 @@ class MainActivity : ComponentActivity(), BrowserHost {
         this.permissions.launch(missing.toTypedArray())
     }
 
+    override fun unlock(reason: String, onResult: (Boolean) -> Unit) {
+        // Sans verrouillage, Android n'a rien à demander (la page des mots de passe le dit).
+        if (!getSystemService(KeyguardManager::class.java).isDeviceSecure) return onResult(true)
+        val prompt = BiometricPrompt.Builder(this)
+            .setTitle("Mots de passe de TitanFox")
+            .setSubtitle(reason)
+            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+            .build()
+        prompt.authenticate(
+            CancellationSignal(), mainExecutor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = onResult(true)
+                override fun onAuthenticationError(code: Int, message: CharSequence) = onResult(false)
+            },
+        )
+    }
+
     override fun openExternal(intent: Intent): Boolean = try {
         startActivity(intent)
         true
@@ -275,5 +301,8 @@ class MainActivity : ComponentActivity(), BrowserHost {
     companion object {
         /** Notification des téléchargements : ouvre leur écran. */
         const val ACTION_SHOW_DOWNLOADS = "io.github.loicdelaunay.titanfox.SHOW_DOWNLOADS"
+
+        /** Notification d'un site : revient à son onglet. */
+        const val ACTION_SITE_NOTIFICATION = "io.github.loicdelaunay.titanfox.SITE_NOTIFICATION"
     }
 }

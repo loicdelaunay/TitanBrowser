@@ -158,7 +158,7 @@ De petits modules propres à TitanFox, à installer depuis *Réglages › Addons
 | [**Twitch**](addons/twitch/README.md) | Points de chaîne récupérés, emotes 7TV, BTTV et FFZ, chat réglable, son des publicités coupé |
 | [**GitHub**](addons/github/README.md) | État des compilations dans l'onglet, gros fichiers repliés, pages larges |
 
-Écrire le sien prend quelques lignes : [guide](addons/README.md), et [référence à donner à une IA](addons/README-IA.md). Les **extensions du Chrome Web Store** s'installent aussi (Bitwarden, uBlock Origin Lite…), sous Windows et sur Mac.
+Écrire le sien prend quelques lignes : [guide](addons/README.md), et [référence à donner à une IA](addons/README-IA.md). Les **extensions du Chrome Web Store** s'installent aussi (Bitwarden, uBlock Origin Lite…), sous Windows et sur Mac ; les **scripts utilisateur** de Greasemonkey et Tampermonkey, partout.
 
 <sub>Captures prises sur des pages d'essai. Le téléchargement demande yt-dlp et ffmpeg, que TitanFox installe à la première utilisation, sur ordinateur. Ne téléchargez que ce que vous avez le droit de garder.</sub>
 
@@ -215,6 +215,7 @@ De petits modules propres à TitanFox, à installer depuis *Réglages › Addons
 - **Traduction sur votre ordinateur**, vers le français ou une cinquantaine d'autres langues. Le moteur et les modèles sont ceux de Firefox, téléchargés une fois (environ 25 Mo par langue) : le texte des pages ne part nulle part.
 - **Mode lecture** (F9) : l'article seul, thème, police et largeur au choix, lecture à voix haute, impression, et « toujours » pour un site.
 - **Deux pages côte à côte** : la séparation se glisse, les pages s'inversent, la paire revient au lancement suivant.
+- **Adresses et cartes bancaires** : dans le même coffre chiffré, proposées au clic dans les formulaires (cartes en https seulement, après confirmation par le système) ; le cryptogramme n'est jamais enregistré. Pas encore synchronisées.
 - **Mots de passe** : coffre chiffré, clé gardée par Windows ou le Trousseau du Mac, remplissage au clic seulement, import depuis Chrome, Edge, Firefox et Bitwarden. Si une extension comme Bitwarden est active, TitanFox lui laisse la place.
 
 > **Ailleurs** : ces quatre fonctions existent partout. Pour traduire, Chrome, Edge et Brave envoient le texte à des serveurs ; Firefox et TitanFox le font sur place.
@@ -249,6 +250,8 @@ De petits modules propres à TitanFox, à installer depuis *Réglages › Addons
 - **Pliables** : une disposition par posture, avec des réglages distincts en navigation privée.
 - **À portée de pouce** : adresse et onglets en bas, à gauche ou à droite.
 - **Comme sur ordinateur** : même bloqueur, même mode sombre, mêmes addons, torrents et synchronisation.
+- **Mots de passe** : enregistrés avec votre accord, remplis au toucher, chiffrés par le téléphone et, si vous le voulez, partagés avec vos ordinateurs.
+- **Capturer la page** entière, visible, ou un seul élément ; **notifications des sites**, tant que leur onglet est ouvert ; **scripts utilisateur** (`.user.js`).
 - **Mode lecture**, par article ou pour tout un site.
 
 <sub>Écrans des tests de l'application : les pages y sont fictives. Android 12 et plus.</sub>

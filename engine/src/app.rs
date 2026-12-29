@@ -618,6 +618,10 @@ impl Engine {
             | ShellMsg::TranslatorJob { .. }
             // Gestionnaire de mots de passe : WebView du système seulement.
             | ShellMsg::SetPasswordManager { .. }
+            | ShellMsg::SetFormFiller { .. }
+            | ShellMsg::FillForm { .. }
+            | ShellMsg::SetNotificationDecisions { .. }
+            | ShellMsg::ForgetCertificate { .. }
             | ShellMsg::FillPassword { .. } => {},
             // Pas d'extensions avec Servo : leurs réglages ne peuvent pas être lus.
             ShellMsg::ExtensionSettings { folder, .. } => {

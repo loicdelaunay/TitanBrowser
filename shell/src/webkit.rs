@@ -22,12 +22,17 @@
 //! un événement dans sa boucle.
 
 mod capture;
+mod certificates;
 mod delegates;
 mod downloads;
 mod external;
 mod extensions;
+mod forms;
 mod icons;
+mod notices;
 mod page_menu;
+mod position;
+mod proxy;
 mod popups;
 mod rules;
 mod translator;
@@ -47,8 +52,10 @@ use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::NSView;
-use objc2_foundation::{NSString, NSURL};
-use objc2_web_kit::{WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebExtensionTabChangedProperties};
+use objc2_foundation::{NSString, NSURL, NSUUID};
+use objc2_web_kit::{
+    WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebExtensionTabChangedProperties, WKWebsiteDataStore,
+};
 use raw_window_handle::{AppKitWindowHandle, HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
 use titanfox_ipc::{
     DarkModeConfig, ENGINE_TAB_ID_BASE, EngineMsg, LoadState, PerformanceConfig, PrivacyConfig, Rect, ShellMsg,
@@ -286,6 +293,37 @@ fn after(delay: Duration, job: impl FnOnce() + Send + 'static) {
 
 // --- Conteneur d'attente ------------------------------------------------------
 
+/// Stockage des sites (cookies, cache) du profil de TitanFox : celui de
+/// l'application pour le principal, le sien pour un autre (macOS 14).
+fn profile_store(mtm: MainThreadMarker) -> Retained<WKWebsiteDataStore> {
+    // SAFETY: objets WebKit sur le fil principal, qui les garde par identifiant.
+    unsafe {
+        match crate::profiles::store_identifier(crate::profiles::current_id()).filter(|_| separate_stores()) {
+            Some(bytes) => WKWebsiteDataStore::dataStoreForIdentifier(&NSUUID::from_bytes(bytes), mtm),
+            None => WKWebsiteDataStore::defaultDataStore(mtm),
+        }
+    }
+}
+
+fn separate_stores() -> bool {
+    <WKWebsiteDataStore as objc2::ClassType>::class().metaclass().responds_to(objc2::sel!(dataStoreForIdentifier:))
+}
+
+/// Efface le stockage d'un profil supprimé.
+pub fn remove_profile_store(id: &str) {
+    let (Some(bytes), Some(mtm)) = (crate::profiles::store_identifier(id), MainThreadMarker::new()) else { return };
+    if separate_stores() {
+        let done = block2::RcBlock::new(|error: *mut objc2_foundation::NSError| {
+            // SAFETY: erreur nulle ou vivante pendant le rappel.
+            if let Some(error) = unsafe { error.as_ref() } {
+                log::warn!("stockage du profil effacé : {}", error.localizedDescription());
+            }
+        });
+        // SAFETY: idem ; aucune page de ce profil n'est ouverte ici.
+        unsafe { WKWebsiteDataStore::removeDataStoreForIdentifier_completionHandler(&NSUUID::from_bytes(bytes), &done, mtm) };
+    }
+}
+
 /// Vue masquée où wry crée les pages, avant que le shell ne les confie à GPUI.
 struct Parent(Retained<NSView>);
 
@@ -317,6 +355,11 @@ struct Shared {
     /// Page de TitanFox (site bloqué) en cours de chargement, par onglet :
     /// son adresse passe une fois.
     allowed_once: RefCell<HashMap<TabId, (String, Instant)>>,
+    /// Certificats acceptés par l'utilisateur, derniers vus (par serveur) et
+    /// avertissements affichés (voir `certificates`).
+    certificates: RefCell<crate::site_certificates::Accepted>,
+    certificates_seen: RefCell<HashMap<String, String>>,
+    certificate_offers: RefCell<HashMap<TabId, certificates::Offer>>,
     /// Dialogue JavaScript en attente de la réponse de l'utilisateur.
     dialog: RefCell<Option<delegates::PendingDialog>>,
     /// Demandes de caméra et de micro en attente, par numéro.
@@ -421,6 +464,8 @@ struct Page {
     keep_awake: bool,
     /// Identifiant de l'extension dont c'est une page (options, popup détaché).
     extension: Option<String>,
+    /// Messagerie des adresses et des cartes (pages web seulement).
+    forms: Option<Retained<forms::Handler>>,
 }
 
 struct State {
@@ -459,8 +504,14 @@ struct State {
     translator: Option<WebView>,
     /// Script du gestionnaire de mots de passe (vide : désactivé).
     password_script: String,
+    /// Script des adresses et des cartes (voir `forms`).
+    form_script: String,
     /// Icônes des sites (voir `icons`).
     icons: icons::Icons,
+    /// Port du relais réseau de TitanFox (voir `proxy`).
+    relay: Option<u16>,
+    notices: notices::Notices,
+    positions: position::Positions,
 }
 
 /// Moteur WebKit d'une fenêtre ; le détruire ferme ses pages.
@@ -478,6 +529,7 @@ impl WebKitEngine {
         private: bool,
         database: Option<PathBuf>,
         extensions: Option<PathBuf>,
+        relay: Option<u16>,
         emit: Emit,
     ) -> anyhow::Result<Self> {
         let RawWindowHandle::AppKit(handle) = window else { anyhow::bail!("fenêtre macOS attendue") };
@@ -498,6 +550,12 @@ impl WebKitEngine {
             fresh: RefCell::default(),
             allowed_once: RefCell::default(),
             dialog: RefCell::default(),
+            certificates: RefCell::new(crate::site_certificates::Accepted::load(
+                database.as_ref().filter(|_| !private).and_then(|file| Some(file.parent()?.join("certificats.json"))),
+                certificates::now(),
+            )),
+            certificates_seen: RefCell::default(),
+            certificate_offers: RefCell::default(),
             permissions: RefCell::default(),
             app_links: RefCell::default(),
             next_request: Cell::new(0),
@@ -532,7 +590,11 @@ impl WebKitEngine {
             addon_scripts: Vec::new(),
             translator: None,
             password_script: String::new(),
+            form_script: String::new(),
             icons: icons::Icons::default(),
+            relay,
+            notices: notices::Notices::default(),
+            positions: position::Positions::default(),
         }));
         ENGINES.with(|engines| engines.borrow_mut().insert(key, Rc::downgrade(&state)));
         // Extensions : WKWebExtension (macOS 15.4), jamais en navigation privée.
@@ -721,6 +783,8 @@ impl State {
             // Le clavier suit le focus de GPUI, que le shell donne à la page
             // (`Browser::focus_content`) : la page ne le prend pas d'elle-même.
             ShellMsg::FocusContent => {},
+            ShellMsg::SetNotificationDecisions { decisions } => self.set_notice_decisions(decisions),
+            ShellMsg::ForgetCertificate { url } => self.forget_certificate(&url),
             ShellMsg::ClearCache => {
                 let stores = self.pages.values().map(|page| page.view.webview()).collect::<Vec<_>>();
                 capture::clear_cache(&stores);
@@ -777,6 +841,7 @@ impl State {
                 }
             },
             ShellMsg::PermissionResult { request, allow } if self.shared.answer_app_link(request, allow) => {},
+            ShellMsg::PermissionResult { request, allow } if self.answer_notice(request, allow) || self.answer_position(request, allow) => {},
             ShellMsg::PermissionResult { request, allow } => {
                 let pending = self.shared.permissions.borrow_mut().remove(&request);
                 if let Some(pending) = pending {
@@ -843,6 +908,8 @@ impl State {
             },
             ShellMsg::SetAddons { scripts, live } => self.set_addons(scripts, &live),
             ShellMsg::SetPasswordManager { enabled, capture } => self.set_password_manager(enabled, capture),
+            ShellMsg::SetFormFiller { addresses, cards, capture } => self.set_form_filler(addresses, cards, capture),
+            ShellMsg::FillForm { id, page, origin, frame, field, values } => self.fill_form(id, &page, &origin, frame, field, &values),
             ShellMsg::FillPassword { id, origin, field, username, password } => {
                 self.fill_password(id, &origin, field, username.as_deref(), password.as_ref());
             },
@@ -945,6 +1012,8 @@ impl State {
         let pid = self.pages.get(&id).filter(|_| frozen).and_then(|page| capture::web_process(&page.view.webview()));
         if let Some(page) = self.pages.remove(&id) {
             page_menu::detach(&page.view.webview());
+            notices::forget(&self.shared, id);
+            self.forget_positions(id);
         }
         if let Some(pid) = pid {
             // Figée, la page n'entendra pas qu'on la ferme : son processus
@@ -959,6 +1028,7 @@ impl State {
         self.shared.blocked.borrow_mut().remove(&id);
         self.shared.fresh.borrow_mut().remove(&id);
         self.shared.allowed_once.borrow_mut().remove(&id);
+        self.shared.certificate_offers.borrow_mut().remove(&id);
     }
 
     /// Ferme une page de lui-même (fenêtre publicitaire) : le shell ferme l'onglet.
@@ -1093,8 +1163,9 @@ impl State {
     }
 
     fn addon_user_scripts(&self, mtm: MainThreadMarker) -> Vec<Retained<WKUserScript>> {
-        let passwords = Some(&self.password_script).filter(|script| !script.is_empty());
-        passwords.into_iter().chain(&self.addon_scripts).map(|source| user_script(&NSString::from_str(source), false, mtm)).collect()
+        let notices = self.notice_script() + "\n" + titanfox_pages::geolocation::SCRIPT;
+        let fillers = [&self.password_script, &self.form_script].into_iter().filter(|script| !script.is_empty());
+        std::iter::once(&notices).chain(fillers).chain(&self.addon_scripts).map(|source| user_script(&NSString::from_str(source), false, mtm)).collect()
     }
 
     /// Addons changés : leurs scripts sont remplacés pour les prochains
@@ -1201,6 +1272,9 @@ impl State {
         }
         // Pas d'adresse ni de script ici : la page se charge une fois les
         // délégués de TitanFox, le script et les règles du bloqueur en place.
+        if let Some(store) = crate::profiles::store_identifier(crate::profiles::current_id()).filter(|_| !self.private) {
+            builder = builder.with_data_store_identifier(store);
+        }
         let built = builder
             .with_bounds(self.wry_bounds())
             // Visible dans son conteneur ; c'est GPUI qui la montre ou la cache.
@@ -1222,6 +1296,15 @@ impl State {
                 };
                 // Adresse finale (après redirections) : listes de règles du site.
                 load_shared.sync_rules(id, &url);
+                certificates::report(&load_shared, id, &url);
+                let address = url.clone();
+                let started = matches!(state, LoadState::HeadParsed);
+                later(key, move |state| {
+                    state.notice_page_changed(id, &address);
+                    if started {
+                        state.forget_positions(id);
+                    }
+                });
                 load_shared.emit(EngineMsg::UrlChanged { id, url });
                 load_shared.emit(EngineMsg::LoadStateChanged { id, state });
                 load_shared.ext_tab_changed(
@@ -1251,7 +1334,11 @@ impl State {
                     }
                     return;
                 }
-                if icons::on_message(key, id, &request.uri().to_string(), request.body()) {
+                let address = request.uri().to_string();
+                if icons::on_message(key, id, &address, request.body())
+                    || notices::on_message(key, id, &address, request.body())
+                    || position::on_message(key, id, &address, request.body())
+                {
                     return;
                 }
                 on_page_message(&ipc_emit, id, request.body())
@@ -1308,6 +1395,9 @@ impl State {
             },
         };
         let webview = view.webview();
+        if !proxy::attach(&webview, self.relay) {
+            log::warn!("DNS chiffré et proxy : macOS 14 au moins");
+        }
         let _ = native.set(webview.clone());
         // Scripts de TitanFox, après celui de wry (`window.ipc`) : raccourcis
         // (page principale seule : dans un cadre, ils passent par les menus
@@ -1325,6 +1415,7 @@ impl State {
             // SAFETY: idem.
             unsafe { controller.addUserScript(script) };
         }
+        let forms = extension.is_none().then(|| forms::attach(&webview, &controller, &shared, id, mtm));
         // Règles du bloqueur avant le premier chargement.
         shared.attach_rules(id, controller);
         if let Some(dark) = self.dark_scheme {
@@ -1349,6 +1440,7 @@ impl State {
                 muted: false,
                 keep_awake: false,
                 extension,
+                forms,
             },
         );
         self.new_pages.push(id);

@@ -20,9 +20,12 @@ use titanfox_core::sync::crypto;
 use titanfox_core::sync::data::{self, PasswordHost, PasswordItem};
 use zeroize::Zeroizing;
 
-use super::key::{Key, Protector, System};
+use super::key::{Key, Protector};
 use super::site::{self, Fit};
 use super::{Secret, now_ms};
+
+/// Adresses et cartes bancaires, dans le même coffre.
+pub mod wallet;
 
 const FILE: &str = "passwords.db";
 /// Version du format, authentifiée avec chaque enregistrement.
@@ -100,10 +103,6 @@ impl Vault {
         profile_dir.join(FILE).is_file()
     }
 
-    pub fn open(profile_dir: &Path) -> Result<Self> {
-        Self::open_with(profile_dir, &System)
-    }
-
     /// Met de côté un coffre illisible (clé perdue, profil venu d'un autre
     /// ordinateur) pour repartir d'un coffre vide. Rien n'est effacé.
     pub fn set_aside(profile_dir: &Path) -> Result<PathBuf> {
@@ -112,7 +111,8 @@ impl Vault {
         Ok(aside)
     }
 
-    pub(super) fn open_with(profile_dir: &Path, protector: &dyn Protector) -> Result<Self> {
+    /// Ouvre le coffre du profil, créé au besoin ; `protector` garde sa clé.
+    pub fn open(profile_dir: &Path, protector: &dyn Protector) -> Result<Self> {
         std::fs::create_dir_all(profile_dir)?;
         let path = profile_dir.join(FILE);
         let mut connection = Connection::open(&path).context("ouverture du coffre des mots de passe")?;
@@ -542,7 +542,7 @@ fn restrict(path: &Path) {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::passwords::key::Fake;
+    use crate::key::Fake;
 
     /// Dossier d'essai, supprimé à la fin.
     pub struct Folder(pub PathBuf);
@@ -556,7 +556,7 @@ pub(super) mod tests {
         }
 
         pub fn vault(&self) -> Vault {
-            Vault::open_with(&self.0, &Fake(1)).unwrap()
+            Vault::open(&self.0, &Fake(1)).unwrap()
         }
 
         fn raw(&self) -> Connection {
@@ -650,10 +650,10 @@ pub(super) mod tests {
     fn the_key_of_another_user_opens_nothing() {
         let folder = Folder::new("utilisateur");
         folder.vault().save(SITE, "a", &"un".into(), None, 1).unwrap();
-        assert!(Vault::open_with(&folder.0, &Fake(2)).is_err());
+        assert!(Vault::open(&folder.0, &Fake(2)).is_err());
         // La clé disparue n'est jamais remplacée par une neuve.
         folder.raw().execute("DELETE FROM vault", []).unwrap();
-        assert!(Vault::open_with(&folder.0, &Fake(1)).is_err());
+        assert!(Vault::open(&folder.0, &Fake(1)).is_err());
         // Mis de côté, rien n'est perdu et un coffre neuf s'ouvre.
         let aside = Vault::set_aside(&folder.0).unwrap();
         assert!(aside.is_file() && !Vault::exists(&folder.0));

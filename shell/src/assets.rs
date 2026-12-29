@@ -36,6 +36,7 @@ macro_rules! icons {
 }
 
 icons! {
+    AccountCircle => "account_circle",
     Add => "add",
     Apps => "apps",
     ArrowBack => "arrow_back",
@@ -62,6 +63,7 @@ icons! {
     ContentCut => "content_cut",
     ContentPaste => "content_paste",
     Contrast => "contrast",
+    CreditCard => "credit_card",
     DarkMode => "dark_mode",
     Database => "database",
     Delete => "delete",
@@ -115,6 +117,7 @@ icons! {
     PlayArrow => "play_arrow",
     Power => "power_settings_new",
     PhotoCamera => "photo_camera",
+    PictureInPicture => "picture_in_picture",
     Print => "print",
     Progress => "progress_activity",
     Public => "public",

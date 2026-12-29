@@ -119,6 +119,7 @@ impl Registry {
         let reply = |result| Action::Reply(answer(&active.door, message.n, result));
         match message.m.as_str() {
             "get" => reply(Ok(storage.get(&message.a, &message.key))),
+            "all" => reply(Ok(Value::Object(storage.all(&message.a)))),
             // Navigation privée : rien n'est écrit.
             "set" if self.context.private => reply(Ok(Value::Null)),
             "set" => reply(storage.set(&message.a, &message.key, message.value).map(|()| Value::Null)),
@@ -257,6 +258,10 @@ impl Storage {
 
     pub fn get(&self, addon: &str, key: &str) -> Value {
         self.with(addon, |data| data.get(key).cloned().unwrap_or_default())
+    }
+
+    pub fn all(&self, addon: &str) -> Map<String, Value> {
+        self.with(addon, |data| data.clone())
     }
 
     /// `null` retire la clé.

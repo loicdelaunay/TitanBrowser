@@ -291,6 +291,9 @@ pub struct PerformanceConfig {
     /// d'énergie (le shell en déduit `low_memory_mode` envoyé au moteur).
     #[serde(default = "default_true")]
     pub auto_memory_saver: bool,
+    /// Bouton « image dans l'image » au survol des vidéos.
+    #[serde(default = "default_true")]
+    pub pip_button: bool,
 }
 
 impl Default for PerformanceConfig {
@@ -306,6 +309,7 @@ impl Default for PerformanceConfig {
             background_throttling: true,
             dns_prefetch: true,
             auto_memory_saver: true,
+            pip_button: true,
         }
     }
 }
@@ -489,6 +493,11 @@ pub enum ShellMsg {
         #[serde(default)]
         capture: bool,
     },
+    /// Sites autorisés ou non à afficher des notifications, par origine, pour
+    /// les moteurs sans API `Notification` (WebKit). Envoyé à chaque changement.
+    SetNotificationDecisions { decisions: std::collections::BTreeMap<String, bool> },
+    /// Retire l'accord donné au certificat du site `url` (macOS).
+    ForgetCertificate { url: String },
     /// Donne le focus clavier à la page.
     FocusContent,
     /// Vide le cache HTTP.
@@ -613,6 +622,36 @@ pub enum ShellMsg {
     /// TitanFox. Le moteur n'écrit rien si la page affichée n'est plus de
     /// l'origine `origin`. `field` : champ annoncé par la page.
     FillPassword { id: TabId, origin: String, field: u32, username: Option<String>, password: Option<Secret> },
+    /// Remplissage des adresses et des cartes : son script surveille les
+    /// formulaires si l'un des deux est actif ; `capture` : il rapporte aussi
+    /// ce qui est envoyé, pour proposer de l'enregistrer (jamais en navigation
+    /// privée).
+    SetFormFiller { addresses: bool, cards: bool, capture: bool },
+    /// Remplit un formulaire d'adresse ou de carte, après un clic dans la
+    /// liste de TitanFox. Le moteur n'écrit rien si la page affichée n'est plus
+    /// de l'origine `page`, ou le cadre `frame` (`None` : la page elle-même) de
+    /// l'origine `origin`. `values` : JSON des valeurs par champ.
+    FillForm { id: TabId, page: String, origin: String, frame: Option<u32>, field: u32, values: Secret },
+}
+
+/// Cadre d'un autre site d'où vient un message ([`EngineMsg::FormMessage`]).
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct FormFrame {
+    /// Donné par le moteur, à lui rendre pour remplir ce cadre.
+    pub key: u32,
+    /// Place du cadre dans la page ; `None` : pas demandée, ou cadre invisible.
+    pub place: Option<FramePlace>,
+}
+
+/// Place d'un cadre dans la page, en pixels CSS ; `scale` : agrandissement
+/// de son contenu.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct FramePlace {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub scale: f32,
 }
 
 /// Cookie d'un site ([`ShellMsg::ReadCookies`]).
@@ -823,6 +862,11 @@ pub enum EngineMsg {
     AddonMessage { id: TabId, body: String },
     /// État du bloqueur après chargement des listes.
     AdblockStatus { enabled: bool, rules: u32 },
+    /// Une notification du site a été touchée : son onglet revient devant.
+    NotificationClicked { id: TabId },
+    /// La page affichée ne tient que par un certificat refusé que
+    /// l'utilisateur a accepté : elle n'est pas « sécurisée ».
+    CertificateState { id: TabId, accepted: bool },
     /// Élément choisi avec le sélecteur ([`ShellMsg::PickElement`]) : sélecteur CSS.
     ElementPicked { id: TabId, selector: String },
     /// L'utilisateur a cliqué dans la page : elle a pris le focus clavier.
@@ -982,6 +1026,11 @@ pub enum EngineMsg {
     /// page : hostile jusqu'à preuve du contraire. `source` : adresse de la
     /// page qui l'envoie, donnée par le moteur et non par la page.
     PasswordMessage { id: TabId, source: String, body: Secret },
+    /// Message du script des adresses et des cartes (sans son préfixe), tout
+    /// aussi hostile. `page` : adresse de l'onglet ; `source` : celle du
+    /// document qui l'envoie, qui diffère dans un cadre d'un autre site. Les
+    /// deux, comme `frame`, sont données par le moteur et non par la page.
+    FormMessage { id: TabId, page: String, source: String, frame: Option<FormFrame>, body: Secret },
 }
 
 /// Écrit un message sur une ligne et vide le tampon. Un message impossible à

@@ -37,6 +37,7 @@ fn submenu_title(submenu: Submenu) -> &'static str {
         Submenu::Extensions => "Extensions et addons",
         Submenu::Page => "Page et outils",
         Submenu::View => "Affichage",
+        Submenu::Profiles => "Profils",
     }
 }
 
@@ -57,6 +58,7 @@ impl Browser {
             Submenu::Extensions => self.extensions_submenu(),
             Submenu::Page => self.page_submenu(),
             Submenu::View => self.view_submenu(),
+            Submenu::Profiles => self.profiles_submenu(),
         };
         entries.push(MenuEntry::Separator);
         entries.push(
@@ -110,6 +112,9 @@ impl Browser {
             MenuItem::new("Mots de passe", |this, window, cx| this.show_page(InternalPage::Passwords, window, cx))
                 .icon(Icon::Key)
                 .into(),
+            MenuItem::new("Adresses et cartes", |this, window, cx| this.show_page(InternalPage::Autofill, window, cx))
+                .icon(Icon::CreditCard)
+                .into(),
             submenu(Submenu::Extensions, Icon::Extension),
             MenuEntry::Separator,
         ]);
@@ -117,7 +122,11 @@ impl Browser {
             entries.push(MenuEntry::Custom(self.zoom_row(cx)));
         }
         entries.push(MenuEntry::Custom(self.theme_row(cx)));
-        entries.extend([submenu(Submenu::Page, Icon::Description), submenu(Submenu::View, Icon::DesktopWindows), MenuEntry::Separator]);
+        entries.extend([submenu(Submenu::Page, Icon::Description), submenu(Submenu::View, Icon::DesktopWindows)]);
+        if !self.is_private() && !self.is_app() {
+            entries.push(submenu(Submenu::Profiles, Icon::AccountCircle));
+        }
+        entries.push(MenuEntry::Separator);
         entries.push(
             MenuItem::new("Bloqueur de publicités…", |this, window, cx| {
                 let position = gpui::point(window.viewport_size().width - sp(8.), sp(92.));
@@ -229,6 +238,7 @@ impl Browser {
         if is_web && is_web_url(&tab.url) && self.mode == Mode::Main {
             entries.push(MenuItem::new("Installer cette application…", |this, window, cx| this.start_install(window, cx)).icon(Icon::Install).into());
         }
+        entries.push(MenuItem::new("Image dans l'image", |this, _, cx| this.toggle_pip(cx)).icon(Icon::PictureInPicture).enabled(is_web).into());
         entries.extend([
             MenuItem::new("Imprimer…", |this, _, cx| this.print(cx)).icon(Icon::Print).shortcut("Ctrl+P").enabled(is_web).into(),
             MenuItem::new("Ouvrir un fichier…", |this, window, cx| this.open_file(window, cx))
