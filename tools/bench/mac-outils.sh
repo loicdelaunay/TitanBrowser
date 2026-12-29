@@ -100,6 +100,20 @@ wait_for 10 is_at "titanfox://history"; check $? "⌘2, depuis la page, au deuxi
 keys 18,$command
 sleep 1
 
+# --- Touches ⌘ que TitanFox n'utilise pas : la page d'abord, puis le menu Édition ---
+press 1 2 0
+js "window.vues = []; addEventListener('keydown', (e) => { if (e.metaKey && e.key === 'b') { e.preventDefault(); window.vues.push('b'); } }); getSelection().selectAllChildren(document.querySelector('h1')); 1" > /dev/null
+keys 11,$command
+[ "$(js "window.vues.join()")" = b ]; check $? "⌘B arrive une fois à la page ($(js "window.vues.join()"))"
+printf vide | pbcopy
+keys 8,$command
+copied() { [ "$(pbpaste)" = "Le sentier des crêtes rouvre" ]; }
+wait_for 5 copied; check $? "⌘C copie toujours la sélection ($(pbpaste))"
+js "const champ = document.body.appendChild(document.createElement('input')); champ.id = 'champ'; champ.focus(); 1" > /dev/null
+keys 9,$command
+[ "$(js "document.getElementById('champ').value")" = "Le sentier des crêtes rouvre" ]; check $? "⌘V colle une seule fois ($(js "document.getElementById('champ').value"))"
+js "document.getElementById('champ').remove(); 1" > /dev/null
+
 # --- Liste de lecture : clic droit, entrée choisie en tapant son début (macOS
 # ajoute parfois « Services » en bas du menu) ---
 press 3 4 1

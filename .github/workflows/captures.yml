@@ -4,9 +4,6 @@ on:
 permissions:
   contents: read
   actions: read
-env:
-  CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: "0"
 jobs:
   mac:
     name: 0.5.35 ${{ matrix.os }}
@@ -26,13 +23,19 @@ jobs:
           key: macos
       - run: cargo build --release -p titanfox
       - run: bash .github/scripts/macos_app.sh 0.5.35-test dist target/release/titanfox
+      - run: bash tools/bench/mac-sites.sh dist/TitanFox.app captures
       - if: ${{ !cancelled() }}
         run: bash tools/bench/mac-outils.sh dist/TitanFox.app captures
       - if: ${{ !cancelled() }}
         run: bash tools/bench/mac-liens.sh dist/TitanFox.app captures
+      - if: ${{ !cancelled() }}
+        run: bash tools/bench/mac-capture.sh dist/TitanFox.app captures
+      - if: ${{ !cancelled() }}
+        run: bash tools/bench/mac-bord.sh dist/TitanFox.app captures
+      - if: ${{ !cancelled() }}
+        run: bash tools/bench/mac-extensions.sh dist/TitanFox.app captures
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: mac35-${{ matrix.os }}
           path: captures
-
