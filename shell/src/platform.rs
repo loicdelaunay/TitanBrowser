@@ -1476,7 +1476,8 @@ pub fn minimize_borderless(_: &Window) {}
 /// Ailleurs, le mode n'existe que simulé (voir `browser::edge`).
 #[cfg(not(target_os = "macos"))]
 pub fn battery() -> Option<Battery> {
-    Some(Battery { percent: 82, charging: false })
+    // `TITANFOX_ENERGIE=secteur` : branché.
+    Some(Battery { percent: 82, charging: std::env::var("TITANFOX_ENERGIE").is_ok_and(|state| state == "secteur") })
 }
 
 /// Raison d'économiser la mémoire et l'énergie.

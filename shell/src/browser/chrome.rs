@@ -243,6 +243,13 @@ fn optional_buttons(width: f32, pinned: usize, address: f32) -> usize {
     (left / 38.).clamp(0., 4.) as usize
 }
 
+/// Onglets à gauche de l'encoche, parmi `count` : autant qu'il en tient à la
+/// largeur qu'ils auraient en se partageant toute la place.
+fn tabs_before(count: usize, left: f32, right: f32) -> usize {
+    let width = ((left + right) / count.max(1) as f32).clamp(STRIP_ACTIVE_TAB_MIN_WIDTH, 140.);
+    ((left.max(0.) / width) as usize).min(count)
+}
+
 fn tab_layer() -> Div {
     div().absolute().top_0().left_0().size_full()
 }
@@ -373,7 +380,9 @@ impl Browser {
             TabLayout::Horizontal => root
                 .map(|root| {
                     if self.edge.shown {
-                        root.child(self.render_edge_bar(window, cx))
+                        let root = root.child(self.render_edge_bar(window, cx));
+                        // Sans la barre unique, l'adresse garde sa ligne, sous les onglets.
+                        if self.settings().tabs_in_toolbar { root } else { root.child(self.render_toolbar(None, window, cx)) }
                     } else if self.settings().tabs_in_toolbar {
                         root.child(self.render_merged_bar(window, cx))
                     } else {
@@ -1153,44 +1162,78 @@ impl Browser {
     /// Les onglets, le bouton « + », les flèches et celui des fenêtres.
     /// `merged` : dans la barre unique, centrés au lieu d'être posés en bas.
     pub(super) fn render_tab_list(&mut self, merged: bool, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        let theme = Theme::get(cx);
         let fill_height = Self::touches_screen_top(window);
         let tabs = self.render_tab_items(if merged { TabPlace::Merged } else { TabPlace::Strip { fill_height } }, cx);
-        let hover = theme.hover(theme.on_surface_variant);
-        let plus_color = theme.on_surface_variant;
-        let new_tab_button = move |cx: &mut Context<Self>| {
-            let button = div()
-                .id("new-tab")
-                .group("new-tab")
-                .occlude()
-                .w(sp(36.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .tooltip(crate::ui::tooltip("Nouvel onglet (Ctrl+T)"))
-                .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx)))
-                .child(
-                    div()
-                        .size(sp(32.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_full()
-                        .group_hover("new-tab", move |style| style.bg(hover))
-                        .child(icon(Icon::Add, ic(20.), plus_color)),
-                );
-            // Bouton de 32 centré sur la ligne de texte des onglets.
-            let gap = sp(36. - (36. - STRIP_TAB_GAP) / 2. - 16.);
-            if merged {
-                button.h_full()
-            } else if fill_height {
-                button.h_full().items_end().pb(gap)
-            } else {
-                button.h(sp(36.)).items_end().pb(gap)
-            }
-        };
+        self.tab_list(tabs, 0, merged, window, cx)
+    }
 
+    /// Onglets de part et d'autre de l'encoche (bord à bord sans barre
+    /// unique) : les premiers à gauche, sur `left` points ; les suivants à
+    /// droite, sur `right`, où ils défilent s'ils débordent.
+    pub(super) fn render_tabs_around(&mut self, left: Pixels, right: Pixels, window: &mut Window, cx: &mut Context<Self>) -> (Div, Div) {
+        let half = |width: Pixels| div().w(width).h_full().flex_none().flex().items_center().overflow_hidden();
+        let mut before = self.render_tab_items(TabPlace::Merged, cx);
+        let unit = f32::from(sp(1.));
+        let button = sp(36. + 4.);
+        let count = tabs_before(before.len(), f32::from(left - button) / unit, f32::from(right - button) / unit);
+        let after = before.split_off(count);
+        let all = after.is_empty();
+        let start = div()
+            .id("tab-strip-start")
+            .size_full()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(sp(4.))
+            .on_drag_move(cx.listener(Self::tab_area_drag_move))
+            .on_drop(cx.listener(|this, dragged: &DraggedTab, _, cx| this.drop_payload(dragged.payload.clone(), cx)))
+            .children(self.render_windows_button(cx).map(|button| div().h(sp(36.)).flex_none().flex().items_center().child(button)))
+            .children(before)
+            .when(all, |s| s.child(self.new_tab_button(true, false, cx)));
+        let end = half(right);
+        (half(left).child(start), if all { end } else { end.child(self.tab_list(after, count, true, window, cx)) })
+    }
+
+    /// Bouton « + » ; voir [`Self::render_tab_list`].
+    fn new_tab_button(&self, merged: bool, fill_height: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = Theme::get(cx);
+        let hover = theme.hover(theme.on_surface_variant);
+        let button = div()
+            .id("new-tab")
+            .group("new-tab")
+            .occlude()
+            .w(sp(36.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .tooltip(crate::ui::tooltip("Nouvel onglet (Ctrl+T)"))
+            .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx)))
+            .child(
+                div()
+                    .size(sp(32.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .group_hover("new-tab", move |style| style.bg(hover))
+                    .child(icon(Icon::Add, ic(20.), theme.on_surface_variant)),
+            );
+        // Bouton de 32 centré sur la ligne de texte des onglets.
+        let gap = sp(36. - (36. - STRIP_TAB_GAP) / 2. - 16.);
+        if merged {
+            button.h_full()
+        } else if fill_height {
+            button.h_full().items_end().pb(gap)
+        } else {
+            button.h(sp(36.)).items_end().pb(gap)
+        }
+    }
+
+    /// Barre d'onglets faite de `tabs` ; les `before` premiers sont ailleurs.
+    fn tab_list(&mut self, tabs: Vec<AnyElement>, before: usize, merged: bool, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = Theme::get(cx);
+        let fill_height = Self::touches_screen_top(window);
         // Trop d'onglets pour la largeur : ils défilent (molette ou pavé
         // tactile) au lieu de passer sous les boutons de la fenêtre, et le
         // bouton « + » reste visible à droite.
@@ -1200,7 +1243,9 @@ impl Browser {
         if self.tab_strip_revealed.get() != revealed
             && let Some(item) = self.active_tab_item()
         {
-            self.tab_strip_scroll.scroll_to_item(item);
+            if let Some(item) = item.checked_sub(before) {
+                self.tab_strip_scroll.scroll_to_item(item);
+            }
             self.tab_strip_revealed.set(revealed);
         }
         let scroll = self.tab_strip_scroll.clone();
@@ -1215,7 +1260,7 @@ impl Browser {
             .overflow_x_scroll()
             .track_scroll(&self.tab_strip_scroll)
             .children(tabs)
-            .when(!overflowing, |s| s.child(new_tab_button(cx)))
+            .when(!overflowing, |s| s.child(self.new_tab_button(merged, fill_height, cx)))
             // Le débordement se connaît après la mise en page : s'il change,
             // la barre est redessinée (le « + » change de place).
             .child(
@@ -1249,8 +1294,9 @@ impl Browser {
         let back_arrow = overflowing.then(|| arrow("tabs-scroll-back", Icon::ChevronLeft, offset < px(-0.5), false, cx));
         let forward_arrow =
             overflowing.then(|| arrow("tabs-scroll-forward", Icon::ChevronRight, offset > -max + px(0.5), true, cx));
-        let windows_button = self
-            .render_windows_button(cx)
+        let windows_button = (before == 0)
+            .then(|| self.render_windows_button(cx))
+            .flatten()
             .map(|button| div().h(sp(36.)).flex_none().flex().items_center().when(!merged, |s| s.mb(sp(1.))).child(button));
         let receiving_external = self.external_tab_drop.is_some();
         div()
@@ -1269,7 +1315,7 @@ impl Browser {
             .children(back_arrow)
             .child(scroller)
             .children(forward_arrow)
-            .when(overflowing, |s| s.child(new_tab_button(cx)))
+            .when(overflowing, |s| s.child(self.new_tab_button(merged, fill_height, cx)))
     }
 
     /// Onglets d'une application web, quand elle en ouvre plusieurs.
@@ -2228,6 +2274,17 @@ mod tests {
         assert_eq!(connected, pill);
         assert_eq!(connected, group_chip);
         assert_eq!(connected, new_tab);
+    }
+
+    #[test]
+    fn tabs_go_around_the_notch() {
+        // Écran de 1470 points, encoche au milieu.
+        assert_eq!(tabs_before(1, 509., 459.), 1);
+        assert_eq!(tabs_before(3, 509., 459.), 3);
+        assert_eq!(tabs_before(4, 509., 459.), 3);
+        assert_eq!(tabs_before(9, 509., 459.), 4);
+        assert_eq!(tabs_before(40, 509., 459.), 5);
+        assert_eq!(tabs_before(5, -10., 100.), 0);
     }
 
     #[test]

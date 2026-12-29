@@ -456,8 +456,8 @@ impl Browser {
                 super::edge::supported().then(|| {
                     Row::new(
                         "Bord à bord",
-                        "Tout l'écran pour TitanFox, à la place de la barre des menus : l'adresse et les onglets de part et d'autre de \
-                         l'encoche, l'heure et la batterie à droite (⌃⌘E).",
+                        "Tout l'écran pour TitanFox : les onglets prennent la place de la barre des menus, autour de l'encoche, avec \
+                         l'heure et la batterie (⌃⌘E). L'adresse les y rejoint avec la disposition « Barre unique ».",
                     )
                     .keywords("encoche notch plein ecran hauteur barre des menus dock mac")
                     .control(switch("edge-to-edge", settings.edge_to_edge, theme).on_click(cx.listener(
