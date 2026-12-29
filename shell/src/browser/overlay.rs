@@ -146,6 +146,7 @@ pub(super) enum Submenu {
     Extensions,
     Page,
     View,
+    Profiles,
 }
 
 /// Ce qu'affiche le panneau ouvert.

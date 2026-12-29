@@ -23,6 +23,7 @@ pub(super) const BOOKMARKS_CATEGORY: usize = 7;
 const ADDONS_CATEGORY: usize = 11;
 pub(super) const PERFORMANCE_CATEGORY: usize = 13;
 pub(super) const SYNC_CATEGORY: usize = 14;
+pub(super) const PROFILES_CATEGORY: usize = 15;
 
 /// Un réglage : libellé, description et commande.
 pub(super) struct Row {
@@ -225,6 +226,7 @@ impl Browser {
                     self.privacy_shields_block(&theme, window, cx),
                     self.blocker_block(&theme, cx),
                     self.permissions_block(&theme, cx),
+                    self.network_block(&theme, cx),
                     self.passwords_block(&theme, cx),
                 ],
             },
@@ -253,6 +255,7 @@ impl Browser {
                 ],
             },
             Category { title: "Synchronisation", icon: Icon::Cloud, blocks: self.sync_blocks(&theme, window, cx) },
+            Category { title: "Profils", icon: Icon::AccountCircle, blocks: vec![self.profiles_block(&theme, cx)] },
             Category { title: "Mises à jour", icon: Icon::Update, blocks: vec![self.updates_block(&theme, window, cx)] },
             Category { title: "Développeurs", icon: Icon::Code, blocks: self.developer_blocks(&theme, cx) },
             Category { title: "À propos", icon: Icon::Info, blocks: vec![self.about_block(&theme, cx)] },
@@ -2042,6 +2045,11 @@ impl Browser {
                 )),
             )
         };
+        // Un seul TitanFox démarre avec le système : celui du profil principal.
+        if !crate::profiles::is_main() {
+            let row = Row::new("Lancer en arrière-plan", "Se règle dans le profil principal.").keywords("demarrage rapide fond");
+            return Block { id: "startup", title: "Démarrage et navigateur par défaut", rows: vec![default_row, row], advanced: vec![] };
+        }
         let mut rows = vec![
             default_row,
             Row::new(
@@ -2230,6 +2238,16 @@ impl Browser {
                 .keywords("lazy loading images medias vitesse chargement")
                 .control(switch("perf-lazy-media", perf.lazy_media, theme).on_click(cx.listener(|this, _, _, cx| {
                     this.update_settings(cx, |s| s.performance.lazy_media = !s.performance.lazy_media);
+                    this.send_performance_settings();
+                }))),
+                Row::new(
+                    "Bouton « Image dans l'image »",
+                    "Au survol d'une vidéo, un bouton la détache dans une petite fenêtre qui reste devant les autres. \
+                     Aussi dans le menu ⋮ › Page et outils.",
+                )
+                .keywords("pip video picture detacher fenetre flottante")
+                .control(switch("perf-pip", perf.pip_button, theme).on_click(cx.listener(|this, _, _, cx| {
+                    this.update_settings(cx, |s| s.performance.pip_button = !s.performance.pip_button);
                     this.send_performance_settings();
                 }))),
                 Row::new(

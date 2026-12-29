@@ -34,6 +34,39 @@ pub(super) enum Pending {
 }
 
 impl Browser {
+    /// Menu › « Image dans l'image » : la plus grande vidéo de la page.
+    pub(super) fn toggle_pip(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active).filter(|tab| tab.is_web()) else { return };
+        let id = tab.id;
+        let script = titanfox_pages::scripts::pip_toggle_script();
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        // Chromium n'accepte que depuis un geste de l'utilisateur, ce que dit
+        // `userGesture` ; WebKit considère ainsi tout script de l'application.
+        self.request(Pending::Answer(sender), |request| {
+            if cfg!(windows) {
+                let params = json!({ "expression": script, "userGesture": true, "returnByValue": true }).to_string();
+                ShellMsg::Cdp { id, request, session: None, method: "Runtime.evaluate".into(), params }
+            } else {
+                ShellMsg::EvalJs { id, request, script }
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(answer)) = receiver.await else { return };
+            let notice = if answer.contains("cadre") {
+                "La vidéo est dans un lecteur intégré : survolez-la et utilisez son bouton « Image dans l'image »."
+            } else if answer.contains("aucune") {
+                "Aucune vidéo à détacher dans cette page. Lancez-la d'abord."
+            } else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.notice = Some(notice.to_owned());
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Envoie une requête au moteur et note qui attend la réponse.
     pub(super) fn request(&mut self, pending: Pending, build: impl FnOnce(u64) -> ShellMsg) -> u64 {
         let request = self.next_request;

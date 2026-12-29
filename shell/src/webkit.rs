@@ -31,6 +31,7 @@ mod icons;
 mod notices;
 mod page_menu;
 mod position;
+mod proxy;
 mod popups;
 mod rules;
 mod translator;
@@ -50,8 +51,10 @@ use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::NSView;
-use objc2_foundation::{NSString, NSURL};
-use objc2_web_kit::{WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebExtensionTabChangedProperties};
+use objc2_foundation::{NSString, NSURL, NSUUID};
+use objc2_web_kit::{
+    WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebExtensionTabChangedProperties, WKWebsiteDataStore,
+};
 use raw_window_handle::{AppKitWindowHandle, HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
 use titanfox_ipc::{
     DarkModeConfig, ENGINE_TAB_ID_BASE, EngineMsg, LoadState, PerformanceConfig, PrivacyConfig, Rect, ShellMsg,
@@ -289,6 +292,37 @@ fn after(delay: Duration, job: impl FnOnce() + Send + 'static) {
 
 // --- Conteneur d'attente ------------------------------------------------------
 
+/// Stockage des sites (cookies, cache) du profil de TitanFox : celui de
+/// l'application pour le principal, le sien pour un autre (macOS 14).
+fn profile_store(mtm: MainThreadMarker) -> Retained<WKWebsiteDataStore> {
+    // SAFETY: objets WebKit sur le fil principal, qui les garde par identifiant.
+    unsafe {
+        match crate::profiles::store_identifier(crate::profiles::current_id()).filter(|_| separate_stores()) {
+            Some(bytes) => WKWebsiteDataStore::dataStoreForIdentifier(&NSUUID::from_bytes(bytes), mtm),
+            None => WKWebsiteDataStore::defaultDataStore(mtm),
+        }
+    }
+}
+
+fn separate_stores() -> bool {
+    <WKWebsiteDataStore as objc2::ClassType>::class().metaclass().responds_to(objc2::sel!(dataStoreForIdentifier:))
+}
+
+/// Efface le stockage d'un profil supprimé.
+pub fn remove_profile_store(id: &str) {
+    let (Some(bytes), Some(mtm)) = (crate::profiles::store_identifier(id), MainThreadMarker::new()) else { return };
+    if separate_stores() {
+        let done = block2::RcBlock::new(|error: *mut objc2_foundation::NSError| {
+            // SAFETY: erreur nulle ou vivante pendant le rappel.
+            if let Some(error) = unsafe { error.as_ref() } {
+                log::warn!("stockage du profil effacé : {}", error.localizedDescription());
+            }
+        });
+        // SAFETY: idem ; aucune page de ce profil n'est ouverte ici.
+        unsafe { WKWebsiteDataStore::removeDataStoreForIdentifier_completionHandler(&NSUUID::from_bytes(bytes), &done, mtm) };
+    }
+}
+
 /// Vue masquée où wry crée les pages, avant que le shell ne les confie à GPUI.
 struct Parent(Retained<NSView>);
 
@@ -469,6 +503,8 @@ struct State {
     password_script: String,
     /// Icônes des sites (voir `icons`).
     icons: icons::Icons,
+    /// Port du relais réseau de TitanFox (voir `proxy`).
+    relay: Option<u16>,
     notices: notices::Notices,
     positions: position::Positions,
 }
@@ -488,6 +524,7 @@ impl WebKitEngine {
         private: bool,
         database: Option<PathBuf>,
         extensions: Option<PathBuf>,
+        relay: Option<u16>,
         emit: Emit,
     ) -> anyhow::Result<Self> {
         let RawWindowHandle::AppKit(handle) = window else { anyhow::bail!("fenêtre macOS attendue") };
@@ -549,6 +586,7 @@ impl WebKitEngine {
             translator: None,
             password_script: String::new(),
             icons: icons::Icons::default(),
+            relay,
             notices: notices::Notices::default(),
             positions: position::Positions::default(),
         }));
@@ -1226,6 +1264,9 @@ impl State {
         }
         // Pas d'adresse ni de script ici : la page se charge une fois les
         // délégués de TitanFox, le script et les règles du bloqueur en place.
+        if let Some(store) = crate::profiles::store_identifier(crate::profiles::current_id()).filter(|_| !self.private) {
+            builder = builder.with_data_store_identifier(store);
+        }
         let built = builder
             .with_bounds(self.wry_bounds())
             // Visible dans son conteneur ; c'est GPUI qui la montre ou la cache.
@@ -1346,6 +1387,9 @@ impl State {
             },
         };
         let webview = view.webview();
+        if !proxy::attach(&webview, self.relay) {
+            log::warn!("DNS chiffré et proxy : macOS 14 au moins");
+        }
         let _ = native.set(webview.clone());
         // Scripts de TitanFox, après celui de wry (`window.ipc`) : raccourcis
         // (page principale seule : dans un cadre, ils passent par les menus

@@ -11,6 +11,11 @@ profile="$(mktemp -d)"; site="$(mktemp -d)"
 port=8138
 echo "{\"mcp_enabled\": true, \"mcp_port\": $port, \"mcp_notice\": false, \"check_updates\": false, \"addons_auto_update\": false, \"background_prompt_done\": true, \"edge_prompt_done\": true, \"restore_session\": false}" > "$profile/settings.json"
 failures=0
+# Clic de la souris à un endroit de l'écran.
+click() {
+  osascript -l JavaScript -e "ObjC.import('CoreGraphics'); const p = { x: $1, y: $2 };
+    for (const [kind, wait] of [[5, 0.4], [1, 0.1], [2, 0.1]]) { \$.CGEventPost(0, \$.CGEventCreateMouseEvent(\$(), kind, p, 0)); delay(wait); }" > /dev/null
+}
 # Le résultat d'abord : une commande dans le texte remplacerait « $? ».
 check() { if [ "$1" = 0 ]; then echo "ok     $2"; else echo "ÉCHEC  $2"; failures=$((failures + 1)); fi; }
 wait_for() { local end=$((SECONDS + $1)); shift; until "$@"; do [ $SECONDS -ge $end ] && return 1; sleep 0.5; done; }
@@ -26,12 +31,40 @@ shot() { screencapture -x "$out/$1.png"; }
 
 echo "<!doctype html><meta charset=utf-8><title>Sites</title><script>etat = 'rien'</script><button id=b style='position:fixed;inset:0;width:100%;height:100%'>Essai</button>" > "$site/index.html"
 echo "<!doctype html><title>Coffre</title>ouvert" > "$site/coffre.html"
+cat > "$site/video.html" <<'HTML'
+<!doctype html><title>Video</title><video id=v src=essai.mp4 muted loop playsinline style="width:640px;height:360px"></video><script>v.play()</script>
+HTML
+# Dix secondes de couleur unie, par les outils d'Apple.
+cat > "$site/video.swift" <<'SWIFT'
+import AVFoundation
+let out = URL(fileURLWithPath: CommandLine.arguments[1])
+let writer = try! AVAssetWriter(outputURL: out, fileType: .mp4)
+let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 640, AVVideoHeightKey: 360])
+let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
+writer.add(input); writer.startWriting(); writer.startSession(atSourceTime: .zero)
+for index in 0..<100 {
+    var buffer: CVPixelBuffer?
+    CVPixelBufferCreate(nil, 640, 360, kCVPixelFormatType_32BGRA, nil, &buffer)
+    CVPixelBufferLockBaseAddress(buffer!, [])
+    memset(CVPixelBufferGetBaseAddress(buffer!)!, Int32(60 + index), CVPixelBufferGetDataSize(buffer!))
+    CVPixelBufferUnlockBaseAddress(buffer!, [])
+    while !input.isReadyForMoreMediaData { usleep(1000) }
+    adaptor.append(buffer!, withPresentationTime: CMTime(value: CMTimeValue(index), timescale: 10))
+}
+input.markAsFinished()
+let done = DispatchSemaphore(value: 0)
+writer.finishWriting { done.signal() }
+done.wait()
+SWIFT
+swift "$site/video.swift" "$site/essai.mp4" 2>&1 | head -5
 cat > "$site/serveur.py" <<'PYTHON'
-import http.server, ssl, sys, threading
-import os
+import http.server, os, socketserver, ssl, sys, threading
 os.chdir(sys.argv[1])
+socketserver.TCPServer.allow_reuse_address = True
 def serve(port, cert=None):
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), http.server.SimpleHTTPRequestHandler)
+    # Pas `HTTPServer` : il cherche le nom de la machine sur le réseau, et macOS
+    # affiche alors une question par-dessus tout.
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", port), http.server.SimpleHTTPRequestHandler)
     if cert:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(cert)
@@ -74,8 +107,11 @@ sqlite3 "$profile/titanfox.db" ".timeout 5000" "INSERT OR REPLACE INTO site_perm
 granted() { [ "$(js 'Notification.permission')" = granted ]; }
 wait_for 60 granted; check $? "le site autorisé le sait"
 js "n = new Notification('Bonjour', { body: 'Un message du site', tag: 'essai' }); n.onshow = () => { etat = 'affichée' }; n.onerror = () => { etat = 'refusée' }; 1" > /dev/null
+sleep 3; shot notification-macos
+# Question de macOS, une fois pour toutes : « Autoriser » est dans le menu de sa bannière.
 wait_for 12 said "affichée"; echo "page : notification → $(js 'window.etat')"
 shot notification
+log show --last 1m --style compact --predicate 'process == "usernoted" OR process == "NotificationCenter"' 2> /dev/null | grep -i titanfox | tail -8
 
 # Position : la page reçoit une réponse (les Mac de GitHub n'en ont pas toujours une).
 js "etat = 'rien'; navigator.geolocation.getCurrentPosition((p) => { etat = 'position ' + Math.round(p.coords.latitude) }, (e) => { etat = 'erreur ' + e.code }); 1" > /dev/null
@@ -84,18 +120,54 @@ shot position
 
 # Partage d'écran et passkeys : ce que WebKit accepte.
 js "etat = 'rien'; b.onclick = () => navigator.mediaDevices.getDisplayMedia({ video: true }).then((s) => { etat = 'partage ' + s.getVideoTracks()[0].label }, (e) => { etat = 'erreur ' + e.name + ' ' + e.message }); 1" > /dev/null
-osascript -l JavaScript -e "ObjC.import('CoreGraphics'); const p = { x: 300, y: 400 };
-  for (const [kind, wait] of [[5, 0.4], [1, 0.1], [2, 0.1]]) { \$.CGEventPost(0, \$.CGEventCreateMouseEvent(\$(), kind, p, 0)); delay(wait); }" > /dev/null
-sleep 4; shot partage
+click 300 400
+sleep 3; shot partage; sleep 5; shot partage-ensuite
 echo "page : partage d'écran → $(js 'window.etat')"
 call navigate '{"url": "http://localhost:8125/"}' > /dev/null; sleep 2
 js "etat = 'rien'; b.onclick = () => navigator.credentials.create({ publicKey: { challenge: new Uint8Array(16), rp: { name: 'Essai' }, user: { id: new Uint8Array(8), name: 'a', displayName: 'a' }, pubKeyCredParams: [{ type: 'public-key', alg: -7 }] } }).then(() => { etat = 'passkey créée' }, (e) => { etat = 'erreur ' + e.name + ' ' + e.message }); 1" > /dev/null
-osascript -l JavaScript -e "ObjC.import('CoreGraphics'); const p = { x: 300, y: 400 };
-  for (const [kind, wait] of [[1, 0.1], [2, 0.1]]) { \$.CGEventPost(0, \$.CGEventCreateMouseEvent(\$(), kind, p, 0)); delay(wait); }" > /dev/null
+click 300 400
 sleep 4; shot passkey
 echo "page : passkeys → $(js 'typeof PublicKeyCredential'), $(js 'window.etat')"
 
-pkill -x titanfox; sleep 1
+# Image dans l'image : une vraie vidéo de la page, par la commande du menu.
+call navigate '{"url": "http://127.0.0.1:8125/video.html"}' > /dev/null; wait_for 20 titled Video; sleep 2
+echo "page : vidéo → $(js "[v.readyState, v.duration, 'webkitSetPresentationMode' in v, typeof __tfPip].join(' ')")"
+js "__tfPip.toggle()" > /dev/null; sleep 2; shot image-dans-image
+[ "$(js 'v.webkitPresentationMode')" = picture-in-picture ]; check $? "la vidéo se détache dans une fenêtre"
+js "__tfPip.toggle()" > /dev/null; sleep 2
+[ "$(js 'v.webkitPresentationMode')" = inline ]; check $? "et revient dans la page"
+
+# Profils : chacun a son stockage.
+js "localStorage.setItem('profil', 'principal'); document.cookie = 'profil=principal; max-age=9999'; 1" > /dev/null
+id=0123456789abcdef0123456789abcdef
+mkdir -p "$profile/profiles/$id"
+echo "[{\"id\":\"main\",\"name\":\"Principal\",\"color\":1},{\"id\":\"$id\",\"name\":\"Travail\",\"color\":25000}]" > "$profile/profiles.json"
+sed "s/$port/8139/" "$profile/settings.json" | python3 -c 'import json,sys; s=json.load(sys.stdin); s["mcp_port"]=8139; print(json.dumps(s))' > "$profile/profiles/$id/settings.json"
+open -n -a "$app" --stdout "$out/profil.log" --stderr "$out/profil.log" --env "TITANFOX_PROFILE_DIR=$profile" --args "--profile=$id" "http://127.0.0.1:8125/"
+main="$profile"; port=8139; profile="$profile/profiles/$id"
+wait_for 60 titled Sites; check $? "un second profil s'ouvre à côté"
+[ "$(js "'[' + localStorage.getItem('profil') + document.cookie + ']'")" = "[null]" ]; check $? "il ne voit pas les données du premier"
+sleep 1; shot profil
+js "localStorage.setItem('profil', 'travail'); 1" > /dev/null
+port=8138; profile="$main"
+[ "$(js "localStorage.getItem('profil')")" = principal ]; check $? "et ne les change pas"
+
+pkill -x titanfox; sleep 2
+# DNS chiffré : avec un vrai service, puis avec un service qui n'existe pas (rien
+# ne doit alors s'ouvrir, sinon les pages ne passent pas par le relais).
+for doh in https://cloudflare-dns.com/dns-query https://127.0.0.1:9/dns-query; do
+  echo "{\"mcp_enabled\": true, \"mcp_port\": $port, \"mcp_notice\": false, \"check_updates\": false, \"addons_auto_update\": false, \"background_prompt_done\": true, \"edge_prompt_done\": true, \"restore_session\": false, \"network\": {\"dns\": \"strict\", \"doh_url\": \"$doh\"}}" > "$profile/settings.json"
+  open -n -a "$app" --stdout "$out/dns.log" --stderr "$out/dns.log" --env "TITANFOX_PROFILE_DIR=$profile" --args "http://127.0.0.1:8125/"
+  wait_for 60 titled Sites
+  call navigate '{"url": "https://example.com/"}' > /dev/null
+  if [ "$doh" = https://cloudflare-dns.com/dns-query ]; then
+    wait_for 20 titled "Example Domain"; check $? "les pages s'ouvrent avec le DNS chiffré"
+  else
+    sleep 8; if titled "Example Domain"; then check 1 "sans le service choisi, rien ne s'ouvre"; else check 0 "sans le service choisi, rien ne s'ouvre"; fi
+    shot dns-strict
+  fi
+  pkill -x titanfox; sleep 2
+done
 tail -15 "$out/sites.log"
 kill "$server"
 rm -rf "$profile" "$site"

@@ -23,7 +23,9 @@ mod omnibox_ui;
 mod overlay;
 mod page_capture;
 mod pages;
+mod network_page;
 mod permissions;
+mod profiles_ui;
 mod session;
 mod settings_page;
 mod side_panel;
@@ -805,6 +807,8 @@ pub struct Browser {
     sync_inputs: sync_ui::SyncInputs,
     /// Agent utilisateur personnalisé (réglages, moteur de rendu).
     user_agent_input: Entity<TextInput>,
+    network_ui: network_page::NetworkUi,
+    profiles_ui: profiles_ui::ProfilesUi,
     sync_form: sync_ui::AccountForm,
     sync_confirm_delete: bool,
     /// Mode lecture de chaque onglet.
@@ -994,6 +998,8 @@ impl Browser {
             input.set_text(settings.settings.custom_user_agent.clone(), cx);
             input
         });
+        let profiles_ui = profiles_ui::ProfilesUi::new(window, cx);
+        let network_ui = network_page::NetworkUi::new(&settings.settings.network, window, cx);
         let user_agent_subscription = cx.subscribe_in(&user_agent_input, window, |this, _, event, _, cx| {
             if let TextInputEvent::Changed(text) | TextInputEvent::Submit(text) = event {
                 let text = text.trim().to_owned();
@@ -1152,6 +1158,8 @@ impl Browser {
             dev_log: dev_log::DevLog::default(),
             sync_inputs,
             user_agent_input,
+            network_ui,
+            profiles_ui,
             sync_form: sync_ui::AccountForm::default(),
             sync_confirm_delete: false,
             reader: Default::default(),
@@ -1432,6 +1440,7 @@ impl Browser {
         self.push_sync_settings(cx);
         self.share_settings(cx);
         crate::mcp::apply(&self.settings.settings, cx);
+        crate::network::apply(&self.settings.settings.network);
         cx.notify();
     }
 
@@ -1676,7 +1685,9 @@ impl Browser {
             self.native_ui = false;
             // Extensions : comme avec WebView2, si elles sont activées (jamais en privé).
             let extensions = self.settings().webview_extensions && !self.is_private();
-            match Engine::webkit(window, self.is_private(), &self.profile, extensions) {
+            crate::network::apply(&self.settings().network);
+            let relay = crate::network::port(&self.settings().network);
+            match Engine::webkit(window, self.is_private(), &self.profile, extensions, relay) {
                 Ok((engine, events)) => self.attach_engine(engine, events, window, cx),
                 Err(error) => self.engine_state = EngineState::Failed(format!("{error:#}")),
             }
@@ -1724,7 +1735,8 @@ impl Browser {
                 }
                 let native = self.settings().adblock_engine == crate::settings::AdblockEngine::Native;
                 env.push((titanfox_ipc::ENV_ADBLOCK_NATIVE, if native { "1" } else { "0" }.to_owned()));
-                let flags = self.settings().engine_flags_env();
+                crate::network::apply(&self.settings().network);
+                let flags = crate::network::engine_flags(self.settings());
                 if !flags.is_empty() {
                     env.push((titanfox_ipc::ENV_ENGINE_FLAGS, flags));
                 }
@@ -3520,6 +3532,10 @@ impl Browser {
             (Mode::Private, Some(tab)) => format!("{} — Navigation privée — TitanFox", tab.display_title()),
             (Mode::Viewer { .. }, Some(tab)) => format!("{} — TitanFox", tab.display_title()),
             (_, None) => "TitanFox".into(),
+        };
+        let title = match self.profile_title().filter(|_| !self.is_app()) {
+            Some(profile) => format!("{title} ({profile})"),
+            None => title,
         };
         window.set_window_title(&title);
     }

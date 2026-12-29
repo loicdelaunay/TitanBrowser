@@ -125,6 +125,7 @@ impl Engine {
         private: bool,
         profile: &Profile,
         extensions: bool,
+        relay: Option<u16>,
     ) -> Result<(Self, UnboundedReceiver<EngineEvent>)> {
         use raw_window_handle::HasWindowHandle;
         let handle = HasWindowHandle::window_handle(window)
@@ -139,6 +140,7 @@ impl Engine {
             private,
             Some(profile.database.clone()),
             extensions.then(|| profile.data_dir.clone()),
+            relay,
             emit,
         )?;
         Ok((Self { inner: Inner::WebKit(engine) }, events_rx))

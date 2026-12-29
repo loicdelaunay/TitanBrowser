@@ -152,6 +152,7 @@ impl State {
             let error = unsafe { error.as_ref() }.map(|error| error.localizedDescription().to_string());
             let (origin, notice, granted) = (origin.clone(), notice.clone(), granted.as_bool());
             later(key, move |state| {
+                log::debug!("notifications : macOS {}", if granted { "autorise TitanFox" } else { "refuse" });
                 if granted {
                     deliver(key, tab, &origin, &notice);
                 } else {

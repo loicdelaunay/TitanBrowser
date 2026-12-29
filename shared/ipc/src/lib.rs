@@ -291,6 +291,9 @@ pub struct PerformanceConfig {
     /// d'énergie (le shell en déduit `low_memory_mode` envoyé au moteur).
     #[serde(default = "default_true")]
     pub auto_memory_saver: bool,
+    /// Bouton « image dans l'image » au survol des vidéos.
+    #[serde(default = "default_true")]
+    pub pip_button: bool,
 }
 
 impl Default for PerformanceConfig {
@@ -306,6 +309,7 @@ impl Default for PerformanceConfig {
             background_throttling: true,
             dns_prefetch: true,
             auto_memory_saver: true,
+            pip_button: true,
         }
     }
 }

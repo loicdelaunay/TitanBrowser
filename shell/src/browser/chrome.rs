@@ -1674,6 +1674,7 @@ impl Browser {
                     .tooltip(crate::ui::tooltip("Historique (Ctrl+H)"))
                     .on_click(cx.listener(|this, _, window, cx| this.show_page(InternalPage::History, window, cx)))
             }))
+            .children(self.render_profile_button(cx))
             .child(
                 icon_button("settings", Icon::Settings, &theme)
                     .occlude()
