@@ -24,6 +24,9 @@ use super::key::{Key, Protector, System};
 use super::site::{self, Fit};
 use super::{Secret, now_ms};
 
+/// Adresses et cartes bancaires, dans le même coffre.
+pub mod wallet;
+
 const FILE: &str = "passwords.db";
 /// Version du format, authentifiée avec chaque enregistrement.
 const FORMAT: u8 = 1;

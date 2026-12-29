@@ -317,6 +317,8 @@ impl Browser {
             self.split_gap(),
             self.passwords.popup_rect.get(),
             self.passwords.prompt_rect.get(),
+            self.forms.popup_rect.get(),
+            self.forms.prompt_rect.get(),
         ]
         .into_iter()
         .flatten()

@@ -76,7 +76,7 @@ fn show(message: PageMessage) -> Value {
             "kind": "focus", "field": f.field, "what": format!("{:?}", f.kind), "tokens": f.tokens.iter().map(|t| t.name()).collect::<Vec<_>>(),
             "rect": [f.rect.x, f.rect.y, f.rect.width, f.rect.height],
         }),
-        PageMessage::Blur => json!({ "kind": "blur" }),
+        PageMessage::Blur(field) => json!({ "kind": "blur", "field": field }),
         PageMessage::Moved => json!({ "kind": "moved" }),
         PageMessage::Gone => json!({ "kind": "gone" }),
         PageMessage::Draft(draft) => json!({ "kind": "draft", "card": card(&draft) }),

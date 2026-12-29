@@ -103,7 +103,7 @@ fn month_of(text: &str) -> Option<u8> {
     if !leading.is_empty() {
         return leading.parse().ok().filter(|month| (1..=12).contains(month));
     }
-    let position = |test: &dyn Fn(&[&str; 2]) -> bool| MONTHS.iter().position(|names| test(names)).map(|index| index as u8 + 1);
+    let position = |test: &dyn Fn(&[&str; 2]) -> bool| MONTHS.iter().position(test).map(|index| index as u8 + 1);
     text.split(' ').find_map(|word| position(&|names: &[&str; 2]| names.iter().any(|name| word.starts_with(name))))
 }
 

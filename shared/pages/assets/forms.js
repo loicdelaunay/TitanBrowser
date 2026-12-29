@@ -43,7 +43,9 @@
   let on = true;
   // Derniers champs annoncés, et la fonction qui remplit chacun. Plusieurs : la
   // confirmation du système rend le focus à la page avant le remplissage.
-  let serial = 0;
+  // Numéros au départ tiré au sort : deux cadres d'un même site ne se
+  // confondent pas.
+  let serial = Math.floor(Math.random() * 2 ** 30);
   const fillers = new Map();
   const post = root === W
     ? (message) => { try { send('__tf_form:' + stringify(message)); } catch (_) {} }
@@ -271,7 +273,7 @@
   const wanted = (section) => (section.card ? config.cards && secure : config.addresses);
 
   // --- Focus : le navigateur montre sa liste sous le champ -------------------
-  let anchor = null, shown = false, previous = '', quiet = 0;
+  let anchor = null, shown = false, announced = 0, previous = '', quiet = 0;
   const touched = new WeakSet(), written = new WeakSet();
   const scaleOf = (win) => {
     const view = win.visualViewport;
@@ -310,7 +312,7 @@
     if (!shown) return;
     shown = false;
     previous = '';
-    post({ k: 'blur' });
+    post({ k: 'blur', f: announced });
   }
   // Vide, ou presque : masque de saisie (« __/__ »), indicatif (« +33 »).
   const isEmpty = (el) => !/[\p{L}\p{N}]/u.test(el.value) || (el.type === 'tel' && el.value.trim().startsWith('+') && el.value.replace(/\D/g, '').length <= 3);
@@ -330,7 +332,8 @@
     const tell = () => {
       if (!shown || anchor !== el) return;
       const own = section.fields.find((f) => f.el === el).token;
-      post({ k: 'focus', f: anchorTo((data) => fill(el, data)), c: section.card ? 'card' : 'address', t: own, v: tokens, x: box.x, y: box.y, w: box.w, h: box.h });
+      announced = anchorTo((data) => fill(el, data));
+      post({ k: 'focus', f: announced, c: section.card ? 'card' : 'address', t: own, v: tokens, x: box.x, y: box.y, w: box.w, h: box.h });
     };
     // Cadre d'un autre site : la page qui le contient doit d'abord savoir
     // qu'il a le focus, pour donner sa place.

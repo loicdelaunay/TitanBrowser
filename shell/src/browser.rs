@@ -44,6 +44,8 @@ mod web_apps;
 mod reader;
 mod translate;
 mod mcp_settings;
+mod forms_page;
+mod forms_ui;
 mod passwords_page;
 mod passwords_ui;
 
@@ -817,6 +819,8 @@ pub struct Browser {
     translate: translate::TranslateState,
     /// Mots de passe : liste, propositions et page de gestion.
     passwords: passwords_ui::PasswordsState,
+    /// Adresses et cartes : liste, propositions et page de gestion.
+    forms: forms_ui::FormsState,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1165,6 +1169,7 @@ impl Browser {
             reader: Default::default(),
             translate: translate::TranslateState::default(),
             passwords: passwords_ui::PasswordsState::default(),
+            forms: forms_ui::FormsState::default(),
             _subscriptions: subscriptions.into_iter().chain([user_agent_subscription]).collect(),
         };
         this._subscriptions.extend(Self::sync_subscriptions(window, cx));
@@ -2154,6 +2159,7 @@ impl Browser {
                 self.sleep_on_load_state(id, state);
                 self.translate_on_load_state(id, state);
                 self.passwords_on_load(id, state, window, cx);
+                self.forms_on_load(id, state, window, cx);
                 if let Some(index) = self.index_of(id) {
                     self.tabs[index].loading = state != LoadState::Complete;
                     if state == LoadState::Started {
@@ -2183,6 +2189,10 @@ impl Browser {
             // Jamais redessiné ici : seul un panneau ouvert ou fermé le demande.
             EngineMsg::PasswordMessage { id, source, body } => {
                 self.on_password_message(id, &source, &body, window, cx);
+                return;
+            },
+            EngineMsg::FormMessage { id, page, source, frame, body } => {
+                self.on_form_message(id, &page, &source, frame, &body, window, cx);
                 return;
             },
             EngineMsg::TabOpened { id, opener, background } => {
@@ -2611,6 +2621,10 @@ impl Browser {
             InternalPage::Updates | InternalPage::Downloads | InternalPage::SyncedTabs => Ok(()),
             InternalPage::Passwords => {
                 self.refresh_passwords_page();
+                Ok(())
+            },
+            InternalPage::Autofill => {
+                self.refresh_forms_page();
                 Ok(())
             },
             InternalPage::Extensions => {
@@ -3493,6 +3507,7 @@ impl Browser {
         self.confirm_clear_history = false;
         self.leave_passwords_page(cx);
         self.close_password_popup(cx);
+        self.leave_forms(cx);
         self.notice = None;
         self.close_overlay(cx);
         self.close_suggestions(cx);

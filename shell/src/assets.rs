@@ -63,6 +63,7 @@ icons! {
     ContentCut => "content_cut",
     ContentPaste => "content_paste",
     Contrast => "contrast",
+    CreditCard => "credit_card",
     DarkMode => "dark_mode",
     Database => "database",
     Delete => "delete",

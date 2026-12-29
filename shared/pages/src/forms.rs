@@ -207,11 +207,14 @@ pub struct Submission {
     pub sure: bool,
 }
 
-/// Message du script des pages.
+/// Message du script des pages. (Lu et consommé un par un : la place que prend
+/// un envoi n'importe pas.)
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum PageMessage {
     Focus(Focus),
-    Blur,
+    /// Le champ annoncé sous ce numéro n'a plus le focus.
+    Blur(u32),
     /// La page a défilé sous un cadre d'un autre site qui a le focus.
     Moved,
     /// Carte saisie dans un cadre d'un autre site, qui ne voit pas l'envoi.
@@ -263,6 +266,11 @@ struct RawFocus {
 }
 
 #[derive(Deserialize)]
+struct RawBlur {
+    f: u32,
+}
+
+#[derive(Deserialize)]
 struct RawSubmit {
     s: bool,
     a: Option<Sent>,
@@ -282,7 +290,10 @@ pub fn parse(body: &str) -> Option<PageMessage> {
     }
     let kind: MessageKind = serde_json::from_str(body).ok()?;
     Some(match kind.k.as_ref() {
-        "blur" => PageMessage::Blur,
+        "blur" => {
+            let raw: RawBlur = serde_json::from_str(body).ok()?;
+            PageMessage::Blur(raw.f)
+        },
         "moved" => PageMessage::Moved,
         "gone" => PageMessage::Gone,
         "focus" => {
@@ -399,7 +410,8 @@ mod tests {
         assert_eq!((card.last4(), card.month, card.year, card.holder.expose()), ("4242", 4, 2030, "C ESSAI"));
         let draft = parse(r#"{"k":"draft","c":{"cc-exp":["04 / 30"]}}"#);
         assert_eq!(draft, Some(PageMessage::Draft(CardDraft { month: Some(4), year: Some(2030), ..CardDraft::default() })));
-        for (body, message) in [("blur", PageMessage::Blur), ("moved", PageMessage::Moved), ("gone", PageMessage::Gone)] {
+        assert_eq!(parse(r#"{"k":"blur","f":7}"#), Some(PageMessage::Blur(7)));
+        for (body, message) in [("moved", PageMessage::Moved), ("gone", PageMessage::Gone)] {
             assert_eq!(parse(&json!({ "k": body }).to_string()), Some(message));
         }
     }

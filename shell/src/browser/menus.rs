@@ -112,6 +112,9 @@ impl Browser {
             MenuItem::new("Mots de passe", |this, window, cx| this.show_page(InternalPage::Passwords, window, cx))
                 .icon(Icon::Key)
                 .into(),
+            MenuItem::new("Adresses et cartes", |this, window, cx| this.show_page(InternalPage::Autofill, window, cx))
+                .icon(Icon::CreditCard)
+                .into(),
             submenu(Submenu::Extensions, Icon::Extension),
             MenuEntry::Separator,
         ]);

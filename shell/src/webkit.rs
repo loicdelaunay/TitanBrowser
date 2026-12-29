@@ -27,6 +27,7 @@ mod delegates;
 mod downloads;
 mod external;
 mod extensions;
+mod forms;
 mod icons;
 mod notices;
 mod page_menu;
@@ -463,6 +464,8 @@ struct Page {
     keep_awake: bool,
     /// Identifiant de l'extension dont c'est une page (options, popup détaché).
     extension: Option<String>,
+    /// Messagerie des adresses et des cartes (pages web seulement).
+    forms: Option<Retained<forms::Handler>>,
 }
 
 struct State {
@@ -501,6 +504,8 @@ struct State {
     translator: Option<WebView>,
     /// Script du gestionnaire de mots de passe (vide : désactivé).
     password_script: String,
+    /// Script des adresses et des cartes (voir `forms`).
+    form_script: String,
     /// Icônes des sites (voir `icons`).
     icons: icons::Icons,
     /// Port du relais réseau de TitanFox (voir `proxy`).
@@ -585,6 +590,7 @@ impl WebKitEngine {
             addon_scripts: Vec::new(),
             translator: None,
             password_script: String::new(),
+            form_script: String::new(),
             icons: icons::Icons::default(),
             relay,
             notices: notices::Notices::default(),
@@ -902,6 +908,8 @@ impl State {
             },
             ShellMsg::SetAddons { scripts, live } => self.set_addons(scripts, &live),
             ShellMsg::SetPasswordManager { enabled, capture } => self.set_password_manager(enabled, capture),
+            ShellMsg::SetFormFiller { addresses, cards, capture } => self.set_form_filler(addresses, cards, capture),
+            ShellMsg::FillForm { id, page, origin, frame, field, values } => self.fill_form(id, &page, &origin, frame, field, &values),
             ShellMsg::FillPassword { id, origin, field, username, password } => {
                 self.fill_password(id, &origin, field, username.as_deref(), password.as_ref());
             },
@@ -1156,8 +1164,8 @@ impl State {
 
     fn addon_user_scripts(&self, mtm: MainThreadMarker) -> Vec<Retained<WKUserScript>> {
         let notices = self.notice_script() + "\n" + titanfox_pages::geolocation::SCRIPT;
-        let passwords = Some(&self.password_script).filter(|script| !script.is_empty());
-        std::iter::once(&notices).chain(passwords).chain(&self.addon_scripts).map(|source| user_script(&NSString::from_str(source), false, mtm)).collect()
+        let fillers = [&self.password_script, &self.form_script].into_iter().filter(|script| !script.is_empty());
+        std::iter::once(&notices).chain(fillers).chain(&self.addon_scripts).map(|source| user_script(&NSString::from_str(source), false, mtm)).collect()
     }
 
     /// Addons changés : leurs scripts sont remplacés pour les prochains
@@ -1407,6 +1415,7 @@ impl State {
             // SAFETY: idem.
             unsafe { controller.addUserScript(script) };
         }
+        let forms = extension.is_none().then(|| forms::attach(&webview, &controller, &shared, id, mtm));
         // Règles du bloqueur avant le premier chargement.
         shared.attach_rules(id, controller);
         if let Some(dark) = self.dark_scheme {
@@ -1431,6 +1440,7 @@ impl State {
                 muted: false,
                 keep_awake: false,
                 extension,
+                forms,
             },
         );
         self.new_pages.push(id);
