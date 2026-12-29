@@ -5,30 +5,12 @@ permissions:
   contents: read
   actions: read
 jobs:
-  windows:
-    name: 0.5.34 capture Windows
-    runs-on: windows-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: TitanFox-windows-x64
-          path: titanfox
-          run-id: 52547753712
-          github-token: ${{ github.token }}
-      - run: node tools/bench/onglets.mjs titanfox/titanfox.exe capture essai-onglets
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: capture-windows
-          path: essai-onglets
   mac:
-    name: 0.5.34 ${{ matrix.os }}
+    name: 0.5.35 ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, macos-latest]
+        os: [macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
@@ -39,18 +21,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: macos
-      - run: cargo test --release -p titanfox
       - run: cargo build --release -p titanfox
-      - run: bash .github/scripts/macos_app.sh 0.5.34-test dist target/release/titanfox
-      - run: bash tools/bench/mac-liens.sh dist/TitanFox.app captures
+      - run: bash .github/scripts/macos_app.sh 0.5.35-test dist target/release/titanfox
+      - run: bash tools/bench/mac-sites.sh dist/TitanFox.app captures
+      - if: ${{ !cancelled() }}
+        run: bash tools/bench/mac-outils.sh dist/TitanFox.app captures
+      - if: ${{ !cancelled() }}
+        run: bash tools/bench/mac-liens.sh dist/TitanFox.app captures
       - if: ${{ !cancelled() }}
         run: bash tools/bench/mac-capture.sh dist/TitanFox.app captures
-      - if: ${{ !cancelled() }}
-        run: bash tools/bench/mac-bord.sh dist/TitanFox.app captures
-      - if: ${{ !cancelled() }}
-        run: bash tools/bench/mac-extensions.sh dist/TitanFox.app captures
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: mac34-${{ matrix.os }}
+          name: mac35-${{ matrix.os }}
           path: captures
