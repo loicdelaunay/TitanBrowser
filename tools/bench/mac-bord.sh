@@ -219,6 +219,7 @@ call shortcut '{"name":"fullscreen"}' > /dev/null
 wait_for 10 covers; check $? "F11 prend aussi la place du Dock ($(state))"
 call shortcut '{"name":"fullscreen"}' > /dev/null
 wait_for 10 above_dock; check $? "et la rend ($(state))"
+sleep 1; wait_for 4 level -gt; check $? "après F11, elle est de nouveau devant la barre des menus ($("$profile/menus" niveau))"
 sleep 1
 press 58 20
 left() { [ "$(state | cut -d' ' -f1)" = false ]; }

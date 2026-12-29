@@ -761,7 +761,6 @@ mod mac_dock {
 #[cfg(target_os = "macos")]
 mod mac_screen {
     use std::cell::RefCell;
-    use std::collections::HashSet;
     use std::time::{Duration, Instant};
 
     use block2::RcBlock;
@@ -776,7 +775,7 @@ mod mac_screen {
     use objc2_foundation::{NSArray, NSDictionary, NSNotificationCenter, NSNumber, NSPoint, NSRect, NSString, NSUserDefaults};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-    use super::{Battery, Notch, SystemWindow, Window, system_overlay};
+    use super::{Battery, Notch, SystemWindow, Usual, Window, system_overlay};
 
     fn native_view(window: &Window) -> Option<Retained<NSView>> {
         let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw() else { return None };
@@ -863,8 +862,7 @@ mod mac_screen {
         window: Option<Retained<NSWindow>>,
         yielding: bool,
         running: bool,
-        /// Fenêtres du système déjà là : elles ne comptent pas.
-        usual: Option<HashSet<i64>>,
+        usual: Usual,
         dock: Option<Dock>,
         overlay: bool,
         round: u32,
@@ -1378,21 +1376,34 @@ struct SystemWindow {
     dock: bool,
 }
 
+/// Ce qui est à l'écran d'habitude, et ne compte donc pas.
+#[derive(Default)]
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+struct Usual {
+    others: Option<std::collections::HashSet<i64>>,
+    /// Fenêtres du Dock quand rien n'est ouvert. Par leur nombre : caché
+    /// (plein écran) puis remontré, il en change.
+    docks: usize,
+}
+
 /// Quelque chose du système vient-il de s'ouvrir sous la barre des menus
 /// (recherche, ⌘Tab, Mission Control, lanceur d'une autre application) ?
-/// `usual` : ce qui était déjà là, comme le Dock lui-même.
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
-fn system_overlay(windows: &[SystemWindow], usual: &mut Option<std::collections::HashSet<i64>>) -> bool {
+fn system_overlay(windows: &[SystemWindow], usual: &mut Usual) -> bool {
     const DOCK: i64 = 20;
     const MENU_BAR: i64 = 24;
-    // Le Dock laisse au niveau 18 un fond après Mission Control ; en dessous
-    // de 8, ce sont des fenêtres flottantes ordinaires.
-    let counts = |window: &&SystemWindow| if window.dock { window.layer == DOCK } else { (8..MENU_BAR).contains(&window.layer) };
-    let now: std::collections::HashSet<i64> = windows.iter().filter(counts).map(|window| window.id).collect();
-    let usual = usual.get_or_insert_with(|| now.clone());
+    // Le Dock laisse au niveau 18 un fond après Mission Control.
+    let docks = windows.iter().filter(|window| window.dock && window.layer == DOCK).count();
+    if docks > 0 && (usual.docks == 0 || docks < usual.docks) {
+        usual.docks = docks;
+    }
+    // En dessous de 8, ce sont des fenêtres flottantes ordinaires.
+    let others: std::collections::HashSet<i64> =
+        windows.iter().filter(|window| !window.dock && (8..MENU_BAR).contains(&window.layer)).map(|window| window.id).collect();
+    let known = usual.others.get_or_insert_with(|| others.clone());
     // Refermé, il comptera la prochaine fois.
-    usual.retain(|id| now.contains(id));
-    now.iter().any(|id| !usual.contains(id))
+    known.retain(|id| others.contains(id));
+    docks > usual.docks || others.iter().any(|id| !known.contains(id))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1582,7 +1593,7 @@ mod tests {
     fn search_and_app_switcher_are_noticed() {
         let window = |id, layer, dock| SystemWindow { id, layer, dock };
         let calm = [window(1, 20, true), window(2, 24, false), window(3, 25, false), window(4, 0, false)];
-        let mut usual = None;
+        let mut usual = Usual::default();
         let mut opened = |extra: &[SystemWindow]| system_overlay(&[&calm, extra].concat(), &mut usual);
         assert!(!opened(&[]));
         assert!(opened(&[window(9, 23, false)]), "recherche");
@@ -1591,11 +1602,17 @@ mod tests {
         assert!(!opened(&[window(11, 18, true)]), "fond laissé par Mission Control");
         assert!(!opened(&[window(12, 3, false), window(13, 25, false)]), "vidéo flottante, icône de la barre");
         // Présent dès le départ : ne compte qu'une fois refermé puis rouvert.
-        let mut usual = None;
+        let mut usual = Usual::default();
         let busy = [window(1, 20, true), window(9, 23, false)];
         assert!(!system_overlay(&busy, &mut usual));
         assert!(!system_overlay(&busy[..1], &mut usual));
         assert!(system_overlay(&busy, &mut usual));
+        // Sortie d'un plein écran : le Dock revient, avec une autre fenêtre.
+        let mut usual = Usual::default();
+        assert!(!system_overlay(&[], &mut usual));
+        assert!(!system_overlay(&[window(30, 20, true)], &mut usual));
+        assert!(!system_overlay(&[window(31, 20, true)], &mut usual));
+        assert!(system_overlay(&[window(31, 20, true), window(32, 20, true)], &mut usual));
     }
 
     #[test]
