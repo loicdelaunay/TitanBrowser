@@ -14,6 +14,16 @@ Des profils séparés pour le travail et le personnel, le DNS sécurisé, les vi
 - Mac : les **notifications des sites** (messageries, agenda…) s'affichent dans le centre de notifications, avec votre accord, tant que leur onglet est ouvert.
 - Mac : un **certificat non reconnu** (box, NAS, serveur personnel) n'est plus une impasse. TitanFox explique le risque et permet de continuer, pour 30 jours et pour ce certificat seulement.
 - Mac : les sites peuvent demander votre **position**, avec votre accord.
+- **Adresses et cartes bancaires** (Windows et Mac) : TitanFox propose de les enregistrer, puis de les remplir d'un clic. Les cartes, seulement sur les sites sécurisés et après confirmation par Windows Hello, Touch ID ou le mot de passe du Mac ; le cryptogramme n'est jamais gardé. Chez un prestataire (Stripe, Adyen…), la liste nomme le site qui recevra la carte. Tout se gère dans la page « Adresses et cartes ».
+- **Scripts utilisateur** (`.user.js`, Greasemonkey et Tampermonkey) : TitanFox montre l'auteur, les sites visés et les permissions avant d'installer. Depuis un fichier sur ordinateur, depuis un lien ou un fichier sur Android.
+
+### Android
+- **Mots de passe** : TitanFox propose de les enregistrer après une connexion et les remplit au toucher. Ils sont chiffrés par le téléphone, visibles après déverrouillage, et synchronisables avec les ordinateurs sous Windows (à activer sur chaque appareil). Si Google ou une autre application s'en occupe déjà, TitanFox demande une fois qui doit le faire.
+- **Capturer la page**, dans le menu ⋮ : toute la page, la page visible ou un élément. L'image est copiée, à enregistrer ou à partager.
+- **Notifications des sites**, avec votre accord, tant que leur onglet est ouvert.
+
+### Corrections
+- **Addons** : leur code reste cantonné aux sites qu'ils annoncent, et une page ne peut plus parler à leur place.
 
 ## 0.5.34 — 2026-12-29
 
