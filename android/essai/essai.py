@@ -241,7 +241,18 @@ def tap(text):
     adb("shell", "input", "tap", str(node[1]), str(node[2]))
 
 
+def fill(field, text):
+    """Écrit dans un champ, une fois qu'il a le clavier : plus tôt, les lettres se perdent."""
+    tap_exact(field)
+    time.sleep(2)
+    adb("shell", "input", "text", text)
+    time.sleep(1)
+
+
 def open_url(url):
+    # Le renvoi se perd quand adb se reconnecte.
+    if url.startswith(SECURE):
+        adb("reverse", "tcp:8123", "tcp:8123")
     adb("shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", url, "-p", PACKAGE)
 
 
@@ -263,10 +274,8 @@ def password_protected_site():
     shot("identifiants")
     for password in ("faux", "terrier"):
         # Les champs, pas les messages qui en parlent.
-        tap_exact("Identifiant")
-        adb("shell", "input", "text", "renard")
-        tap_exact("Mot de passe")
-        adb("shell", "input", "text", password)
+        fill("Identifiant", "renard")
+        fill("Mot de passe", password)
         tap("Se connecter")
         if password == "faux":
             wait("mot de passe refusé")
@@ -365,10 +374,8 @@ def password_saved_then_filled():
         open_url(f"{SECURE}/connexion?choisi")
         seen = wait("Compte du terrier")
     assert not find("TitanFox · localhost", seen), "liste ouverte sans avoir touché le champ"
-    tap("Compte du terrier")
-    adb("shell", "input", "text", "renard")
-    tap("Code du terrier")
-    adb("shell", "input", "text", "terrier")
+    fill("Compte du terrier", "renard")
+    fill("Code du terrier", "terrier")
     wait("renard avec 7 signes", 15)
     tap_exact("Entrer")
     wait("Bienvenue au terrier")
@@ -683,7 +690,7 @@ def main():
     adb("reverse", "tcp:8123", "tcp:8123")
     adb("logcat", "-c", check=False)
     if os.environ.get("ETAPE"):
-        sys.exit(1 if run((globals()[os.environ["ETAPE"]],)) else 0)
+        sys.exit(1 if run([globals()[name] for name in os.environ["ETAPE"].split(",")]) else 0)
     install_addon()
     optimize_steps = ()
     if SYNC:
