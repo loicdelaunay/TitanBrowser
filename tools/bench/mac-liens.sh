@@ -188,6 +188,8 @@ import Foundation
 func press(_ code: CGKeyCode, _ text: [UniChar] = []) {
     for down in [true, false] {
         let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)!
+        // Sans quoi une touche ⌘ d'avant compterait encore : ⌘Tab au lieu de Tab.
+        event.flags = []
         if !text.isEmpty { event.keyboardSetUnicodeString(stringLength: text.count, unicodeString: text) }
         event.post(tap: .cghidEventTap)
         usleep(25_000)
