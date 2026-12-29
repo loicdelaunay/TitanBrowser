@@ -5,37 +5,34 @@ permissions:
   contents: read
   actions: read
 jobs:
-  mac:
-    name: 0.5.35 ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-26, macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+  telephone:
+    name: Téléphone
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
         with:
-          fetch-depth: 0
-      - run: rustup show
-      - uses: Swatinem/rust-cache@v2
+          name: TitanFox-android-debug
+          path: apk
+          run-id: 52582335369
+          github-token: ${{ github.token }}
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        env:
+          ETAPE: declined,password_protected_site,password_saved_then_filled,page_captured,site_notification
         with:
-          key: macos
-      - run: cargo build --release -p titanfox
-      - run: bash .github/scripts/macos_app.sh 0.5.35-test dist target/release/titanfox
-      - run: bash tools/bench/mac-sites.sh dist/TitanFox.app captures
-      - if: ${{ !cancelled() }}
-        run: bash tools/bench/mac-outils.sh dist/TitanFox.app captures
-      - if: ${{ !cancelled() }}
-        run: bash tools/bench/mac-liens.sh dist/TitanFox.app captures
-      - if: ${{ !cancelled() }}
-        run: bash tools/bench/mac-capture.sh dist/TitanFox.app captures
-      - if: ${{ !cancelled() }}
-        run: bash tools/bench/mac-bord.sh dist/TitanFox.app captures
-      - if: ${{ !cancelled() }}
-        run: bash tools/bench/mac-extensions.sh dist/TitanFox.app captures
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          disable-animations: true
+          script: python3 android/essai/essai.py "$(find apk -name '*.apk' | head -1)" essai-android
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: mac35-${{ matrix.os }}
-          path: captures
+          name: essai-android
+          path: essai-android
