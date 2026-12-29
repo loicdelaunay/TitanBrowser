@@ -28,8 +28,8 @@ use crate::theme::{Theme, Typography, ic, sp};
 use crate::ui::{filled_button, icon, text_button};
 
 const TICK: Duration = Duration::from_secs(10);
-/// La batterie change lentement : relue une fois sur six.
-const BATTERY_TICKS: u32 = 6;
+/// La batterie change lentement : relue une fois sur trois.
+const BATTERY_TICKS: u32 = 3;
 /// Marge des bords : les coins de l'écran sont arrondis.
 const MARGIN: f32 = 12.;
 /// Fermer, réduire, quitter le mode : trois pastilles et leur marge.
@@ -274,7 +274,8 @@ impl Browser {
     /// Heure et batterie ; largeur fixe, déduite de la barre.
     fn edge_status_width(&self) -> Pixels {
         let leaf = if self.power_saving.is_some() { 20. } else { 0. };
-        sp(leaf + if self.edge.battery.is_some() { 112. } else { 48. })
+        let bolt = if self.edge.battery.is_some_and(|battery| battery.charging) { 14. } else { 0. };
+        sp(leaf + bolt + if self.edge.battery.is_some() { 112. } else { 48. })
     }
 
     /// Une feuille y dit l'économie d'énergie : verte quand TitanFox économise,
@@ -284,6 +285,7 @@ impl Browser {
         let color = theme.on_surface_variant;
         let low_power = self.power_saving == Some(PowerSaving::EnergySaver);
         let saving = self.memory_saver_active();
+        let green: gpui::Hsla = gpui::rgb(0x34A853).into();
         let leaf = self.power_saving.map(|reason| {
             let reason = match reason {
                 PowerSaving::Battery => "Sur batterie",
@@ -301,7 +303,7 @@ impl Browser {
                 .items_center()
                 .cursor_pointer()
                 .tooltip(crate::ui::tooltip(tip))
-                .child(icon(Icon::EnergySavingsLeaf, px(15.), if saving { gpui::rgb(0x34A853).into() } else { color }))
+                .child(icon(Icon::EnergySavingsLeaf, px(15.), if saving { green } else { color }))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.settings_category = super::settings_page::PERFORMANCE_CATEGORY;
                     this.show_page(InternalPage::Settings, window, cx);
@@ -309,11 +311,13 @@ impl Browser {
         });
         let battery = self.edge.battery.map(|battery| {
             let level = f32::from(battery.percent) / 100.;
-            let fill = if low_power { gpui::rgb(0xF5B800).into() } else if battery.charging { theme.primary } else if battery.percent <= 15 { theme.error } else { color };
+            let fill = if low_power { gpui::rgb(0xF5B800).into() } else if battery.charging { green } else if battery.percent <= 15 { theme.error } else { color };
             div()
                 .flex()
                 .items_center()
                 .gap(sp(5.))
+                // Branché : un éclair, comme dans macOS.
+                .children(battery.charging.then(|| icon(Icon::Bolt, px(14.), green).mx(px(-2.))))
                 .child(
                     div()
                         .flex()
@@ -347,10 +351,13 @@ impl Browser {
             .child(self.edge.clock.clone())
     }
 
-    /// La barre du haut, coupée par l'encoche.
+    /// La barre du haut, coupée par l'encoche. Avec la barre unique, adresse
+    /// d'un côté et onglets de l'autre ; sinon, seulement les onglets, et la
+    /// barre d'adresse suit sur sa ligne.
     pub(super) fn render_edge_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let theme = Theme::get(cx);
         let vertical = self.settings().tab_layout == TabLayout::Vertical;
+        let unified = self.settings().tabs_in_toolbar;
         let tabs_first = !vertical && self.settings().tabs_side == TabsSide::Left;
         let room = window.viewport_size().width;
         let status_width = self.edge_status_width();
@@ -365,6 +372,9 @@ impl Browser {
                 let tools = self.render_toolbar(Some(room - px(2. * MARGIN + LIGHTS) - status_width), window, cx);
                 return row.child(tools).child(status);
             }
+            if !unified {
+                return row.child(self.render_tab_list(true, window, cx)).child(status);
+            }
             let room = (room - px(2. * MARGIN + LIGHTS) - status_width).max(px(1.));
             return self.merged_halves(row, px(MARGIN + LIGHTS), room, window, cx).child(status);
         };
@@ -376,6 +386,10 @@ impl Browser {
         if vertical {
             let tools = self.render_toolbar(Some(px(left)), window, cx);
             return row.child(half(left).child(tools)).child(gap).child(half(right)).child(status);
+        }
+        if !unified {
+            let (before, after) = self.render_tabs_around(px(left), px(right), window, cx);
+            return row.child(before).child(gap).child(after).child(status);
         }
         let tools = self.render_toolbar(Some(px(if tabs_first { right } else { left })), window, cx);
         let tabs = self.render_tab_list(true, window, cx);
@@ -422,10 +436,10 @@ impl Browser {
         let text = if dock {
             "Caché, la page gagne toute sa place. Gardé, vos applications restent à portée de clic et TitanFox s'arrête à son bord."
         } else if notch(window).is_some() {
-            "TitanFox peut occuper tout l'écran, autour de l'encoche : l'adresse d'un côté, les onglets de l'autre. \
-             La page gagne la hauteur de la barre des menus et d'une ligne d'onglets."
+            "TitanFox peut occuper tout l'écran, autour de l'encoche : vos onglets prennent la place de la barre des menus. \
+             Avec la barre unique (Réglages › Onglets), l'adresse les y rejoint et la page gagne encore une ligne."
         } else {
-            "TitanFox peut occuper tout l'écran, avec l'adresse et les onglets sur une seule ligne, à la place de la barre des menus."
+            "TitanFox peut occuper tout l'écran : vos onglets prennent la place de la barre des menus."
         };
         let (title, note) = if dock {
             ("Et le Dock ?", "Se change à tout moment dans Réglages › Onglets.")

@@ -5,16 +5,24 @@ import android.content.ClipboardManager
 import android.content.Intent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.loicdelaunay.titanfox.AppModel
 import io.github.loicdelaunay.titanfox.R
 import io.github.loicdelaunay.titanfox.browser.LinkMenu
+import io.github.loicdelaunay.titanfox.browser.LoginPrompt
 
 /** Dialogues du navigateur : liens, autorisations, envoi à un appareil, session. */
 @Composable
@@ -38,6 +46,7 @@ fun Dialogs(model: AppModel, ui: UiState) {
             text = {
                 Column {
                     Text("Ce site veut utiliser ${prompt.what}.")
+                    prompt.note?.let { Text(it, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     if (prompt.canRemember) {
                         Row(Modifier.fillMaxWidth().clickable { remember = !remember }.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = remember, onCheckedChange = { remember = it })
@@ -62,6 +71,9 @@ fun Dialogs(model: AppModel, ui: UiState) {
             },
         )
     }
+
+    // Avec son onglet : elle passerait sinon pour la question d'une autre page.
+    browser.loginPrompt?.takeIf { it.tab == browser.active?.id }?.let { LoginDialog(it, browser::answerLogin) { browser.askLogin(null) } }
 
     ui.sendUrl?.let { url ->
         val sync by model.sync.state.collectAsState()
@@ -115,6 +127,38 @@ fun Dialogs(model: AppModel, ui: UiState) {
             dismissButton = { TextButton(onClick = { ui.saveSessionDialog = false }) { Text("Annuler") } },
         )
     }
+}
+
+/** Identifiant et mot de passe demandés par un site protégé (« htaccess »). */
+@Composable
+fun LoginDialog(prompt: LoginPrompt, onAnswer: (String, String) -> Unit, onCancel: () -> Unit) {
+    var user by remember(prompt) { mutableStateOf("") }
+    var password by remember(prompt) { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(prompt) { focus.requestFocus() }
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text("Connexion à ${prompt.server}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (prompt.refused) Text("Identifiant ou mot de passe refusé.", color = MaterialTheme.colorScheme.error)
+                if (prompt.realm.isNotEmpty()) Text("Le site indique : « ${prompt.realm} »")
+                if (!prompt.secure) Text("Connexion non chiffrée : le mot de passe peut être lu sur le réseau.")
+                OutlinedTextField(
+                    user, { user = it }, Modifier.fillMaxWidth().focusRequester(focus), label = { Text("Identifiant") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next),
+                )
+                OutlinedTextField(
+                    password, { password = it }, Modifier.fillMaxWidth(), label = { Text("Mot de passe") }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Go),
+                    keyboardActions = KeyboardActions(onGo = { onAnswer(user, password) }),
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = { onAnswer(user, password) }) { Text("Se connecter") } },
+        dismissButton = { TextButton(onClick = onCancel) { Text("Annuler") } },
+    )
 }
 
 /** Action du menu d'appui long ; `section` : premier élément d'un nouveau groupe (trait avant). */

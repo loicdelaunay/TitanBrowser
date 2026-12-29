@@ -22,6 +22,7 @@ bindgen = ["uniffi/cli"]
 titanfox-core = { path = "../core" }
 titanfox-pages = { path = "../pages" }
 titanfox-addons = { path = "../addons" }
+titanfox-passwords = { path = "../passwords" }
 titanfox-ipc = { path = "../ipc" }
 titanfox-downloads = { path = "../downloads" }
 titanfox-optimize = { path = "../optimize" }
@@ -33,3 +34,4 @@ material-colors = "0.5"
 psl = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+zeroize = "1"

@@ -2,6 +2,7 @@
 //! chaque bloc une section « Avancé » repliable.
 
 use gpui::{AnyElement, ClickEvent, Context, Div, Hsla, SharedString, Stateful, Window, div, prelude::*, px, rgb};
+use titanfox_ipc::Shortcut;
 
 use super::{Browser, EngineState, UpdateStatus};
 use crate::assets::Icon;
@@ -9,7 +10,7 @@ use crate::omnibox::InternalPage;
 use crate::platform::{self, GpuPreference};
 use crate::settings::{
     AddressBarWidth, BarVisibility, DarkModeMode, DarkModeSettings, EngineKind, FILTER_CATALOG,
-    FingerprintLevel, SearchEngine, SiteDarkMode, TabLayout, TabsSide, TrackingLevel, valid_filter_list_url,
+    FingerprintLevel, SiteDarkMode, TabLayout, TabsSide, TrackingLevel, valid_filter_list_url,
 };
 use crate::theme::{
     ColorSource, Contrast, Density, SEED_PRESETS, Theme, ThemeMode, ThemeStyle, Typography, shape,
@@ -23,6 +24,8 @@ pub(super) const BOOKMARKS_CATEGORY: usize = 7;
 const ADDONS_CATEGORY: usize = 11;
 pub(super) const PERFORMANCE_CATEGORY: usize = 13;
 pub(super) const SYNC_CATEGORY: usize = 14;
+pub(super) const PROFILES_CATEGORY: usize = 15;
+pub(super) const SHORTCUTS_CATEGORY: usize = 18;
 
 /// Un réglage : libellé, description et commande.
 pub(super) struct Row {
@@ -166,7 +169,6 @@ impl Browser {
 
     fn categories(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Category> {
         let theme = Theme::get(cx);
-        let settings = self.settings().clone();
         vec![
             Category { title: "Apparence", icon: Icon::Palette, blocks: vec![self.appearance_block(&theme, cx)] },
             Category { title: "Onglets", icon: Icon::Tab, blocks: vec![self.tabs_block(&theme, cx)] },
@@ -179,44 +181,7 @@ impl Browser {
             Category {
                 title: "Recherche",
                 icon: Icon::Search,
-                blocks: vec![{
-                    let pick = Self::setter(cx, |this, engine: SearchEngine, _, cx| {
-                        this.update_settings(cx, |settings| settings.search_engine = engine);
-                    });
-                    let mut engines = div().flex().flex_wrap().gap(px(8.));
-                    for (index, (engine, label)) in SearchEngine::ALL.iter().copied().enumerate() {
-                        let pick = pick.clone();
-                        engines = engines.child(
-                            chip(("search-engine", index), label, settings.search_engine == engine, &theme)
-                                .on_click(move |_, window, cx| pick(engine, window, cx)),
-                        );
-                    }
-                    Block {
-                        id: "search",
-                        title: "Recherche",
-                        rows: vec![
-                            Row::new("Moteur de recherche", "Utilisé depuis la barre d'adresse.")
-                                .keywords("duckduckgo qwant google bing brave")
-                                .wide(engines),
-                            Row::new(
-                                "Suggestions de recherche",
-                                "Le moteur de recherche propose des requêtes pendant la frappe (la saisie lui est envoyée).",
-                            )
-                            .keywords("autocompletion suggestion")
-                            .control(switch("search-suggestions", settings.search_suggestions, &theme).on_click(cx.listener(
-                                |this, _: &ClickEvent, _, cx| this.update_settings(cx, |s| s.search_suggestions = !s.search_suggestions),
-                            ))),
-                        ],
-                        advanced: vec![Row::new(
-                            "Compléter l'adresse pendant la frappe",
-                            "« you » devient « youtube.com » si vous avez déjà visité ce site.",
-                        )
-                        .keywords("autocompletion inline")
-                        .control(switch("inline-autocomplete", settings.inline_autocomplete, &theme).on_click(cx.listener(
-                            |this, _: &ClickEvent, _, cx| this.update_settings(cx, |s| s.inline_autocomplete = !s.inline_autocomplete),
-                        )))],
-                    }
-                }],
+                blocks: vec![self.search_block(&theme, cx)],
             },
             Category {
                 title: "Confidentialité",
@@ -225,7 +190,9 @@ impl Browser {
                     self.privacy_shields_block(&theme, window, cx),
                     self.blocker_block(&theme, cx),
                     self.permissions_block(&theme, cx),
+                    self.network_block(&theme, cx),
                     self.passwords_block(&theme, cx),
+                    self.forms_block(&theme, cx),
                 ],
             },
             Category {
@@ -253,8 +220,10 @@ impl Browser {
                 ],
             },
             Category { title: "Synchronisation", icon: Icon::Cloud, blocks: self.sync_blocks(&theme, window, cx) },
+            Category { title: "Profils", icon: Icon::AccountCircle, blocks: vec![self.profiles_block(&theme, cx)] },
             Category { title: "Mises à jour", icon: Icon::Update, blocks: vec![self.updates_block(&theme, window, cx)] },
             Category { title: "Développeurs", icon: Icon::Code, blocks: self.developer_blocks(&theme, cx) },
+            Category { title: "Raccourcis", icon: Icon::Keyboard, blocks: self.shortcut_blocks(&theme, cx) },
             Category { title: "À propos", icon: Icon::Info, blocks: vec![self.about_block(&theme, cx)] },
         ]
     }
@@ -456,8 +425,8 @@ impl Browser {
                 super::edge::supported().then(|| {
                     Row::new(
                         "Bord à bord",
-                        "Tout l'écran pour TitanFox, à la place de la barre des menus : l'adresse et les onglets de part et d'autre de \
-                         l'encoche, l'heure et la batterie à droite (⌃⌘E).",
+                        "Tout l'écran pour TitanFox : les onglets prennent la place de la barre des menus, autour de l'encoche, avec \
+                         l'heure et la batterie (⌃⌘E). L'adresse les y rejoint avec la disposition « Barre unique ».",
                     )
                     .keywords("encoche notch plein ecran hauteur barre des menus dock mac")
                     .control(switch("edge-to-edge", settings.edge_to_edge, theme).on_click(cx.listener(
@@ -714,7 +683,7 @@ impl Browser {
             id: "navigation",
             title: "Défilement et affichage des pages",
             rows: vec![
-                Row::new("Zoom par défaut", "Taille des pages sans zoom propre. Ctrl+molette, Ctrl+plus et Ctrl+moins zooment la page.")
+                Row::new("Zoom par défaut", "Taille des pages sans zoom propre. Ctrl+molette zoome aussi la page.")
                     .keywords("zoom taille agrandir texte")
                     .wide(default_zoom),
                 Row::new(
@@ -1731,12 +1700,14 @@ impl Browser {
                         })
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.with_store(|store| store.set_permission(&toggle_origin, &toggle_kind, !allow, super::now()));
+                            this.send_notice_decisions();
                             cx.notify();
                         })),
                     )
                     .child(text_button(("permission-remove", index), "Retirer", theme.on_surface_variant).on_click(cx.listener(
                         move |this, _: &ClickEvent, _, cx| {
                             this.with_store(|store| store.remove_permission(&origin, &kind));
+                            this.send_notice_decisions();
                             cx.notify();
                         },
                     ))),
@@ -1795,7 +1766,7 @@ impl Browser {
             id: "bookmarks-bar",
             title: "Barre de favoris",
             rows: vec![
-                Row::new("Afficher la barre de favoris", "Sous la barre d'adresse (Ctrl+Maj+B).").keywords("barre favoris toolbar").wide(visibility),
+                Row::new("Afficher la barre de favoris", self.with_keys("Sous la barre d'adresse", Shortcut::ToggleBookmarksBar) + ".").keywords("barre favoris toolbar").wide(visibility),
                 Row::new("Afficher les noms", "Sinon, seules les icônes des sites apparaissent.").keywords("icone label nom").control(
                     switch("bar-labels", settings.bookmarks_bar_labels, theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.update_settings(cx, |s| s.bookmarks_bar_labels = !s.bookmarks_bar_labels)
@@ -2040,6 +2011,11 @@ impl Browser {
                 )),
             )
         };
+        // Un seul TitanFox démarre avec le système : celui du profil principal.
+        if !crate::profiles::is_main() {
+            let row = Row::new("Lancer en arrière-plan", "Se règle dans le profil principal.").keywords("demarrage rapide fond");
+            return Block { id: "startup", title: "Démarrage et navigateur par défaut", rows: vec![default_row, row], advanced: vec![] };
+        }
         let mut rows = vec![
             default_row,
             Row::new(
@@ -2053,7 +2029,7 @@ impl Browser {
         ];
         if enabled {
             rows.push(
-                Row::new("Quitter complètement", "Arrête TitanFox jusqu'au prochain démarrage (Ctrl+Maj+Q).")
+                Row::new("Quitter complètement", self.with_keys("Arrête TitanFox jusqu'au prochain démarrage", Shortcut::Quit) + ".")
                     .keywords("fermer arreter")
                     .control(text_button("quit-app", "Quitter", theme.error).on_click(cx.listener(|this, _, _, cx| this.quit(cx)))),
             );
@@ -2228,6 +2204,16 @@ impl Browser {
                 .keywords("lazy loading images medias vitesse chargement")
                 .control(switch("perf-lazy-media", perf.lazy_media, theme).on_click(cx.listener(|this, _, _, cx| {
                     this.update_settings(cx, |s| s.performance.lazy_media = !s.performance.lazy_media);
+                    this.send_performance_settings();
+                }))),
+                Row::new(
+                    "Bouton « Image dans l'image »",
+                    "Au survol d'une vidéo, un bouton la détache dans une petite fenêtre qui reste devant les autres. \
+                     Aussi dans le menu ⋮ › Page et outils.",
+                )
+                .keywords("pip video picture detacher fenetre flottante")
+                .control(switch("perf-pip", perf.pip_button, theme).on_click(cx.listener(|this, _, _, cx| {
+                    this.update_settings(cx, |s| s.performance.pip_button = !s.performance.pip_button);
                     this.send_performance_settings();
                 }))),
                 Row::new(

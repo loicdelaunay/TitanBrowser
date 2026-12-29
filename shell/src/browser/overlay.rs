@@ -101,6 +101,12 @@ impl MenuItem {
         self
     }
 
+    /// Raccourci de la table commune, s'il y en a un.
+    pub fn keys(mut self, keys: Option<String>) -> Self {
+        self.shortcut = keys.map(Into::into);
+        self
+    }
+
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
@@ -146,6 +152,7 @@ pub(super) enum Submenu {
     Extensions,
     Page,
     View,
+    Profiles,
 }
 
 /// Ce qu'affiche le panneau ouvert.
@@ -194,6 +201,8 @@ pub(super) enum OverlayKind {
     Translate,
     /// Nom et dossier d'un favori, à son ajout ou pour le modifier.
     BookmarkEditor,
+    /// Vitesse ou voix de la lecture à voix haute.
+    Aloud(super::aloud::AloudMenu),
 }
 
 /// Famille de panneau : un second clic sur le bouton qui l'a ouvert le ferme.
@@ -208,6 +217,7 @@ pub(super) enum Tag {
     Other,
     Translate,
     BookmarkEditor,
+    Aloud,
 }
 
 impl OverlayKind {
@@ -221,6 +231,7 @@ impl OverlayKind {
             Self::Windows => Tag::Windows,
             Self::Translate => Tag::Translate,
             Self::BookmarkEditor => Tag::BookmarkEditor,
+            Self::Aloud(_) => Tag::Aloud,
             _ => Tag::Other,
         }
     }
@@ -234,6 +245,8 @@ pub(super) struct PageMenu {
     /// Point du clic, en pixels physiques dans la zone de page.
     pub x: i32,
     pub y: i32,
+    /// Sous-menu « Capturer la page » affiché.
+    pub capture: bool,
 }
 
 pub(super) struct SelectPopup {
@@ -309,10 +322,15 @@ impl Browser {
             self.update_toast_rect.get(),
             self.hover_card_rect.get(),
             self.popup_notice_rect.get(),
+            self.page_capture.rect.get(),
+            self.toast.rect.get(),
+            self.aloud.rect.get(),
             self.edge.prompt_rect.get(),
             self.split_gap(),
             self.passwords.popup_rect.get(),
             self.passwords.prompt_rect.get(),
+            self.forms.popup_rect.get(),
+            self.forms.prompt_rect.get(),
         ]
         .into_iter()
         .flatten()
@@ -404,6 +422,7 @@ impl Browser {
             OverlayKind::BarBackground => self.bar_menu(),
             OverlayKind::Folder { path, root } => self.folder_menu(&path.clone(), &root.clone()),
             OverlayKind::Overflow { from } => self.overflow_menu(*from),
+            OverlayKind::Page(menu) if menu.capture => self.capture_menu(menu.tab),
             OverlayKind::Page(menu) => {
                 let (tab, items, link, image, x, y) =
                     (menu.tab, menu.items.clone(), menu.link_url.clone(), menu.image_url.clone(), menu.x, menu.y);
@@ -414,6 +433,7 @@ impl Browser {
             OverlayKind::Windows => self.windows_menu(window, cx),
             OverlayKind::ExtensionItem(id) => self.extension_item_menu(id.clone()),
             OverlayKind::SidePanelItem(id) => self.side_panel_item_menu(*id),
+            OverlayKind::Aloud(menu) => self.aloud_menu(*menu),
             OverlayKind::AppWindow { confirm } => {
                 let (confirm, position) = (*confirm, overlay.position);
                 self.app_window_menu(confirm, position)

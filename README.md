@@ -158,7 +158,7 @@ De petits modules propres à TitanFox, à installer depuis *Réglages › Addons
 | [**Twitch**](addons/twitch/README.md) | Points de chaîne récupérés, emotes 7TV, BTTV et FFZ, chat réglable, son des publicités coupé |
 | [**GitHub**](addons/github/README.md) | État des compilations dans l'onglet, gros fichiers repliés, pages larges |
 
-Écrire le sien prend quelques lignes : [guide](addons/README.md), et [référence à donner à une IA](addons/README-IA.md). Les **extensions du Chrome Web Store** s'installent aussi (Bitwarden, uBlock Origin Lite…), sous Windows et sur Mac.
+Écrire le sien prend quelques lignes : [guide](addons/README.md), et [référence à donner à une IA](addons/README-IA.md). Les **extensions du Chrome Web Store** s'installent aussi (Bitwarden, uBlock Origin Lite…), sous Windows et sur Mac ; les **scripts utilisateur** de Greasemonkey et Tampermonkey, partout.
 
 <sub>Captures prises sur des pages d'essai. Le téléchargement demande yt-dlp et ffmpeg, que TitanFox installe à la première utilisation, sur ordinateur. Ne téléchargez que ce que vous avez le droit de garder.</sub>
 
@@ -215,6 +215,7 @@ De petits modules propres à TitanFox, à installer depuis *Réglages › Addons
 - **Traduction sur votre ordinateur**, vers le français ou une cinquantaine d'autres langues. Le moteur et les modèles sont ceux de Firefox, téléchargés une fois (environ 25 Mo par langue) : le texte des pages ne part nulle part.
 - **Mode lecture** (F9) : l'article seul, thème, police et largeur au choix, lecture à voix haute, impression, et « toujours » pour un site.
 - **Deux pages côte à côte** : la séparation se glisse, les pages s'inversent, la paire revient au lancement suivant.
+- **Adresses et cartes bancaires** : dans le même coffre chiffré, proposées au clic dans les formulaires (cartes en https seulement, après confirmation par le système) ; le cryptogramme n'est jamais enregistré. Pas encore synchronisées.
 - **Mots de passe** : coffre chiffré, clé gardée par Windows ou le Trousseau du Mac, remplissage au clic seulement, import depuis Chrome, Edge, Firefox et Bitwarden. Si une extension comme Bitwarden est active, TitanFox lui laisse la place.
 
 > **Ailleurs** : ces quatre fonctions existent partout. Pour traduire, Chrome, Edge et Brave envoient le texte à des serveurs ; Firefox et TitanFox le font sur place.
@@ -249,6 +250,8 @@ De petits modules propres à TitanFox, à installer depuis *Réglages › Addons
 - **Pliables** : une disposition par posture, avec des réglages distincts en navigation privée.
 - **À portée de pouce** : adresse et onglets en bas, à gauche ou à droite.
 - **Comme sur ordinateur** : même bloqueur, même mode sombre, mêmes addons, torrents et synchronisation.
+- **Mots de passe** : enregistrés avec votre accord, remplis au toucher, chiffrés par le téléphone et, si vous le voulez, partagés avec vos ordinateurs.
+- **Capturer la page** entière, visible, ou un seul élément ; **notifications des sites**, tant que leur onglet est ouvert ; **scripts utilisateur** (`.user.js`).
 - **Mode lecture**, par article ou pour tout un site.
 
 <sub>Écrans des tests de l'application : les pages y sont fictives. Android 12 et plus.</sub>
@@ -263,12 +266,15 @@ De petits modules propres à TitanFox, à installer depuis *Réglages › Addons
 | | |
 |---|---|
 | **Onglets** | Croix au survol seulement · son coupé par onglet · « Ne jamais mettre en veille » · onglets rouverts au démarrage, fenêtre par fenêtre · molette et flèches quand ils débordent |
+| **Profils** | Travail, personnel… chacun ses connexions, favoris, mots de passe et réglages, dans ses propres fenêtres, avec une pastille de couleur |
 | **Fenêtres** | Taille et position retrouvées · plein écran avec barres au survol · navigation privée dans un dossier jetable |
-| **Pages** | Zoom retenu par site · recherche dans la page · lecteur PDF et impression · « Cette page a planté », avec sa cause |
+| **Pages** | Capture de la page entière, visible ou d'un élément · enregistrement en un seul fichier · vidéo dans une fenêtre flottante · liste de lecture · lecture à voix haute · zoom retenu par site · recherche dans la page · lecteur PDF et impression · « Cette page a planté », avec sa cause |
 | **Apparence** | Clair, sombre ou système · couleur au choix ou celle de Windows · quatre densités · largeur de la barre d'adresse · favoris avec ou sans noms |
-| **Compatibilité** | Navigateur annoncé aux sites : Chrome, Edge, Firefox, Safari ou le vôtre · connexions Google, Apple et Microsoft dans une vraie fenêtre · clés d'accès |
+| **Compatibilité** | Navigateur annoncé aux sites : Chrome, Edge, Firefox, Safari ou le vôtre · connexions Google, Apple et Microsoft dans une vraie fenêtre · clés d'accès (Windows et Android) · certificats de votre box ou de votre NAS, acceptés un par un |
 | **Mémoire** | Onglets inactifs suspendus, puis déchargés si la mémoire manque, jamais avec un formulaire en cours · économie automatique sur batterie |
-| **Autorisations** | Caméra, micro et position par site · oubli en un clic · fenêtres autorisées par site |
+| **Réseau** | DNS chiffré : Cloudflare, Quad9, FDN, AdGuard, Google ou le vôtre · proxy HTTP ou SOCKS 5, avec exceptions |
+| **Clavier et recherche** | Raccourcis à votre goût · moteurs de recherche ajoutés, appelés d'un mot-clé |
+| **Autorisations** | Caméra, micro, position et notifications par site · oubli en un clic · fenêtres autorisées par site |
 | **Reprise** | Favoris de Chrome, Edge, Brave, Firefox, Opera et Vivaldi |
 | **Mises à jour** | Cherchées toutes les heures, annoncées avec leurs nouveautés, installées au redémarrage |
 | **Curieux** | Moteur Servo, écrit en Rust, à essayer d'un clic · pilotage par une IA avec les outils de Chrome DevTools MCP, une clé par assistant, sur ce PC ou le réseau local (coupé par défaut) |

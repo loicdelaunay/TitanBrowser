@@ -1,0 +1,26 @@
+<!doctype html><meta charset="utf-8"><title>Capture</title>
+<style>
+html{scroll-behavior:smooth}body{margin:0;height:3000px;position:relative}
+.bande{position:absolute;left:0;width:100%;height:100px}
+#barre{position:fixed;z-index:1;top:0;left:0;width:100%;height:40px;background:#000}
+#carte{position:absolute;left:120px;top:1850px;width:200px;height:120px;background:#fff}
+#longue{position:absolute;left:420px;top:900px;width:60px;height:1500px;background:#000}
+</style><div id="barre"></div>
+<script>
+// Trente bandes : la couleur dit le numéro, modulo huit (un bit par canal).
+for (let i = 0; i < 30; i++) {
+  const bande = document.createElement('div');
+  bande.className = 'bande';
+  bande.style.cssText = `top:${i * 100}px;background:rgb(${[1, 2, 4].map((bit) => (i & bit ? 230 : 40))})`;
+  document.body.append(bande);
+}
+for (const id of ['carte', 'longue']) document.body.append(Object.assign(document.createElement('div'), { id }));
+// Clic au milieu d'un élément, comme le ferait la souris.
+function choisir(id) {
+  const zone = document.getElementById(id);
+  zone.scrollIntoView({ block: 'center', behavior: 'instant' });
+  const r = zone.getBoundingClientRect();
+  const x = r.left + r.width / 2, y = Math.min(Math.max(r.top + r.height / 2, 60), innerHeight - 100);
+  document.elementFromPoint(x, y).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+}
+</script>

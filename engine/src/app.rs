@@ -187,6 +187,7 @@ pub struct Engine {
     /// Scripts injectés dans toutes les pages (correctifs de compatibilité).
     user_content: Rc<UserContentManager>,
     svg_fix: RefCell<Option<Rc<UserScript>>>,
+    keymap: RefCell<titanfox_ipc::shortcuts::Keymap>,
     /// Commande de page en attente d'une réponse du shell (menu, liste…).
     pending_control: RefCell<Option<(EmbedderControlId, PendingControl)>>,
     /// Demandes d'autorisation en attente de la réponse de l'utilisateur.
@@ -284,6 +285,7 @@ impl Engine {
             scroll_point: Cell::new(WebViewPoint::Device(DevicePoint::new(0.0, 0.0))),
             user_content,
             svg_fix: RefCell::default(),
+            keymap: RefCell::new(titanfox_ipc::shortcuts::keymap(&Default::default(), cfg!(target_os = "macos"))),
             pending_control: RefCell::default(),
             permissions: RefCell::default(),
             next_request: Cell::new(1),
@@ -573,6 +575,7 @@ impl Engine {
                 }
             },
             ShellMsg::SetCompatFixes { svg_colors } => self.set_svg_fix(svg_colors),
+            ShellMsg::SetShortcuts { keys } => *self.keymap.borrow_mut() = keys,
             ShellMsg::SetNetworkCapture { id } => self.options.borrow_mut().network_capture = id,
             // Servo ne connaît pas le protocole DevTools de Chromium : le
             // serveur MCP passe par du JavaScript.
@@ -580,6 +583,9 @@ impl Engine {
                 self.outbox.send(&EngineMsg::CdpResult { request, result: Err("Servo ne connaît pas le protocole DevTools".into()) });
             },
             ShellMsg::CdpWatch { .. } => {},
+            ShellMsg::SaveArchive { request, .. } => {
+                self.outbox.send(&EngineMsg::EvalResult { request, result: Err("archive propre à WebKit".into()) });
+            },
             // Les addons, seuls à en avoir besoin, n'existent pas avec Servo.
             ShellMsg::ReadCookies { request, .. } => {
                 self.outbox.send(&EngineMsg::Cookies { request, result: Err("indisponible avec le moteur Servo".into()) });
@@ -618,6 +624,10 @@ impl Engine {
             | ShellMsg::TranslatorJob { .. }
             // Gestionnaire de mots de passe : WebView du système seulement.
             | ShellMsg::SetPasswordManager { .. }
+            | ShellMsg::SetFormFiller { .. }
+            | ShellMsg::FillForm { .. }
+            | ShellMsg::SetNotificationDecisions { .. }
+            | ShellMsg::ForgetCertificate { .. }
             | ShellMsg::FillPassword { .. } => {},
             // Pas d'extensions avec Servo : leurs réglages ne peuvent pas être lus.
             ShellMsg::ExtensionSettings { folder, .. } => {
@@ -853,7 +863,8 @@ impl Engine {
             },
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => {
                 let modifiers = self.modifiers.get();
-                if let Some(shortcut) = input::shortcut(&event, modifiers) {
+                let shortcut = input::shortcut(&event, modifiers, &self.keymap.borrow());
+                if let Some(shortcut) = shortcut {
                     self.shortcut(shortcut);
                 } else if let Some(webview) = self.active_webview() {
                     webview.notify_input_event(InputEvent::Keyboard(input::keyboard_event(

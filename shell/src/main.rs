@@ -18,11 +18,16 @@ mod instance;
 mod keys;
 mod logging;
 mod mcp;
+mod network;
 mod omnibox;
 mod passwords;
 mod platform;
 mod profile;
+mod profiles;
+mod search_engines;
 mod settings;
+#[cfg(any(target_os = "macos", test))]
+mod site_certificates;
 #[cfg(any(target_os = "macos", test))]
 mod site_icon;
 mod store;
@@ -74,13 +79,14 @@ fn main() {
         force_update::run(parent);
         return;
     }
-    let profile = Profile::detect();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let profile = profiles::choose(&args);
     // Lancé par un assistant : pont vers le serveur MCP, sans fenêtre.
     if std::env::args().nth(1).as_deref() == Some("--mcp") {
         mcp::run_stdio(&profile.data_dir);
         return;
     }
-    let request = Request::from_args(std::env::args().skip(1));
+    let request = Request::from_args(args);
 
     // TitanFox tourne déjà (peut-être en arrière-plan) : il prend la demande.
     if instance::forward(&profile.data_dir, &request) {
@@ -94,6 +100,7 @@ fn main() {
     {
         let settings = settings::SettingsFile::load(&profile.data_dir).settings;
         webview_folders::prepare(&profile.data_dir, browser::gpu_name(settings.gpu), settings.smooth_scrolling);
+        network::start(&settings.network);
     }
     if let Some(dir) = profile::exe_dir() {
         update::cleanup(&dir);
@@ -101,8 +108,9 @@ fn main() {
         // aucune autre instance ne tourne (voir `forward`), ses fichiers
         // peuvent prendre la place des anciens, puis la nouvelle version
         // est relancée avec les mêmes arguments.
-        if let Some(dir) = update::self_update_dir(profile.portable) {
-            let staging = profile.data_dir.join(update::STAGING_DIR);
+        // Un autre profil ouvert se sert des fichiers à remplacer : au prochain lancement.
+        if let Some(dir) = update::self_update_dir(profile.portable).filter(|_| profiles::others_running().is_empty()) {
+            let staging = profiles::base_dir().join(update::STAGING_DIR);
             match update::apply_staged(&staging, &dir, &update::Version::current()) {
                 Ok(Some(version)) => {
                     log::info!("mise à jour {version} installée au démarrage");
@@ -132,15 +140,16 @@ fn main() {
         // Téléchargements : l'état est dans le profil, ceux qui tournaient reprennent.
         let downloads = titanfox_downloads::Manager::new(profile.data_dir.join("downloads"), platform::downloads_dir());
         cx.set_global(Downloads(downloads));
-        configure_downloads(&settings::SettingsFile::load(&profile.data_dir).settings, cx);
+        let settings = settings::SettingsFile::load(&profile.data_dir).settings;
+        configure_downloads(&settings, cx);
         // Synchronisation : un seul service pour toutes les fenêtres.
         sync::hub::init(&profile, cx);
         mcp::init(&profile.data_dir, cx);
         cx.set_global(AppProfile(profile));
-        cx.bind_keys(text_input::key_bindings(cx));
+        // Avant les menus de macOS, qui affichent leurs raccourcis.
+        keys::install(&settings.shortcuts, cx);
         #[cfg(target_os = "macos")]
         set_mac_menus(cx);
-        cx.bind_keys(browser::key_bindings(cx));
         // Thème provisoire : la fenêtre installe celui des réglages en s'ouvrant.
         cx.set_global(Theme::new(ThemeSpec {
             seed: BASELINE_SEED,
@@ -199,7 +208,6 @@ gpui::actions!(titanfox, [Quit]);
 fn set_mac_menus(cx: &mut App) {
     use gpui::{Menu, MenuItem, OsAction};
     cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
-    cx.bind_keys([gpui::KeyBinding::new("cmd-q", Quit, None)]);
     cx.set_menus(vec![
         Menu { name: "TitanFox".into(), items: vec![MenuItem::action("Quitter TitanFox", Quit)], disabled: false },
         Menu {
@@ -296,6 +304,12 @@ pub fn open_detached_transfer(
 fn handle_request(request: Request, cx: &mut App) {
     if let Some(id) = request.app {
         open_app_window(id, cx);
+        return;
+    }
+    // Passage d'un profil à l'autre : sa fenêtre revient, sans en ouvrir une de plus.
+    if request.focus && let Some(window) = main_window(cx) {
+        let _ = window.update(cx, |browser, window, cx| browser.reveal(Vec::new(), window, cx));
+        cx.activate(true);
         return;
     }
     // Fenêtres du navigateur visibles (principale ou autres).
@@ -488,5 +502,5 @@ pub fn open_app_window(id: i64, cx: &mut App) {
 
 /// Ouvre une adresse dans la fenêtre principale (depuis une application web).
 pub fn open_in_main_window(url: String, cx: &mut App) {
-    cx.defer(move |cx| handle_request(Request { urls: vec![url], app: None, background: false }, cx));
+    cx.defer(move |cx| handle_request(Request { urls: vec![url], ..Request::default() }, cx));
 }

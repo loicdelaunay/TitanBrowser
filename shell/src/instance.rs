@@ -26,16 +26,21 @@ pub struct Request {
     pub app: Option<i64>,
     /// Démarrage avec le système : rester caché.
     pub background: bool,
+    /// Ramener la fenêtre existante (changement de profil).
+    #[serde(default)]
+    pub focus: bool,
 }
 
 impl Request {
-    /// Lit la ligne de commande : `--background`, `--app=<id>`, puis des
-    /// adresses. Les options inconnues sont ignorées.
+    /// Lit la ligne de commande : `--background`, `--focus`, `--app=<id>`, puis
+    /// des adresses. Les options inconnues sont ignorées.
     pub fn from_args(args: impl IntoIterator<Item = String>) -> Self {
         let mut request = Self::default();
         for arg in args {
             if arg == "--background" {
                 request.background = true;
+            } else if arg == "--focus" {
+                request.focus = true;
             } else if let Some(id) = arg.strip_prefix("--app=") {
                 request.app = id.parse().ok();
             } else if !arg.starts_with("--") && !arg.trim().is_empty() {
@@ -173,7 +178,7 @@ mod tests {
     fn requests_reach_the_first_instance() {
         let dir = std::env::temp_dir().join(format!("titanfox-test-instance-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let request = Request { urls: vec!["https://a.test/".into()], app: None, background: false };
+        let request = Request { urls: vec!["https://a.test/".into()], app: None, background: false, focus: false };
 
         assert!(!forward(&dir, &request), "aucune instance");
         let mut requests = listen(&dir).unwrap();

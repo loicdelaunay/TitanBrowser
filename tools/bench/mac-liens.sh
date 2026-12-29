@@ -11,7 +11,7 @@ mkdir -p "$out"
 data="$HOME/Library/Application Support/TitanFox"
 if [ -e "$data" ]; then echo "profil déjà présent dans $data : essai annulé"; exit 1; fi
 mkdir -p "$data"
-echo '{"mcp_enabled": true, "mcp_notice": false, "check_updates": false, "addons_auto_update": false, "background_prompt_done": true, "restore_session": false}' > "$data/settings.json"
+echo '{"mcp_enabled": true, "mcp_notice": false, "check_updates": false, "addons_auto_update": false, "background_prompt_done": true, "edge_prompt_done": true, "restore_session": false}' > "$data/settings.json"
 
 site="$(mktemp -d)"
 for page in froid chaud fichier; do echo "<!doctype html><meta charset=utf-8><title>Page $page</title><h1>Page $page</h1>" > "$site/$page.html"; done
@@ -34,6 +34,7 @@ echo "<!doctype html><title>Rouge</title><link rel=icon href=/rouge.svg><h1>Roug
 echo "<!doctype html><title>Vert</title><script>document.cookie = 'session=ouverte; path=/'</script><link rel='shortcut icon' type=image/svg+xml href=/titanfox-reserve.svg><h1>Vert" > "$site/vert.html"
 echo "<!doctype html><title>Bleu</title><link rel=icon href=/rouge.svg><h1>Bleu</h1><script>setTimeout(() => { document.querySelector('link').href = \"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'%3E%3Crect width='8' height='8' fill='%230000ff'/%3E%3C/svg%3E\" }, 2000)</script>" > "$site/bleu.html"
 cat > "$site/serveur.py" <<'PYTHON'
+import base64
 import http.server
 class Site(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
@@ -41,6 +42,23 @@ class Site(http.server.SimpleHTTPRequestHandler):
             body = b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'><rect width='8' height='8' fill='#00ff00'/></svg>"
             self.send_response(200)
             self.send_header("Content-Type", "image/svg+xml")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            return self.wfile.write(body)
+        if self.path.startswith("/prive"):
+            known = "Basic " + base64.b64encode("renard:terrier é".encode()).decode()
+            if self.headers.get("Authorization") != known:
+                body = b"<!doctype html><title>Refus</title>refus"
+                self.send_response(401)
+                self.send_header("WWW-Authenticate", 'Basic realm="Terrier", charset="UTF-8"')
+            elif self.path == "/prive.csv":
+                body = b"prive"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Disposition", 'attachment; filename="titanfox-prive.csv"')
+            else:
+                body = b"<!doctype html><title>Prive ouvert</title>ouvert"
+                self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             return self.wfile.write(body)
@@ -163,7 +181,43 @@ echo "icône : $(icon)"
 sleep 1
 screencapture -x "$out/icones.png"
 
+# Site protégé par mot de passe (« htaccess ») : vraies frappes de clavier.
+cat > "$site/taper.swift" <<'SWIFT'
+import CoreGraphics
+import Foundation
+func press(_ code: CGKeyCode, _ text: [UniChar] = []) {
+    for down in [true, false] {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)!
+        // Sans quoi une touche ⌘ d'avant compterait encore : ⌘Tab au lieu de Tab.
+        event.flags = []
+        if !text.isEmpty { event.keyboardSetUnicodeString(stringLength: text.count, unicodeString: text) }
+        event.post(tap: .cghidEventTap)
+        usleep(25_000)
+    }
+}
+// Identifiant, tabulation, mot de passe, Entrée.
+for letter in CommandLine.arguments[1].utf16 { press(0, [letter]) }
+usleep(300_000)
+press(48)
+usleep(300_000)
+for letter in CommandLine.arguments[2].utf16 { press(0, [letter]) }
+usleep(300_000)
+press(36)
+// Le programme s'arrête : la dernière frappe doit d'abord être remise.
+usleep(500_000)
+SWIFT
+swiftc "$site/taper.swift" -o "$site/taper"
+open -a "$app" "$base/prive.html"
+sleep 4; screencapture -x "$out/identifiants.png"
+"$site/taper" renard faux
+sleep 3; screencapture -x "$out/identifiants-refuses.png"
+if shown "Prive ouvert"; then check "un mauvais mot de passe est refusé" 1; else check "un mauvais mot de passe est refusé" 0; fi
+"$site/taper" renard "terrier é"
+wait_for 20 shown "Prive ouvert"; check "le site protégé s'ouvre avec le bon" $?
+open -a "$app" "$base/prive.csv"
+
 holds() { [ "$(cat "$HOME/Downloads/$1" 2> /dev/null)" = "$2" ]; }
+wait_for 20 holds titanfox-prive.csv prive; check "un fichier du site protégé se télécharge" $?
 open -a "$app" "$base/export.html"
 wait_for 20 holds titanfox-export.json fabrique; check "un fichier fabriqué par la page est enregistré" $?
 open -a "$app" "$base/reserve.html"
@@ -172,7 +226,7 @@ open -a "$app" "$base/formulaire.html"
 wait_for 20 holds titanfox-reponse.csv mois=mars; check "la réponse à un formulaire est enregistrée" $?
 sleep 1
 screencapture -x "$out/telechargements.png"
-rm -f "$HOME/Downloads/"titanfox-export*.json "$HOME/Downloads/"titanfox-reserve*.bin "$HOME/Downloads/"titanfox-reponse*.csv
+rm -f "$HOME/Downloads/"titanfox-export*.json "$HOME/Downloads/"titanfox-reserve*.bin "$HOME/Downloads/"titanfox-reponse*.csv "$HOME/Downloads/"titanfox-prive*.csv
 
 pkill -x titanfox
 rm -rf "$helper"

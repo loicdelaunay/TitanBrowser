@@ -360,7 +360,7 @@ impl Browser {
         if raw_url.is_empty() {
             return;
         }
-        let Some(Destination::Url(url)) = omnibox::resolve(&raw_url, self.settings().search_engine) else {
+        let Some(Destination::Url(url)) = omnibox::resolve(&raw_url, &self.settings().engines()) else {
             return;
         };
         let raw_title = self.home.shortcut_title_input.read(cx).text().trim().to_owned();

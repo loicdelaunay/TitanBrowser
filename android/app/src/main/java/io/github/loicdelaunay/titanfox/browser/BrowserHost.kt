@@ -15,6 +15,11 @@ interface BrowserHost {
     fun chooseFiles(params: WebChromeClient.FileChooserParams, callback: ValueCallback<Array<Uri>>): Boolean
     /** Autorisations Android à obtenir avant d'accorder une demande de la page. */
     fun requestAndroidPermissions(permissions: Array<String>, onResult: (Boolean) -> Unit)
+    /**
+     * Demande de déverrouiller l'appareil (empreinte, visage ou code) avant de
+     * montrer un mot de passe. Sans verrouillage d'écran, rien n'est demandé.
+     */
+    fun unlock(reason: String, onResult: (Boolean) -> Unit) = onResult(false)
     /** Ouvre une autre application ; faux si aucune ne sait le faire. */
     fun openExternal(intent: Intent): Boolean
 }
@@ -34,8 +39,16 @@ class PermissionPrompt(
     val what: String,
     val androidPermissions: Array<String>,
     val canRemember: Boolean = false,
+    /** Ce qu'il faut savoir avant de répondre. */
+    val note: String? = null,
     val onResult: (allow: Boolean, remember: Boolean) -> Unit,
 )
+
+/**
+ * Identifiants demandés par le serveur `server` (protection HTTP, « htaccess ») ;
+ * `realm` : ce que le site en dit ; `refused` : les précédents ne vont pas.
+ */
+class LoginPrompt(val tab: Long, val server: String, val realm: String, val refused: Boolean, val secure: Boolean, val onResult: (user: String, password: String) -> Unit, val onCancel: () -> Unit)
 
 /** Téléchargement à confirmer : nom proposé, puis dossier choisi. */
 data class DownloadPrompt(val url: String, val name: String, val referrer: String?, val cookies: String?, val userAgent: String?)

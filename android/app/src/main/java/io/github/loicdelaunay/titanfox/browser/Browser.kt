@@ -73,6 +73,26 @@ class Browser(
     var find by mutableStateOf<FindState?>(null)
     var linkMenu by mutableStateOf<LinkMenu?>(null)
     var permissionPrompt by mutableStateOf<PermissionPrompt?>(null)
+    var loginPrompt by mutableStateOf<LoginPrompt?>(null)
+        private set
+
+    /** Une question à la fois : la précédente, sans réponse, est annulée. */
+    fun askLogin(prompt: LoginPrompt?) {
+        val previous = loginPrompt
+        loginPrompt = prompt
+        previous?.onCancel()
+    }
+
+    /** L'onglet quitte la page qui demandait : la question n'a plus d'objet. */
+    private fun forgetLogin(tab: Tab) {
+        if (loginPrompt?.tab == tab.id) askLogin(null)
+    }
+
+    fun answerLogin(user: String, password: String) {
+        val prompt = loginPrompt ?: return
+        loginPrompt = null
+        prompt.onResult(user, password)
+    }
 
     /** Messages brefs (barre en bas de l'écran). */
     val messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -99,16 +119,18 @@ class Browser(
      * types (« camera », « microphone », « geolocation », comme sur ordinateur),
      * sinon la question, mémorisée si l'utilisateur le veut (jamais en privé).
      */
-    fun askPermission(tab: Tab, origin: String, label: String, kinds: List<String>, what: String, android: Array<String>, done: (Boolean) -> Unit) {
+    fun askPermission(tab: Tab, origin: String, label: String, kinds: List<String>, what: String, android: Array<String>, note: String? = null, done: (Boolean) -> Unit) {
         scope.launch {
             val known = if (tab.incognito) emptyList() else kinds.map { storage.permission(origin, it) }
             val remembered = known.takeIf { it.isNotEmpty() && it.all { decision -> decision != null } }?.all { it == true }
             when (remembered) {
                 true -> host?.requestAndroidPermissions(android, done) ?: done(false)
                 false -> done(false)
-                null -> permissionPrompt = PermissionPrompt(label, what, android, canRemember = !tab.incognito) { allow, remember ->
-                    if (remember) scope.launch { kinds.forEach { storage.setPermission(origin, it, allow) } }
-                    done(allow)
+                null -> permissionPrompt = PermissionPrompt(label, what, android, canRemember = !tab.incognito, note = note) { allow, remember ->
+                    scope.launch {
+                        if (remember) kinds.forEach { storage.setPermission(origin, it, allow) }
+                        done(allow)
+                    }
                 }
             }
         }
@@ -119,6 +141,9 @@ class Browser(
 
     /** Bloqueur et script des pages (absent dans les tests). */
     var content: ContentFilter? = null
+
+    /** Gestionnaire de mots de passe (absent dans les tests). */
+    var passwords: io.github.loicdelaunay.titanfox.passwords.PasswordManager? = null
 
     /** Optimisation réseau (absente dans les tests). */
     var optimizer: NetworkOptimizer? = null
@@ -254,6 +279,12 @@ class Browser(
         pendingWindows.firstOrNull { it.webView === view }?.let { discardWindow(it, null) }
     }
 
+    /** Notifications des sites. */
+    val notifications = SiteNotifications(this, storage, scope)
+
+    /** « Capturer la page » : page entière, partie visible ou élément. */
+    val capture = PageCapture(this, scope)
+
     // --- Mes filtres et sélecteur d'éléments ------------------------------------
 
     /** Ajoute une règle à « Mes filtres » (réglages). */
@@ -275,6 +306,7 @@ class Browser(
      * choix demandé est accepté, et l'hôte est celui de l'onglet.
      */
     private fun onElementPicked(tab: Tab, selector: String) {
+        if (capture.onPicked(tab, selector)) return
         if (picking != tab.id) return
         picking = null
         val host = runCatching { android.net.Uri.parse(tab.url).host }.getOrNull()?.removePrefix("www.") ?: return
@@ -395,6 +427,9 @@ class Browser(
         }
         tabs.removeAt(index)
         destroyPage(tab)
+        passwords?.onTabClosed(tab)
+        capture.forget(tab)
+        notifications.onTabClosed(tab)
         pruneGroups()
         if (splitId == tab.id) splitId = null
         if (activeId == tab.id) {
@@ -433,12 +468,14 @@ class Browser(
     /** Ce qui a été tapé dans la barre d'adresse. */
     fun navigate(input: String, tab: Tab? = active) {
         val url = Address.resolve(input, settings().forTab(tab?.incognito == true).searchPrefix())
+        if (offerUserScript(tab, url)) return
         if (tab == null) newTab(url) else load(tab, url)
     }
 
     fun load(tab: Tab, url: String) {
         // Accueil depuis une page qui a échoué : rien d'utile à retrouver derrière.
         if (url == NEW_TAB_URL && tab.problem != null) destroyPage(tab)
+        forgetLogin(tab)
         tab.problem = null
         tab.pendingProblem = null
         tab.certificateAccepted = false
@@ -687,10 +724,13 @@ class Browser(
 
     private fun destroyPage(tab: Tab) {
         val view = tab.webView ?: return
+        forgetLogin(tab)
         tab.images.closeAll()
         tab.webView = null
         tab.scriptHandler = null
         tab.addonHandlers = emptyList()
+        tab.passwordHandler = null
+        tab.notificationHandler = null
         tab.autoplayHandler = null
         (view.parent as? ViewGroup)?.removeView(view)
         view.stopLoading()
@@ -712,7 +752,7 @@ class Browser(
      */
     private fun sleepExtraPages() {
         val keep = if (memorySaver) minOf(1, settings().backgroundLivePages) else settings().backgroundLivePages
-        val live = tabs.filter { it.webView != null && it.id != activeId && it.id != splitId && !hasOpenWindow(it) }
+        val live = tabs.filter { it.webView != null && it.id != activeId && it.id != splitId && !hasOpenWindow(it) && (memorySaver || !notifications.keepsAwake(it)) }
             .sortedByDescending { it.lastActive }
         live.drop(keep.coerceAtLeast(0)).forEach(::sleep)
     }
@@ -746,6 +786,11 @@ class Browser(
         if (tab.id == activeId || tab.id == splitId || tab !in tabs) return
         val view = tab.webView ?: return
         if (hasOpenWindow(tab)) {
+            scheduleSleep(tab)
+            return
+        }
+        // Site autorisé à prévenir : endormi, il se tairait. Pas en économie d'énergie.
+        if (!memorySaver && notifications.keepsAwake(tab)) {
             scheduleSleep(tab)
             return
         }
@@ -834,9 +879,14 @@ class Browser(
         }, tab.imageRetries, android.os.SystemClock.uptimeMillis() + 200)
     }
 
-    /** Message du script de la page (`window.ipc.postMessage`). */
-    internal fun onPageMessage(tab: Tab, message: String) {
+    /**
+     * Message du script de la page (`window.ipc.postMessage`) ; `origin` : origine
+     * de la page qui l'envoie, donnée par la WebView et non par la page.
+     */
+    internal fun onPageMessage(tab: Tab, message: String, origin: String) {
         when {
+            message.startsWith("__tf_notify:") -> notifications.onMessage(tab, origin, message)
+            message.startsWith("__tf_pw:") -> passwords?.onMessage(tab, origin, message)
             message.startsWith("__tf_theme_color:") -> {
                 val hex = message.removePrefix("__tf_theme_color:").removePrefix("#")
                 hex.toLongOrNull(16)?.takeIf { hex.length == 6 }?.let { tab.themeColor = (0xFF000000 or it).toInt() }
@@ -858,18 +908,67 @@ class Browser(
         val content = content ?: return
         tabs.forEach { tab ->
             val view = tab.webView ?: return@forEach
-            Pages.installScript(view, tab, content)
+            Pages.installScript(view, tab, content, this)
             val live = content.liveScript(tab.incognito)
             if (live.isNotEmpty()) view.evaluateJavascript(live, null)
             val addons = runCatching { content.addons?.liveScript(tab.incognito) }.getOrNull().orEmpty()
             if (addons.isNotEmpty()) view.evaluateJavascript(addons, null)
+            passwords?.let {
+                it.applyTo(view)
+                view.evaluateJavascript(it.liveScript(tab), null)
+            }
         }
+    }
+
+    /** Une décision sur les notifications a changé : les prochains documents la connaîtront dès leur début. */
+    internal fun updateNotificationScripts() = tabs.forEach { tab -> tab.webView?.let { Pages.installNotifications(it, tab, this) } }
+
+    private var passwordRole: io.github.loicdelaunay.titanfox.passwords.PasswordRole? = null
+
+    /** Retour à TitanFox : le gestionnaire choisi dans Android a pu changer entre-temps. */
+    fun refreshPasswordRole() {
+        val role = passwords?.role() ?: return
+        if (role == passwordRole) return
+        passwordRole = role
+        updatePageScripts()
     }
 
     // --- Addons -----------------------------------------------------------------------
 
     /** Réglage d'un addon changé depuis la page (addon, clé, valeur en JSON). */
     var saveAddonSetting: (String, String, String) -> Unit = { _, _, _ -> }
+
+    /** Script utilisateur (`.user.js`) à montrer avant de l'installer. */
+    var userScript by mutableStateOf<uniffi.titanfox_core_ffi.UserScriptDraft?>(null)
+
+    /** Augmente à chaque script installé : la liste des addons se relit. */
+    var addonsInstalled by mutableIntStateOf(0)
+
+    /**
+     * Adresse en `.user.js` : le script est proposé à l'installation au lieu
+     * d'être affiché ; vrai si TitanFox s'en occupe. Une page web qui finit
+     * pareil (GitHub) s'ouvre normalement.
+     */
+    internal fun offerUserScript(tab: Tab?, url: String): Boolean {
+        val addons = content?.addons ?: return false
+        if (tab?.scriptBypass == url || runCatching { uniffi.titanfox_core_ffi.isUserScriptUrl(url) }.getOrNull() != true) return false
+        addonWorkers.execute {
+            val result = runCatching { addons.downloadScript(url) }
+            main.post {
+                val draft = result.getOrNull()
+                when {
+                    draft != null -> userScript = draft
+                    result.isSuccess -> {
+                        val target = tab?.takeIf { it in tabs } ?: newTab()
+                        target.scriptBypass = url
+                        load(target, url)
+                    }
+                    else -> messages.tryEmit("Script refusé : ${(result.exceptionOrNull() as? uniffi.titanfox_core_ffi.CoreException.Failed)?.detail ?: "erreur inconnue."}")
+                }
+            }
+        }
+        return true
+    }
 
     /** Les demandes des addons peuvent attendre le réseau : hors du fil de l'interface. */
     private val addonWorkers by lazy { java.util.concurrent.Executors.newFixedThreadPool(3) }
@@ -976,7 +1075,8 @@ class Browser(
     // --- Défilement : barres masquées comme dans Chrome --------------------------
 
     internal fun onScroll(view: WebView, dy: Int, y: Int) {
-        if (view !== active?.webView || !settings().forTab(active?.incognito == true).hideBarsOnScroll) return
+        // Une capture fait défiler la page : la place de la page ne doit pas changer.
+        if (capture.running || view !== active?.webView || !settings().forTab(active?.incognito == true).hideBarsOnScroll) return
         when {
             y < 24 || dy < -18 -> barsHidden = false
             dy > 18 -> barsHidden = true
@@ -1020,6 +1120,7 @@ class Browser(
     /** Ouvre une adresse reçue (autre appareil, autre application). */
     /** Adresse ouverte par une autre application. */
     fun openFromApp(url: String) {
+        if (offerUserScript(null, url)) return
         openUrl(url).external = true
     }
 
@@ -1113,4 +1214,6 @@ interface BrowserStorage {
     /** Décision mémorisée (origine « https://exemple.fr », type « camera »…), null : demander. */
     suspend fun permission(origin: String, kind: String): Boolean? = null
     suspend fun setPermission(origin: String, kind: String, allow: Boolean) {}
+    /** Toutes les décisions mémorisées. */
+    suspend fun permissions(): List<uniffi.titanfox_core_ffi.SitePermissionRecord> = emptyList()
 }

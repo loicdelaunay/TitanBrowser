@@ -14,6 +14,7 @@
 //! - observateur de l'adresse : pages à une seule page (`pushState`).
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::ffi::c_void;
 use std::rc::Rc;
 
@@ -24,7 +25,8 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_clas
 use objc2_app_kit::NSEventModifierFlags;
 use objc2_foundation::{
     NSDictionary, NSError, NSKeyValueChangeKey, NSKeyValueObservingOptions, NSObjectNSKeyValueObserverRegistration,
-    NSObjectProtocol, NSString, NSURL, NSURLErrorCancelled, NSURLErrorFailingURLErrorKey, ns_string,
+    NSObjectProtocol, NSString, NSURL, NSURLAuthenticationChallenge, NSURLCredential, NSURLCredentialPersistence, NSURLErrorCancelled,
+    NSURLErrorFailingURLErrorKey, NSURLSessionAuthChallengeDisposition, ns_string,
 };
 use objc2_web_kit::{
     WKDownload, WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
@@ -33,6 +35,19 @@ use objc2_web_kit::{
 use titanfox_ipc::{DialogKind, EngineMsg, LoadState, TabId};
 
 use super::{Shared, later, page_url};
+
+thread_local! {
+    /// Serveurs qui ont demandé des identifiants (« hôte:port »).
+    static PROTECTED: RefCell<HashSet<String>> = RefCell::default();
+}
+
+/// Site protégé par mot de passe : TitanFox n'a pas les identifiants, ses
+/// fichiers sont téléchargés par la page.
+pub(super) fn is_protected(address: &str) -> bool {
+    let Ok(url) = url::Url::parse(address) else { return false };
+    let server = format!("{}:{}", url.host_str().unwrap_or_default(), url.port_or_known_default().unwrap_or_default());
+    PROTECTED.with_borrow(|known| known.contains(&server))
+}
 
 /// L'objet `inner` répond-il au message `selector` ?
 fn responds(inner: &AnyObject, selector: Sel) -> bool {
@@ -89,6 +104,47 @@ define_class!(
         #[unsafe(method(webView:navigationResponse:didBecomeDownload:))]
         fn response_became_download(&self, _webview: &WKWebView, _response: &WKNavigationResponse, download: &WKDownload) {
             super::downloads::follow(self.ivars().id, download, &self.ivars().shared.emit);
+        }
+
+        // Sans ce message, WebKit refuse toute demande d'identifiants : un site
+        // protégé par mot de passe (« htaccess ») n'affiche que son refus.
+        #[unsafe(method(webView:didReceiveAuthenticationChallenge:completionHandler:))]
+        fn did_receive_challenge(&self, webview: &WKWebView, challenge: &NSURLAuthenticationChallenge, handler: &ChallengeBlock) {
+            let space = challenge.protectionSpace();
+            let method = space.authenticationMethod().to_string();
+            if method == "NSURLAuthenticationMethodServerTrust"
+                && let Some(credential) = super::certificates::answer(&self.ivars().shared, &space)
+            {
+                handler.call((NSURLSessionAuthChallengeDisposition::UseCredential, Retained::as_ptr(&credential).cast_mut()));
+                return;
+            }
+            let host = space.host().to_string();
+            let page = url::Url::parse(&page_url(webview)).ok().and_then(|url| url.host_str().map(str::to_owned));
+            // Une image ou un cadre d'un autre site ne demande rien : la question
+            // passerait pour celle de la page. Certificats : décision de WebKit.
+            let ours = space.isProxy() || page.is_some_and(|page| page.trim_matches(['[', ']']).eq_ignore_ascii_case(host.trim_matches(['[', ']'])));
+            let known = ["HTTPBasic", "HTTPDigest", "NTLM", "Default"].iter().any(|name| method == format!("NSURLAuthenticationMethod{name}"));
+            if !known || !ours {
+                handler.call((NSURLSessionAuthChallengeDisposition::PerformDefaultHandling, std::ptr::null_mut()));
+                return;
+            }
+            let mut lines = Vec::new();
+            if challenge.previousFailureCount() > 0 {
+                lines.push("Identifiant ou mot de passe refusé.".to_owned());
+            }
+            if space.isProxy() {
+                lines.push("Le serveur mandataire (proxy) de votre réseau demande vos identifiants.".into());
+            }
+            if let Some(realm) = space.realm().map(|realm| realm.to_string()).filter(|realm| !realm.trim().is_empty()) {
+                lines.push(format!("Le site indique : « {} »", realm.trim().chars().take(200).collect::<String>()));
+            }
+            if !space.receivesCredentialSecurely() && !matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1") {
+                lines.push("Connexion non chiffrée : le mot de passe peut être lu sur le réseau.".into());
+            }
+            let port = space.port();
+            PROTECTED.with_borrow_mut(|known| known.insert(format!("{host}:{port}")));
+            let server = if matches!(port, 0 | 80 | 443) { host } else { format!("{host}:{port}") };
+            open_dialog(&self.ivars().shared, self.ivars().id, DialogKind::Login, lines.join("\n"), server, Answer::Login(handler.copy()));
         }
 
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
@@ -214,7 +270,11 @@ impl Navigation {
             .map(|value| value.to_string());
         if let Some(failed) = failed.filter(|url| url.starts_with("http://") || url.starts_with("https://")) {
             let message = error.localizedDescription().to_string();
-            later(shared.key, move |state| state.show_error_page(id, failed, message));
+            later(shared.key, move |state| {
+                if domain != "NSURLErrorDomain" || !state.show_certificate_page(id, &failed, code) {
+                    state.show_error_page(id, failed, message);
+                }
+            });
         }
     }
 
@@ -235,6 +295,9 @@ impl Navigation {
         let Some(url) = request.URL().and_then(|url| url.absoluteString()).map(|url| url.to_string()) else {
             return false;
         };
+        if super::certificates::follow(shared, id, &url) {
+            return true;
+        }
         // Les liens magnet vont au gestionnaire de téléchargements.
         if url.get(..7).is_some_and(|scheme| scheme.eq_ignore_ascii_case("magnet:")) {
             shared.emit(EngineMsg::Download {
@@ -297,6 +360,16 @@ pub(super) enum Answer {
     Alert(RcBlock<dyn Fn()>),
     Confirm(RcBlock<dyn Fn(Bool)>),
     Prompt(RcBlock<dyn Fn(*mut NSString)>),
+    Login(RcBlock<dyn Fn(NSURLSessionAuthChallengeDisposition, *mut NSURLCredential)>),
+}
+
+type ChallengeBlock = Block<dyn Fn(NSURLSessionAuthChallengeDisposition, *mut NSURLCredential)>;
+
+/// Identifiants saisis dans le dialogue de connexion d'un serveur.
+#[derive(serde::Deserialize)]
+struct Login {
+    user: String,
+    password: String,
 }
 
 impl Answer {
@@ -307,6 +380,19 @@ impl Answer {
             Self::Prompt(handler) => match ok.then(|| NSString::from_str(&value.unwrap_or_default())) {
                 Some(text) => handler.call((Retained::as_ptr(&text).cast_mut(),)),
                 None => handler.call((std::ptr::null_mut(),)),
+            },
+            // Retenus par WebKit jusqu'à la fermeture de TitanFox. Annulé : le
+            // serveur affiche sa page de refus, comme dans les autres navigateurs.
+            Self::Login(handler) => match value.filter(|_| ok).and_then(|value| serde_json::from_str::<Login>(&value).ok()) {
+                Some(login) => {
+                    let credential = NSURLCredential::credentialWithUser_password_persistence(
+                        &NSString::from_str(&login.user),
+                        &NSString::from_str(&login.password),
+                        NSURLCredentialPersistence::ForSession,
+                    );
+                    handler.call((NSURLSessionAuthChallengeDisposition::UseCredential, Retained::as_ptr(&credential).cast_mut()));
+                },
+                None => handler.call((NSURLSessionAuthChallengeDisposition::PerformDefaultHandling, std::ptr::null_mut())),
             },
         }
     }
@@ -485,19 +571,18 @@ impl Ui {
         unsafe { &*(inner as *const ProtocolObject<dyn WKUIDelegate>).cast::<AnyObject>() }
     }
 
-    /// Dialogue de la page confié au shell, qui n'en montre qu'un à la fois :
-    /// le précédent, s'il attend encore, est annulé.
     fn open_dialog(&self, kind: DialogKind, message: &NSString, default: Option<&NSString>, answer: Answer) {
-        let UiIvars { shared, id, .. } = self.ivars();
-        let previous = shared.dialog.replace(Some(PendingDialog { tab: *id, answer: Some(answer) }));
-        drop(previous);
-        shared.emit(EngineMsg::Dialog {
-            id: *id,
-            kind,
-            message: message.to_string(),
-            default: default.map(|text| text.to_string()).unwrap_or_default(),
-        });
+        let default = default.map(|text| text.to_string()).unwrap_or_default();
+        open_dialog(&self.ivars().shared, self.ivars().id, kind, message.to_string(), default, answer);
     }
+}
+
+/// Dialogue de la page confié au shell, qui n'en montre qu'un à la fois :
+/// le précédent, s'il attend encore, est annulé.
+fn open_dialog(shared: &Shared, id: TabId, kind: DialogKind, message: String, default: String, answer: Answer) {
+    let previous = shared.dialog.replace(Some(PendingDialog { tab: id, answer: Some(answer) }));
+    drop(previous);
+    shared.emit(EngineMsg::Dialog { id, kind, message, default });
 }
 
 /// Origine d'une demande, écrite comme le shell les retient (« https://site.fr »).

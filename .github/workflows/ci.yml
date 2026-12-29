@@ -135,7 +135,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        partie: [chargement, publicites, survol, cote-a-cote, lecture, traduction, mots-de-passe, assistant, optimisation, telechargements, telechargements-classiques, actualiser]
+        partie: [chargement, publicites, survol, cote-a-cote, lecture, traduction, mots-de-passe, assistant, optimisation, telechargements, telechargements-classiques, actualiser, capture, reseau, formulaires, outils]
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -183,6 +183,12 @@ jobs:
           node shared/pages/tests/lecture.mjs scripts-lecture.json
           cargo build -q -p titanfox-pages --example pont_passwords
           node shared/pages/tests/essai-mots-de-passe.mjs
+          cargo build -q -p titanfox-pages --example pont_forms
+          node shared/pages/tests/essai-formulaires.mjs
+          cargo build -q -p titanfox-pages --example pont_notifications
+          node shared/pages/tests/essai-notifications.mjs
+          cargo run -q -p titanfox-ipc --example raccourcis > raccourcis.json
+          node shared/ipc/tests/raccourcis.mjs raccourcis.json
           cargo build -q -p titanfox-translate --example pont
           node shared/translate/tests/essai.mjs
       # Serveur MCP : chaque outil, dans le même Chromium.
@@ -355,10 +361,25 @@ jobs:
       - name: Bord à bord
         if: ${{ !cancelled() }}
         run: bash tools/bench/mac-bord.sh dist/TitanFox.app essai-mac
+      # « Capturer la page », relue dans le presse-papiers.
+      - name: Capture de la page
+        if: ${{ !cancelled() }}
+        run: bash tools/bench/mac-capture.sh dist/TitanFox.app essai-mac
+      # Recherche, raccourcis, liste de lecture, voix, enregistrement.
+      - name: Outils
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: bash tools/bench/mac-outils.sh dist/TitanFox.app essai-mac
       # Le vrai Bitwarden, avec un faux compte verrouillé.
       - name: Bitwarden
         if: ${{ !cancelled() }}
         run: bash tools/bench/mac-extensions.sh dist/TitanFox.app essai-mac
+      # Certificats, notifications, vidéo, profils et DNS. En dernier : il
+      # ouvre des fenêtres de macOS par-dessus tout.
+      - name: Essai des sites
+        if: ${{ !cancelled() }}
+        timeout-minutes: 12
+        run: bash tools/bench/mac-sites.sh dist/TitanFox.app essai-mac
       - uses: actions/upload-artifact@v4
         if: always()
         with:

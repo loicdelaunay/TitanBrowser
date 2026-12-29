@@ -1,7 +1,7 @@
 //! Dialogues ouverts par une page : `alert()`, `confirm()`, `prompt()`, et le
 //! sélecteur de fichiers d'un `<input type=file>`.
 
-use gpui::{Context, Div, Entity, PathPromptOptions, Stateful, Subscription, Window, div, prelude::*, px};
+use gpui::{Context, Div, Entity, Focusable, PathPromptOptions, Stateful, Subscription, Window, div, prelude::*, px};
 use titanfox_ipc::{DialogKind, ShellMsg, TabId};
 
 use super::{Browser, host_of};
@@ -16,7 +16,9 @@ pub(super) struct PageDialog {
     /// pour un message du navigateur.
     pub origin: String,
     pub input: Option<Entity<TextInput>>,
-    _subscription: Option<Subscription>,
+    /// Mot de passe ([`DialogKind::Login`]).
+    pub password: Option<Entity<TextInput>>,
+    _subscriptions: Vec<Subscription>,
 }
 
 /// Dialogue de renommage d'un favori (barre de favoris ou page Marque-pages).
@@ -38,7 +40,30 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         let origin = self.index_of(tab).and_then(|i| host_of(&self.tabs[i].url)).unwrap_or_else(|| "Cette page".into());
-        let (input, subscription) = if kind == DialogKind::Prompt {
+        // Le serveur qui demande, vu par le moteur : l'adresse de l'onglet peut
+        // encore être celle de la page précédente.
+        let origin = if kind == DialogKind::Login { default.clone() } else { origin };
+        let mut password = None;
+        let (input, subscriptions) = if kind == DialogKind::Login {
+            let user = cx.new(|cx| TextInput::new("Identifiant", window, cx));
+            let secret = cx.new(|cx| TextInput::new("Mot de passe", window, cx).masked());
+            let next = secret.clone();
+            let subscriptions = vec![
+                cx.subscribe_in(&user, window, move |this, _, event, window, cx| match event {
+                    TextInputEvent::Submit(_) => next.update(cx, |input, cx| input.focus_and_select_all(window, cx)),
+                    TextInputEvent::Cancel => this.answer_page_dialog(false, None, cx),
+                    _ => {},
+                }),
+                cx.subscribe_in(&secret, window, |this, _, event, _, cx| match event {
+                    TextInputEvent::Submit(_) => this.accept_page_dialog(cx),
+                    TextInputEvent::Cancel => this.answer_page_dialog(false, None, cx),
+                    _ => {},
+                }),
+            ];
+            user.update(cx, |input, cx| input.focus_and_select_all(window, cx));
+            password = Some(secret);
+            (Some(user), subscriptions)
+        } else if kind == DialogKind::Prompt {
             let input = cx.new(|cx| TextInput::new("", window, cx));
             input.update(cx, |input, cx| input.set_text(default, cx));
             let subscription = cx.subscribe_in(&input, window, |this, input, event, _, cx| match event {
@@ -50,14 +75,25 @@ impl Browser {
                 _ => {},
             });
             input.update(cx, |input, cx| input.focus_and_select_all(window, cx));
-            (Some(input), Some(subscription))
+            (Some(input), vec![subscription])
         } else {
-            (None, None)
+            (None, Vec::new())
         };
-        self.page_dialog = Some(PageDialog { kind, message, origin, input, _subscription: subscription });
+        self.page_dialog = Some(PageDialog { kind, message, origin, input, password, _subscriptions: subscriptions });
         // La page est cachée pendant que le dialogue est ouvert.
         self.sync_content();
         cx.notify();
+    }
+
+    /// « OK », avec ce qui a été saisi.
+    fn accept_page_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.page_dialog.as_ref() else { return };
+        let text = |input: &Option<Entity<TextInput>>| input.as_ref().map(|input| input.read(cx).text().to_owned());
+        let value = match text(&dialog.password) {
+            Some(password) => Some(serde_json::json!({ "user": text(&dialog.input).unwrap_or_default(), "password": password }).to_string()),
+            None => text(&dialog.input),
+        };
+        self.answer_page_dialog(true, value, cx);
     }
 
     pub(super) fn answer_page_dialog(&mut self, ok: bool, value: Option<String>, cx: &mut Context<Self>) {
@@ -98,8 +134,12 @@ impl Browser {
             .rounded(px(28.))
             .bg(theme.surface_container_high)
             .text_color(theme.on_surface)
-            .child(div().title_large().child(format!("{} indique :", dialog.origin)))
-            .child(
+            .child(div().title_large().child(if dialog.kind == DialogKind::Login {
+                format!("Connexion à {}", dialog.origin)
+            } else {
+                format!("{} indique :", dialog.origin)
+            }))
+            .when(!dialog.message.is_empty(), |body| body.child(
                 div()
                     .id("page-dialog-message")
                     .max_h(px(320.))
@@ -107,8 +147,8 @@ impl Browser {
                     .body_medium()
                     .text_color(theme.on_surface_variant)
                     .child(dialog.message.clone()),
-            );
-        if let Some(input) = &dialog.input {
+            ));
+        for input in dialog.input.iter().chain(&dialog.password) {
             body = body.child(
                 div()
                     .h(sp(40.))
@@ -122,6 +162,16 @@ impl Browser {
                     .child(input.clone()),
             );
         }
+        // Tabulation : de l'identifiant au mot de passe, et retour.
+        if let (Some(user), Some(secret)) = (dialog.input.clone(), dialog.password.clone()) {
+            body = body.capture_key_down(cx.listener(move |_, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "tab" {
+                    cx.stop_propagation();
+                    let next = if user.focus_handle(cx).is_focused(window) { &secret } else { &user };
+                    next.update(cx, |input, cx| input.focus_and_select_all(window, cx));
+                }
+            }));
+        }
         let mut buttons = div().flex().justify_end().gap(sp(8.));
         if dialog.kind != DialogKind::Alert {
             buttons = buttons.child(
@@ -129,10 +179,8 @@ impl Browser {
                     .on_click(cx.listener(|this, _, _, cx| this.answer_page_dialog(false, None, cx))),
             );
         }
-        buttons = buttons.child(filled_button("page-dialog-ok", "OK", &theme).on_click(cx.listener(|this, _, _, cx| {
-            let value = this.page_dialog.as_ref().and_then(|d| d.input.as_ref()).map(|input| input.read(cx).text().to_owned());
-            this.answer_page_dialog(true, value, cx)
-        })));
+        buttons = buttons.child(filled_button("page-dialog-ok", if dialog.kind == DialogKind::Login { "Se connecter" } else { "OK" }, &theme)
+            .on_click(cx.listener(|this, _, _, cx| this.accept_page_dialog(cx))));
         body = body.child(buttons);
         Some(
             div()
