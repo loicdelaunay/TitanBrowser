@@ -9,24 +9,29 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { essai: m15, script: niveaux, os: macos-15 }
-          - { essai: m14, script: niveaux, os: macos-14 }
-          - { essai: m15i, script: niveaux, os: macos-15-intel }
-          - { essai: m26i, script: niveaux, os: macos-26-intel }
-          - { essai: mlat, script: niveaux, os: macos-latest }
+        essai: [tel1, tel2]
     name: finale ${{ matrix.essai }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 12
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
     env:
       GH_TOKEN: ${{ github.token }}
-      DEPART: ${{ matrix.depart }}
     steps:
       - uses: actions/checkout@v4
-      - run: gh release download v0.5.31 -p TitanFox-macos-arm64.zip -O app.zip && ditto -x -k app.zip dist
-      - run: bash sonde/${{ matrix.script }}.sh "$(find "$PWD/dist" -maxdepth 2 -name TitanFox.app | head -1)" captures
+      - run: gh run download 52536707258 -n TitanFox-android-debug -D apk && gh run download 52536707258 -n titanfox-sync -D serveur && find apk serveur -type f | head
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          disable-animations: true
+          script: python3 android/essai/essai.py "$(find apk -name '*.apk' | head -1)" essai-android serveur/linux-x64/titanfox-sync
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: finale-${{ matrix.essai }}
-          path: captures
+          path: essai-android

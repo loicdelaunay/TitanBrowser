@@ -360,9 +360,16 @@ def proposal():
     open_url(f"{LOCAL}/")
     try:
         wait("Plus tard", 25)
-        tap("Plus tard")
     except AssertionError:
         pass
+    else:
+        # Une fois la mise à jour téléchargée, « Installer » prend sa place.
+        try:
+            wait("Installer", 40)
+        except AssertionError:
+            pass
+        time.sleep(1)
+        tap("Plus tard")
     wait("Nouveau : bord à bord", 20)
 
 
