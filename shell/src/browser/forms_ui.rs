@@ -65,6 +65,8 @@ pub(super) struct FormsState {
     serial: u64,
     filled: Option<Instant>,
     confirmed: Option<Instant>,
+    /// Disponibilité de la confirmation déjà demandée au système.
+    warmed: bool,
     /// Question du système en cours : une seule à la fois.
     asking: bool,
     pub(super) page: forms_page::PageState,
@@ -512,6 +514,11 @@ impl Browser {
                     && (old.since_at.1 - place.1).abs() < 2.
             })
             .map_or_else(|| (Instant::now(), place), |old| (old.since, old.since_at));
+        // Windows met parfois des secondes à dire, la première fois, s'il peut
+        // confirmer l'identité : la question est posée avant le clic.
+        if cfg!(windows) && focus.kind == Kind::Card && !std::mem::replace(&mut self.forms.warmed, true) {
+            cx.background_spawn(async { consent::is_available() }).detach();
+        }
         self.forms.popup = Some(Popup { tab, page, origin, frame, focus, rect, lines, since, since_at, serial: self.forms.serial });
         cx.notify();
     }

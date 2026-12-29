@@ -94,9 +94,13 @@ export async function forms({ tool, sleep, base, dir, pid, click, check, screens
   await sleep(1300);
   screenshot('formulaires-carte-liste');
   await line('num');
-  await sleep(2000);
+  // Windows dit d'abord s'il peut confirmer l'identité ; la première fois, il
+  // réveille un service, et c'est long sur ces machines.
+  let paid = {};
+  const asked = Date.now();
+  while (!paid.num && Date.now() - asked < 30000) { await sleep(500); paid = await values(); }
+  console.log(`       carte remplie après ${((Date.now() - asked) / 1000).toFixed(1)} s`);
   screenshot('formulaires-carte-remplie');
-  const paid = await values();
   check('un clic remplit la carte, sans le cryptogramme', paid.num === '4242424242424242' && paid.exp === '04/33' && paid.cvc === '', paid);
 
   // --- La même, dans le cadre d'un autre site.

@@ -3266,6 +3266,11 @@ impl Engine {
                         shared.send(&EngineMsg::LoadStateChanged { id, state: LoadState::Complete });
                         let _ = shared.proxy.send_event(UserEvent::LoadFinished { id });
                     }
+                    // WebView2 n'annonce un titre que s'il change : rouvrir la
+                    // même page n'en dirait rien, et l'onglet garderait l'hôte.
+                    if let Some(title) = sender.as_ref().map(document_title).filter(|title| !title.is_empty()) {
+                        shared.send(&EngineMsg::TitleChanged { id, title: Some(title) });
+                    }
                     // Première page web chargée : la fenêtre redevient un onglet ordinaire.
                     // (Aperçus de la carte au survol : demandés par le shell au survol
                     // et en quittant l'onglet, plus après chaque navigation.)
