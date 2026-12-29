@@ -682,6 +682,18 @@ def run(steps):
     return failures
 
 
+def troubles():
+    """Plantages et blocages de TitanFox pendant l'essai, dits par le système."""
+    crashes = adb("logcat", "-d", "-b", "crash", check=False).stdout.decode("utf-8", "replace")
+    if PACKAGE in crashes:
+        print("ÉCHEC  plantage de l'application :\n" + crashes[-6000:])
+    log = adb("logcat", "-d", "-s", "ActivityManager:E", check=False).stdout.decode("utf-8", "replace")
+    frozen = [line for line in log.splitlines() if f"ANR in {PACKAGE}" in line]
+    if frozen:
+        print("ÉCHEC  l'application ne répondait plus :\n" + "\n".join(frozen))
+    return (PACKAGE in crashes) + bool(frozen)
+
+
 def main():
     global sync_server
     server = http.server.ThreadingHTTPServer(("0.0.0.0", 8123), Handler)
@@ -689,8 +701,11 @@ def main():
     adb("install", "-r", "-g", APK)
     adb("reverse", "tcp:8123", "tcp:8123")
     adb("logcat", "-c", check=False)
+    # L'écran d'accueil de l'émulateur se bloque parfois, et Android le dit
+    # par-dessus tout. TitanFox, lui, est surveillé dans le journal (`troubles`).
+    adb("shell", "settings", "put", "global", "hide_error_dialogs", "1")
     if os.environ.get("ETAPE"):
-        sys.exit(1 if run([globals()[name] for name in os.environ["ETAPE"].split(",")]) else 0)
+        sys.exit(1 if run([globals()[name] for name in os.environ["ETAPE"].split(",")]) + troubles() else 0)
     install_addon()
     optimize_steps = ()
     if SYNC:
@@ -701,10 +716,7 @@ def main():
     adb("uninstall", PACKAGE)
     adb("install", "-g", APK)
     failures += run((edge_to_edge,))
-    crashes = adb("logcat", "-d", "-b", "crash", check=False).stdout.decode("utf-8", "replace")
-    if PACKAGE in crashes:
-        failures += 1
-        print("ÉCHEC  plantage de l'application :\n" + crashes[-6000:])
+    failures += troubles()
     sys.exit(1 if failures else 0)
 
 
