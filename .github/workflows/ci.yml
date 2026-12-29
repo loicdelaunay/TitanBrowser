@@ -365,11 +365,6 @@ jobs:
       - name: Capture de la page
         if: ${{ !cancelled() }}
         run: bash tools/bench/mac-capture.sh dist/TitanFox.app essai-mac
-      # Certificats, notifications, vidéo, profils et DNS.
-      - name: Essai des sites
-        if: ${{ !cancelled() }}
-        timeout-minutes: 12
-        run: bash tools/bench/mac-sites.sh dist/TitanFox.app essai-mac
       # Recherche, raccourcis, liste de lecture, voix, enregistrement.
       - name: Outils
         if: ${{ !cancelled() }}
@@ -379,6 +374,12 @@ jobs:
       - name: Bitwarden
         if: ${{ !cancelled() }}
         run: bash tools/bench/mac-extensions.sh dist/TitanFox.app essai-mac
+      # Certificats, notifications, vidéo, profils et DNS. En dernier : il
+      # ouvre des fenêtres de macOS par-dessus tout.
+      - name: Essai des sites
+        if: ${{ !cancelled() }}
+        timeout-minutes: 12
+        run: bash tools/bench/mac-sites.sh dist/TitanFox.app essai-mac
       - uses: actions/upload-artifact@v4
         if: always()
         with:
