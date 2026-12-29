@@ -51,14 +51,20 @@ visit() { call navigate "{\"url\": \"$1\"}" > /dev/null; sleep 2; }
 cat > "$profile/touches.swift" <<'SWIFT'
 import CoreGraphics
 import Foundation
+func post(_ code: UInt64, _ down: Bool, _ flags: UInt64) {
+    let event = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: down)!
+    event.flags = CGEventFlags(rawValue: flags)
+    event.post(tap: .cghidEventTap)
+    usleep(80_000)
+}
+// ⌘ est enfoncée puis relâchée, comme au clavier : sinon macOS la croit
+// tenue, et la touche suivante devient un raccourci.
 for word in CommandLine.arguments.dropFirst() {
     let parts = word.split(separator: ",").map { UInt64($0)! }
-    for down in [true, false] {
-        let event = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(parts[0]), keyDown: down)!
-        event.flags = CGEventFlags(rawValue: parts[1])
-        event.post(tap: .cghidEventTap)
-        usleep(120_000)
-    }
+    if parts[1] != 0 { post(55, true, parts[1]) }
+    post(parts[0], true, parts[1])
+    post(parts[0], false, parts[1])
+    if parts[1] != 0 { post(55, false, 0) }
 }
 usleep(300_000)
 SWIFT
@@ -112,9 +118,11 @@ sleep 1
 # --- Enregistrer la page ---
 press 1 2 0
 js "window.garde = (e) => { if (e.key === 's') e.preventDefault(); }; addEventListener('keydown', window.garde); 1" > /dev/null
+js "window.vues = [document.hasFocus()]; addEventListener('keydown', (e) => setTimeout(() => window.vues.push([e.key, e.code, e.metaKey, e.isTrusted, e.defaultPrevented].join('/'))), true); 1" > /dev/null
 keys 1,$command
 sleep 3
 [ -z "$(ls "$saved")" ]; check $? "⌘S gardé par un site qui s'en sert"
+[ -z "$(ls "$saved")" ] || echo "page : touches vues $(js "window.vues.join(' ')")"
 js "removeEventListener('keydown', window.garde); 1" > /dev/null
 keys 1,$command
 archive="$saved/Le sentier des crêtes.webarchive"

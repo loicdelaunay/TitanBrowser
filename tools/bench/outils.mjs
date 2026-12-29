@@ -96,12 +96,11 @@ export async function outils({ tool, tabs, sleep, base, dir, folder, pid, check,
   // Sans voix ou sans sortie audio, la machine ne peut rien prouver.
   if (!voices) check('sans voix, la lecture ne reste pas ouverte', !reading);
   else check('la lecture à voix haute commence, sans clic dans la page', reading);
-  await sleep(800);
-  screenshot('outils-voix');
-  // Sans sortie audio, la voix s'arrête d'elle-même, et TitanFox le dit.
-  const speaking = reading && (await js('!!(window.__tfAloud && window.__tfAloud.active())')) === true;
-  if (reading && !speaking) console.log('       cette machine n\'a pas de sortie audio : surlignage non vérifiable');
-  if (speaking) {
+  if (reading) {
+    // Sans sortie audio, la voix de Windows s'arrête d'elle-même après une
+    // seconde : la lecture est mise en pause avant, sa phrase reste marquée.
+    await js('window.__tfAloud.toggle(); 1');
+    screenshot('outils-voix');
     await tool('shortcut', { name: 'reader_mode' });
     await sleep(1200);
     check('la phrase lue est surlignée dans le mode lecture', await js("[...(CSS.highlights.get('titanfox-voix') || [])].map(String).join().length > 3"));
