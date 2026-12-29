@@ -19,6 +19,7 @@ import android.view.View
 import java.io.ByteArrayInputStream
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
+import android.webkit.HttpAuthHandler
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
@@ -552,6 +553,28 @@ internal class PageClient(private val tab: Tab, private val browser: Browser) : 
             tab.pendingProblem = problem
             browser.onProblem(tab, problem)
         }
+    }
+
+    /** Site protégé par mot de passe (« htaccess »). Sans réponse, il affiche sa page de refus. */
+    override fun onReceivedHttpAuthRequest(view: WebView, handler: HttpAuthHandler, host: String, realm: String?) {
+        // `host` peut porter le port. Une image ou un cadre d'un autre site ne
+        // demande rien : la question passerait pour celle de la page.
+        val address = Uri.parse(page)
+        val server = host.substringBefore(':')
+        if (!server.equals(address.host, ignoreCase = true)) {
+            handler.cancel()
+            return
+        }
+        browser.askLogin(
+            LoginPrompt(
+                server = address.authority?.substringAfterLast('@') ?: host,
+                realm = realm.orEmpty().trim().take(200),
+                refused = !handler.useHttpAuthUsernamePassword(),
+                secure = address.scheme == "https",
+                onResult = { user, password -> handler.proceed(user, password) },
+                onCancel = { handler.cancel() },
+            ),
+        )
     }
 
     override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {

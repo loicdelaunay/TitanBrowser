@@ -692,6 +692,10 @@ pub enum DialogKind {
     Alert,
     Confirm,
     Prompt,
+    /// Identifiant et mot de passe demandés par le serveur (protection HTTP,
+    /// « htaccess »). `default` : le serveur, tel que le moteur le connaît ;
+    /// réponse : JSON `{ "user", "password" }`.
+    Login,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]

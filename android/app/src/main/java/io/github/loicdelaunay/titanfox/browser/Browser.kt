@@ -73,6 +73,21 @@ class Browser(
     var find by mutableStateOf<FindState?>(null)
     var linkMenu by mutableStateOf<LinkMenu?>(null)
     var permissionPrompt by mutableStateOf<PermissionPrompt?>(null)
+    var loginPrompt by mutableStateOf<LoginPrompt?>(null)
+        private set
+
+    /** Une question à la fois : la précédente, sans réponse, est annulée. */
+    fun askLogin(prompt: LoginPrompt?) {
+        val previous = loginPrompt
+        loginPrompt = prompt
+        previous?.onCancel()
+    }
+
+    fun answerLogin(user: String, password: String) {
+        val prompt = loginPrompt ?: return
+        loginPrompt = null
+        prompt.onResult(user, password)
+    }
 
     /** Messages brefs (barre en bas de l'écran). */
     val messages = MutableSharedFlow<String>(extraBufferCapacity = 8)

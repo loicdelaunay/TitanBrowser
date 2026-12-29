@@ -122,7 +122,7 @@ impl Delegate {
             return;
         };
         let get = request.and_then(|request| request.HTTPMethod()).is_none_or(|method| method.to_string().eq_ignore_ascii_case("GET"));
-        let engine_only = !get || !is_web(&url);
+        let engine_only = !get || !is_web(&url) || super::delegates::is_protected(&url);
         TRANSFERS.with_borrow_mut(|transfers| {
             if let Some(transfer) = transfers.get_mut(&ticket) {
                 transfer.destination = Some(destination);

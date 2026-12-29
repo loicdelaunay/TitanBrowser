@@ -37,6 +37,12 @@ class PermissionPrompt(
     val onResult: (allow: Boolean, remember: Boolean) -> Unit,
 )
 
+/**
+ * Identifiants demandés par le serveur `server` (protection HTTP, « htaccess ») ;
+ * `realm` : ce que le site en dit ; `refused` : les précédents ne vont pas.
+ */
+class LoginPrompt(val server: String, val realm: String, val refused: Boolean, val secure: Boolean, val onResult: (user: String, password: String) -> Unit, val onCancel: () -> Unit)
+
 /** Téléchargement à confirmer : nom proposé, puis dossier choisi. */
 data class DownloadPrompt(val url: String, val name: String, val referrer: String?, val cookies: String?, val userAgent: String?)
 
