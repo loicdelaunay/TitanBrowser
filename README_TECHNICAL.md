@@ -344,6 +344,10 @@ Servo dans la CI : `titanfox-engine.exe` est gardé en cache sous l'empreinte de
 - Énergie : `IOPSGetTimeRemainingEstimate` (batterie) et
   `isLowPowerModeEnabled` ; `TITANFOX_ENERGIE=batterie|economie|secteur` les
   simule sur tous les systèmes.
+- Sites protégés par mot de passe (HTTP Basic, Digest, NTLM, proxy) :
+  `didReceiveAuthenticationChallenge` ouvre un dialogue `DialogKind::Login`,
+  seulement pour le serveur de la page. WebKit retient les identifiants ;
+  TitanFox ne les a pas, d'où des téléchargements confiés à la page.
 - Icônes des sites (`webkit/icons.rs`, `site_icon.rs`) : WebKit ne les donne
   pas ; la page annonce ses liens (`PAGE_BRIDGE_JS`), TitanFox télécharge la
   meilleure sans cookies (PNG, ICO, SVG…) et, s'il n'obtient rien, la demande

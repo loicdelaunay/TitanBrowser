@@ -12,6 +12,9 @@ Clic droit dans une page : « Capturer la page » copie la page entière, sa par
 - Mac, bord à bord : la disposition des onglets est respectée. Par défaut, les onglets prennent la place de la barre des menus, de part et d'autre de l'encoche, et l'adresse garde sa ligne dessous. Avec la **Barre unique** (Réglages › Onglets), tout tient sur une seule ligne, comme avant.
 - Mac, bord à bord : un **éclair** montre que le Mac est branché, à côté de la batterie.
 
+### Corrections
+- Mac et Android : les **sites protégés par mot de passe** (« htaccess ») demandent l'identifiant et le mot de passe, au lieu d'afficher directement leur page de refus. Le site qui les demande est indiqué, et TitanFox prévient si la connexion n'est pas chiffrée. Les fichiers de ces sites se téléchargent aussi.
+
 ## 0.5.33 — 2026-12-29
 
 Les captchas ne sont plus gênés par la protection contre le pistage.
