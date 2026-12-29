@@ -180,6 +180,7 @@ impl Browser {
             return false;
         }
         self.power_saving = now;
+        self.edge.battery_changed = true;
         self.send_performance_settings();
         true
     }

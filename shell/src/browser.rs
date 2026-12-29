@@ -6,6 +6,7 @@ mod bookmarks_bar;
 pub(crate) mod chrome;
 mod dark_mode;
 mod db;
+mod dev_log;
 mod dialogs;
 mod extensions_page;
 mod downloads;
@@ -791,6 +792,8 @@ pub struct Browser {
     optimizing: optimize::Optimizing,
     engine_downloads: downloads::EngineDownloads,
     edge: edge::Edge,
+    /// Mode développeur : journal des onglets.
+    dev_log: dev_log::DevLog,
     /// Synchronisation : champs du compte, formulaire choisi, confirmation de suppression.
     sync_inputs: sync_ui::SyncInputs,
     /// Agent utilisateur personnalisé (réglages, moteur de rendu).
@@ -1137,6 +1140,7 @@ impl Browser {
             optimizing: optimize::Optimizing::default(),
             engine_downloads: downloads::EngineDownloads::new(cx),
             edge: edge::Edge::default(),
+            dev_log: dev_log::DevLog::default(),
             sync_inputs,
             user_agent_input,
             sync_form: sync_ui::AccountForm::default(),
@@ -2034,6 +2038,7 @@ impl Browser {
                 return;
             },
         };
+        self.dev_note(&msg);
         match msg {
             EngineMsg::Hello { .. } => {},
             EngineMsg::Failed { reason } => {

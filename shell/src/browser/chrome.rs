@@ -1634,7 +1634,7 @@ impl Browser {
                     .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
                         let position = event.position();
                         this.toggle_overlay(
-                            OverlayKind::AppMenu,
+                            OverlayKind::AppMenu(None),
                             point(position.x + sp(18.), position.y + sp(20.)),
                             Anchor::TopRight,
                             cx,

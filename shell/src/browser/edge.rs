@@ -20,9 +20,9 @@ use std::time::Duration;
 use gpui::{Anchor, AnyElement, Bounds, Context, Div, Pixels, Stateful, Task, Window, anchored, deferred, div, point, prelude::*, px};
 use titanfox_ipc::Rect;
 
-use super::{Browser, Mode};
+use super::{Browser, InternalPage, Mode};
 use crate::assets::Icon;
-use crate::platform::{self, Battery, Notch};
+use crate::platform::{self, Battery, Notch, PowerSaving};
 use crate::settings::{TabLayout, TabsSide};
 use crate::theme::{Theme, Typography, ic, sp};
 use crate::ui::{filled_button, icon, text_button};
@@ -45,6 +45,9 @@ pub(super) struct Edge {
     recheck: Option<Task<()>>,
     clock: String,
     battery: Option<Battery>,
+    /// Mac branché ou débranché : la batterie est relue sans attendre.
+    pub(super) battery_changed: bool,
+    battery_reading: Option<Task<()>>,
     ticker: Option<Task<()>>,
     pub(super) prompt_rect: Rc<Cell<Option<Rect>>>,
 }
@@ -97,6 +100,15 @@ impl Browser {
         if shown {
             // Autre écran branché ou débranché, Dock agrandi ou déplacé.
             platform::fill_screen(window, keep_dock);
+        }
+        if std::mem::take(&mut self.edge.battery_changed) && shown {
+            self.edge.battery_reading = Some(cx.spawn(async move |this, cx| {
+                let battery = cx.background_executor().spawn(async { platform::battery() }).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.edge.battery = battery;
+                    cx.notify();
+                });
+            }));
         }
         let dock_changed = std::mem::replace(&mut self.edge.keeps_dock, keep_dock) != keep_dock;
         if shown && (dock_changed || shown != self.edge.shown) {
@@ -261,14 +273,43 @@ impl Browser {
 
     /// Heure et batterie ; largeur fixe, déduite de la barre.
     fn edge_status_width(&self) -> Pixels {
-        sp(if self.edge.battery.is_some() { 112. } else { 48. })
+        let leaf = if self.power_saving.is_some() { 20. } else { 0. };
+        sp(leaf + if self.edge.battery.is_some() { 112. } else { 48. })
     }
 
-    fn render_edge_status(&self, theme: &Theme) -> Div {
+    /// Une feuille y dit l'économie d'énergie : verte quand TitanFox économise,
+    /// grise si son réglage est coupé. Batterie jaune en mode économie
+    /// d'énergie, comme dans macOS.
+    fn render_edge_status(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let color = theme.on_surface_variant;
+        let low_power = self.power_saving == Some(PowerSaving::EnergySaver);
+        let saving = self.memory_saver_active();
+        let leaf = self.power_saving.map(|reason| {
+            let reason = match reason {
+                PowerSaving::Battery => "Sur batterie",
+                PowerSaving::EnergySaver => "Mode économie d'énergie",
+            };
+            let tip = if saving {
+                format!("{reason} : TitanFox économise (onglets inactifs déchargés après 10 minutes). Cliquer pour régler.")
+            } else {
+                format!("{reason} : l'économie automatique de TitanFox est coupée. Cliquer pour régler.")
+            };
+            div()
+                .id("edge-saving")
+                .h_full()
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .tooltip(crate::ui::tooltip(tip))
+                .child(icon(Icon::EnergySavingsLeaf, px(15.), if saving { gpui::rgb(0x34A853).into() } else { color }))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.settings_category = super::settings_page::PERFORMANCE_CATEGORY;
+                    this.show_page(InternalPage::Settings, window, cx);
+                }))
+        });
         let battery = self.edge.battery.map(|battery| {
             let level = f32::from(battery.percent) / 100.;
-            let fill = if battery.charging { theme.primary } else if battery.percent <= 15 { theme.error } else { color };
+            let fill = if low_power { gpui::rgb(0xF5B800).into() } else if battery.charging { theme.primary } else if battery.percent <= 15 { theme.error } else { color };
             div()
                 .flex()
                 .items_center()
@@ -301,6 +342,7 @@ impl Browser {
             .gap(sp(10.))
             .label_medium()
             .text_color(color)
+            .children(leaf)
             .children(battery)
             .child(self.edge.clock.clone())
     }
@@ -312,7 +354,7 @@ impl Browser {
         let tabs_first = !vertical && self.settings().tabs_side == TabsSide::Left;
         let room = window.viewport_size().width;
         let status_width = self.edge_status_width();
-        let status = self.render_edge_status(&theme);
+        let status = self.render_edge_status(&theme, cx);
         let lights = self.render_edge_lights(window, cx);
         let frame = self.frame_color(cx);
         let row = move |height: Pixels| div().h(height).w_full().flex_none().flex().items_center().px(px(MARGIN)).bg(frame).child(lights);
@@ -348,7 +390,7 @@ impl Browser {
     /// l'encoche, outils de l'autre.
     pub(super) fn render_edge_app_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let theme = Theme::get(cx);
-        let status = self.render_edge_status(&theme);
+        let status = self.render_edge_status(&theme, cx);
         let lights = self.render_edge_lights(window, cx);
         let start = self.app_bar_start(cx);
         let tools = self.app_bar_tools(cx);
