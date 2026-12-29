@@ -429,6 +429,8 @@ pub struct Settings {
     /// Rail des onglets verticaux réduit aux icônes.
     pub rail_collapsed: bool,
     pub search_engine: SearchEngine,
+    /// Moteurs ajoutés et mots-clés (voir `search_engines`).
+    pub custom_search: crate::search_engines::SearchSettings,
     pub adblock_enabled: bool,
     /// URL des listes de filtres du bloqueur.
     pub filter_lists: Vec<String>,
@@ -633,6 +635,7 @@ impl Default for Settings {
             tabs_share: 45,
             rail_collapsed: false,
             search_engine: SearchEngine::default(),
+            custom_search: Default::default(),
             adblock_enabled: true,
             filter_lists: default_filter_lists(),
             gpu: GpuPreference::default(),

@@ -24,6 +24,7 @@ mod passwords;
 mod platform;
 mod profile;
 mod profiles;
+mod search_engines;
 mod settings;
 #[cfg(any(target_os = "macos", test))]
 mod site_certificates;

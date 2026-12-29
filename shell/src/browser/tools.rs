@@ -328,7 +328,7 @@ impl Browser {
         match command {
             "new_page" => {
                 let input = args.get("url").and_then(Value::as_str).unwrap_or("about:blank");
-                let destination = omnibox::resolve(input, self.settings().search_engine).ok_or("url vide")?;
+                let destination = omnibox::resolve(input, &self.settings().engines()).ok_or("url vide")?;
                 let background = args["background"] == true;
                 if !self.visible && !background {
                     self.reveal(Vec::new(), window, cx);
@@ -360,7 +360,7 @@ impl Browser {
                 let script = match command {
                     "navigate" => {
                         let input = args.get("url").and_then(Value::as_str).ok_or("paramètre « url » manquant")?;
-                        match omnibox::resolve(input, self.settings().search_engine) {
+                        match omnibox::resolve(input, &self.settings().engines()) {
                             Some(Destination::Url(url)) => {
                                 self.send(ShellMsg::Navigate { id, url });
                                 return Ok(Value::Null);
@@ -426,7 +426,7 @@ impl Browser {
                 return Ok(Value::Array((0..self.tabs.len()).map(|i| self.tab_json(i)).collect()));
             },
             "open_tab" => match args.get("url").and_then(Value::as_str) {
-                Some(input) => match omnibox::resolve(input, self.settings().search_engine) {
+                Some(input) => match omnibox::resolve(input, &self.settings().engines()) {
                     Some(Destination::Url(url)) => self.open_url_in_new_tab(url, window, cx),
                     Some(Destination::Internal(page)) => self.show_page(page, window, cx),
                     None => return Err("url vide".into()),
@@ -476,7 +476,7 @@ impl Browser {
                     let index = self.target_tab(args)?;
                     self.activate(index, window, cx);
                 }
-                let destination = omnibox::resolve(input, self.settings().search_engine).ok_or("url vide")?;
+                let destination = omnibox::resolve(input, &self.settings().engines()).ok_or("url vide")?;
                 self.navigate(destination, window, cx);
             },
             "reload" => self.reload(cx),

@@ -155,7 +155,7 @@ impl Browser {
         self.suggest.rows = suggest::build(
             &typed,
             completed.as_ref().map(|(fill, url)| (fill.as_str(), url.as_str())),
-            self.settings().search_engine,
+            &self.settings().engines(),
             Sources {
                 apps: &apps,
                 history: &matches.history,
@@ -176,21 +176,24 @@ impl Browser {
     /// Demande des suggestions au moteur de recherche, après une courte
     /// pause dans la frappe.
     fn schedule_remote_suggestions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let query = self.suggest.typed.trim().to_owned();
-        let looks_like_url = !query.contains(' ') && query.contains(['.', '/', ':']);
-        if !self.settings().search_suggestions || query.is_empty() || looks_like_url {
+        let typed = self.suggest.typed.trim().to_owned();
+        let engines = self.settings().engines();
+        let search = engines.pick(&typed);
+        let query = search.text.to_owned();
+        let looks_like_url = !search.by_keyword && !query.contains(' ') && query.contains(['.', '/', ':']);
+        // Les moteurs ajoutés n'ont pas de suggestions.
+        let prefix = search.engine.suggest.filter(|_| self.settings().search_suggestions && !query.is_empty() && !looks_like_url);
+        let Some(prefix) = prefix else {
             self.suggest.remote_task = None;
             return;
-        }
-        let engine = self.settings().search_engine;
+        };
         let executor = cx.background_executor().clone();
         self.suggest.remote_task = Some(cx.spawn_in(window, async move |this, cx| {
             executor.timer(REMOTE_DELAY).await;
-            let fetch_query = query.clone();
-            let result = executor.spawn(async move { suggest::fetch_remote(engine, &fetch_query) }).await;
+            let result = executor.spawn(async move { suggest::fetch_remote(prefix, &query) }).await;
             let _ = this.update(cx, |this, cx| {
                 // Réponse périmée : l'utilisateur a continué à taper.
-                if this.suggest.typed.trim() != query || !this.suggest.open {
+                if this.suggest.typed.trim() != typed || !this.suggest.open {
                     return;
                 }
                 match result {
@@ -276,7 +279,7 @@ impl Browser {
         }
         let bounds = if self.suggest.home { self.suggest.home_bounds.get()? } else { self.suggest.bar_bounds.get()? };
         let theme = Theme::get(cx);
-        let engine = self.settings().search_engine.name();
+        let engine = self.settings().engines().pick(&self.suggest.typed).engine.name.clone();
         let mut list = div().w(bounds.size.width.max(sp(SUGGESTIONS_MIN_WIDTH))).py(sp(6.)).flex().flex_col();
         let rows = self.suggest.rows.clone();
         for (index, row) in rows.into_iter().enumerate() {

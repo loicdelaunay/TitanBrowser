@@ -26,6 +26,7 @@ mod pages;
 mod network_page;
 mod permissions;
 mod profiles_ui;
+mod search_settings;
 mod session;
 mod settings_page;
 mod side_panel;
@@ -803,6 +804,8 @@ pub struct Browser {
     engine_downloads: downloads::EngineDownloads,
     edge: edge::Edge,
     page_capture: page_capture::PageCapture,
+    /// Réglages › Recherche : moteur en cours d'édition.
+    engine_form: Option<search_settings::EngineForm>,
     /// Mode développeur : journal des onglets.
     dev_log: dev_log::DevLog,
     /// Synchronisation : champs du compte, formulaire choisi, confirmation de suppression.
@@ -1159,6 +1162,7 @@ impl Browser {
             engine_downloads: downloads::EngineDownloads::new(cx),
             edge: edge::Edge::default(),
             page_capture: page_capture::PageCapture::default(),
+            engine_form: None,
             dev_log: dev_log::DevLog::default(),
             sync_inputs,
             user_agent_input,
@@ -1277,10 +1281,10 @@ impl Browser {
     /// Onglets de départ : ceux de la session de la fenêtre (déjà chargés),
     /// puis les adresses demandées.
     fn open_initial_tabs(&mut self, initial: Vec<String>) {
-        let engine = self.settings().search_engine;
+        let engines = self.settings().engines();
         let mut added: Vec<Tab> = Vec::new();
         for input in &initial {
-            if let Some(destination) = omnibox::resolve(input, engine) {
+            if let Some(destination) = omnibox::resolve(input, &engines) {
                 let id = self.allocate_tab_id();
                 added.push(match destination {
                     Destination::Url(url) => Tab::web(id, url),
@@ -1606,9 +1610,9 @@ impl Browser {
     /// Affiche la fenêtre (lancement suivant, ou clic sur l'icône quand
     /// TitanFox tourne en arrière-plan) et ouvre les adresses demandées.
     pub fn reveal(&mut self, urls: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let engine = self.settings().search_engine;
+        let engines = self.settings().engines();
         for input in urls {
-            match omnibox::resolve(&input, engine) {
+            match omnibox::resolve(&input, &engines) {
                 Some(Destination::Url(url)) => self.open_url_in_new_tab(url, window, cx),
                 Some(Destination::Internal(page)) => self.show_page(page, window, cx),
                 None => {},
@@ -2741,7 +2745,7 @@ impl Browser {
 
     /// Ouvre une adresse dans un onglet placé après l'onglet actif, sans l'afficher.
     fn open_url_in_background_tab(&mut self, url: String, cx: &mut Context<Self>) {
-        let Some(Destination::Url(url)) = omnibox::resolve(&url, self.settings().search_engine) else { return };
+        let Some(Destination::Url(url)) = omnibox::resolve(&url, &self.settings().engines()) else { return };
         let id = self.allocate_tab_id();
         let at = (self.active + 1).min(self.tabs.len());
         let mut tab = Tab::web(id, url);
@@ -3663,7 +3667,7 @@ impl Browser {
     }
 
     fn navigate_input(&mut self, input: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(destination) = omnibox::resolve(input, self.settings().search_engine) {
+        if let Some(destination) = omnibox::resolve(input, &self.settings().engines()) {
             self.navigate(destination, window, cx);
         }
     }

@@ -3,7 +3,7 @@
 
 use url::Url;
 
-use crate::settings::SearchEngine;
+use crate::search_engines::Engines;
 
 /// Pages dessinées par le shell lui-même.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -110,13 +110,17 @@ fn without_terminal_spaces(input: &str) -> String {
 }
 
 /// `None` si la saisie est vide.
-pub fn resolve(input: &str, engine: SearchEngine) -> Option<Destination> {
+pub fn resolve(input: &str, engines: &Engines) -> Option<Destination> {
     let input = input.trim();
     if input.is_empty() {
         return None;
     }
     if let Some(page) = InternalPage::from_url(input) {
         return Some(Destination::Internal(page));
+    }
+    let search = engines.pick(input);
+    if search.by_keyword {
+        return Some(Destination::Url(search.engine.search_url(search.text)));
     }
 
     if let Some(url) = local_file(input, cfg!(windows)) {
@@ -156,8 +160,7 @@ pub fn resolve(input: &str, engine: SearchEngine) -> Option<Destination> {
         }
     }
 
-    let query: String = url::form_urlencoded::byte_serialize(input.as_bytes()).collect();
-    Some(Destination::Url(format!("{}{query}", engine.query_prefix())))
+    Some(Destination::Url(search.engine.search_url(search.text)))
 }
 
 /// Chemin d'un fichier ou d'un dossier de l'ordinateur, tapé ou collé (avec
@@ -257,6 +260,12 @@ pub fn display_url(url: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::search_engines::SearchSettings;
+    use crate::settings::SearchEngine;
+
+    fn resolve(input: &str, engine: SearchEngine) -> Option<Destination> {
+        super::resolve(input, &Engines::new(engine, &SearchSettings::default()))
+    }
 
     fn url(input: &str) -> String {
         match resolve(input, SearchEngine::DuckDuckGo) {
@@ -355,6 +364,8 @@ mod tests {
             resolve("rust", SearchEngine::Qwant),
             Some(Destination::Url("https://www.qwant.com/?q=rust".into()))
         );
+        assert_eq!(url("@google example.org"), "https://www.google.com/search?q=example.org", "mot-clé : une recherche, même d'une adresse");
+        assert_eq!(url("titanfox://inconnue @bing"), "https://duckduckgo.com/?q=titanfox%3A%2F%2Finconnue+%40bing");
     }
 
     #[test]

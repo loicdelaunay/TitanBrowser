@@ -9,7 +9,7 @@ use crate::omnibox::InternalPage;
 use crate::platform::{self, GpuPreference};
 use crate::settings::{
     AddressBarWidth, BarVisibility, DarkModeMode, DarkModeSettings, EngineKind, FILTER_CATALOG,
-    FingerprintLevel, SearchEngine, SiteDarkMode, TabLayout, TabsSide, TrackingLevel, valid_filter_list_url,
+    FingerprintLevel, SiteDarkMode, TabLayout, TabsSide, TrackingLevel, valid_filter_list_url,
 };
 use crate::theme::{
     ColorSource, Contrast, Density, SEED_PRESETS, Theme, ThemeMode, ThemeStyle, Typography, shape,
@@ -167,7 +167,6 @@ impl Browser {
 
     fn categories(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Category> {
         let theme = Theme::get(cx);
-        let settings = self.settings().clone();
         vec![
             Category { title: "Apparence", icon: Icon::Palette, blocks: vec![self.appearance_block(&theme, cx)] },
             Category { title: "Onglets", icon: Icon::Tab, blocks: vec![self.tabs_block(&theme, cx)] },
@@ -180,44 +179,7 @@ impl Browser {
             Category {
                 title: "Recherche",
                 icon: Icon::Search,
-                blocks: vec![{
-                    let pick = Self::setter(cx, |this, engine: SearchEngine, _, cx| {
-                        this.update_settings(cx, |settings| settings.search_engine = engine);
-                    });
-                    let mut engines = div().flex().flex_wrap().gap(px(8.));
-                    for (index, (engine, label)) in SearchEngine::ALL.iter().copied().enumerate() {
-                        let pick = pick.clone();
-                        engines = engines.child(
-                            chip(("search-engine", index), label, settings.search_engine == engine, &theme)
-                                .on_click(move |_, window, cx| pick(engine, window, cx)),
-                        );
-                    }
-                    Block {
-                        id: "search",
-                        title: "Recherche",
-                        rows: vec![
-                            Row::new("Moteur de recherche", "Utilisé depuis la barre d'adresse.")
-                                .keywords("duckduckgo qwant google bing brave")
-                                .wide(engines),
-                            Row::new(
-                                "Suggestions de recherche",
-                                "Le moteur de recherche propose des requêtes pendant la frappe (la saisie lui est envoyée).",
-                            )
-                            .keywords("autocompletion suggestion")
-                            .control(switch("search-suggestions", settings.search_suggestions, &theme).on_click(cx.listener(
-                                |this, _: &ClickEvent, _, cx| this.update_settings(cx, |s| s.search_suggestions = !s.search_suggestions),
-                            ))),
-                        ],
-                        advanced: vec![Row::new(
-                            "Compléter l'adresse pendant la frappe",
-                            "« you » devient « youtube.com » si vous avez déjà visité ce site.",
-                        )
-                        .keywords("autocompletion inline")
-                        .control(switch("inline-autocomplete", settings.inline_autocomplete, &theme).on_click(cx.listener(
-                            |this, _: &ClickEvent, _, cx| this.update_settings(cx, |s| s.inline_autocomplete = !s.inline_autocomplete),
-                        )))],
-                    }
-                }],
+                blocks: vec![self.search_block(&theme, cx)],
             },
             Category {
                 title: "Confidentialité",
