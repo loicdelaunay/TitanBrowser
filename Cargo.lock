@@ -7737,7 +7737,6 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-user-notifications 0.3.2",
  "objc2-web-kit",
- "psl",
  "raw-window-handle",
  "resvg",
  "rusqlite",
@@ -7751,6 +7750,7 @@ dependencies = [
  "titanfox-ipc",
  "titanfox-mcp",
  "titanfox-pages",
+ "titanfox-passwords",
  "titanfox-relay",
  "titanfox-translate",
  "unicode-segmentation",
@@ -7817,7 +7817,9 @@ dependencies = [
  "titanfox-ipc",
  "titanfox-optimize",
  "titanfox-pages",
+ "titanfox-passwords",
  "uniffi",
+ "zeroize",
 ]
 
 [[package]]
@@ -7900,6 +7902,23 @@ dependencies = [
  "titanfox-ipc",
  "ureq",
  "url",
+]
+
+[[package]]
+name = "titanfox-passwords"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "log",
+ "psl",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "titanfox-core",
+ "titanfox-ipc",
+ "titanfox-pages",
+ "url",
+ "zeroize",
 ]
 
 [[package]]

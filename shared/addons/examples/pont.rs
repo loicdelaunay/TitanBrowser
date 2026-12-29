@@ -1,7 +1,7 @@
 //! Pont pour essayer un addon hors de TitanFox, dans n'importe quel
 //! navigateur piloté (voir `tests/essai.mjs`).
 //!
-//!   cargo run -p titanfox-addons --example pont -- <données> [dossier d'addon]
+//!   cargo run -p titanfox-addons --example pont -- <données> [dossier d'addon, ou script .user.js]
 //!
 //! Première ligne écrite : `{"scripts": […]}`, à exécuter au début de chaque
 //! document. Ensuite, une ligne lue `{"page": …, "body": …}` par message de
@@ -18,6 +18,9 @@ fn main() -> anyhow::Result<()> {
     let data = args.next().unwrap_or_else(|| "addons-essai".into());
     let data = Path::new(&data);
     let addons = match args.next() {
+        Some(script) if script.ends_with(".user.js") => {
+            vec![titanfox_addons::userscript::prepare(&std::fs::read_to_string(script)?, "")?.install(data)?]
+        },
         Some(folder) => vec![Addon::read(Path::new(&folder))?],
         None => titanfox_addons::load(data).0,
     };

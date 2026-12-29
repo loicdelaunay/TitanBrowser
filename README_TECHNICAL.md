@@ -35,6 +35,7 @@ flowchart LR
 | `shared/ipc/` | `titanfox-ipc` | Protocole JSON-Lines sur TCP local (`ShellMsg` / `EngineMsg`), structures de configuration (`PrivacyConfig`, `PerformanceConfig`, `DarkModeConfig`) et variables d'environnement partagées. |
 | `shared/host/` | `titanfox-host` | Code commun aux deux moteurs : fenêtre Win32 possédée, gestion des régions d'occlusion (`SetWindowRgn`), bloqueur `adblock-rust`, cache des listes de filtres dans SQLite, raccourcis clavier, classement des liens. |
 | `shared/downloads/` | `titanfox-downloads` | Gestionnaire de téléchargements asynchrone (`tokio` + `reqwest` + `librqbit`) : téléchargements HTTP multi-segments avec reprise (`Range`/`Content-Range`), file d'attente, liens `magnet:` et `.torrent`. Sur ordinateur, vidéos et musiques des sites (`media.rs`) avec yt-dlp, ffmpeg et deno, installés à la première utilisation (`tools.rs`, empreintes vérifiées). Quand YouTube exige une connexion, l'utilisateur peut prêter sa session : question posée par le shell (`browser/media_session.rs`), cookies lus par le moteur (`ShellMsg::ReadCookies`), remis à yt-dlp dans un fichier réservé à l'utilisateur et aussitôt effacé (`session.rs`) ; essai complet : `cargo test -p titanfox-downloads --test media -- --ignored`. |
+| `shared/passwords/` | `titanfox-passwords` | Gestionnaire de mots de passe : coffre chiffré, choix du site, proposition d'enregistrer, mots de passe forts, CSV. |
 | `tools/captures/` | | Captures du README, prises dans la vraie application sous Windows (workflow `Captures`) : une scène par fonction. `version.txt` : exécution de la CI à photographier, vide pour la version publiée ; `scenes.txt` : scènes voulues, vide pour toutes. |
 | `tools/icongen/` | `icongen` | Générateur d'icônes multi-résolutions (`.ico`, PNG) à partir de `shell/assets/logo.webp`. |
 
@@ -93,6 +94,8 @@ Un addon = `addon.json` et des fichiers JS/CSS, livré (`addons/`, inclus dans l
 - Catalogue (`shared/addons/src/catalogue.rs`) : `addons/catalogue/v1/index.json` sur `main`, empreinte SHA-256 de chaque archive. `v1` est la version du format. Un addon du catalogue est scellé (`.catalogue`, empreinte de ses fichiers) : modifié, il n'est plus mis à jour. Un addon livré plus récent que sa copie du catalogue la remplace.
 - Choix de l'utilisateur : `settings.json`, clé `addons`, partagée entre les fenêtres et synchronisée.
 - Clé `browser` : superposée aux réglages (`effective_settings`), jamais enregistrée, limitée à la liste `OVERRIDABLE` de `shell/src/browser/addons.rs`.
+- Scripts utilisateur (`.user.js`, `shared/addons/src/userscript.rs`) : changés en addons à l'installation. `prepare` lit les métadonnées, télécharge les `@require` et rend de quoi demander l'accord (`Draft`) ; `install` pose les fichiers, donc exactement ce qui a été montré. Les fonctions `GM_` sont dans `assets/userscript.js`, au-dessus de `titan`. Une adresse qui viserait plus que ce qu'elle montre (étoile au milieu d'un domaine, expression régulière) est refusée et signalée.
+- Le code de chaque fichier est enfermé dans un bloc à l'étiquette aléatoire (`enclose`) : un fichier qui refermerait lui-même les accolades, pour agir hors des sites annoncés, devient une erreur de syntaxe.
 - Essai : `shared/addons/tests/essai.mjs` (Chromium, vrai côté Rust, fausse page YouTube Music), lancé par la CI.
 
 ### Traduction des pages sur l'ordinateur (`shared/translate`, `shell/src/browser/translate.rs`)
@@ -122,21 +125,31 @@ La couleur du site actif teinte légèrement, d'une couleur unie, le cadre de la
 - L'encoche vient de `NSScreen` (`safeAreaInsets`, `auxiliaryTopLeftArea`, `auxiliaryTopRightArea`) ; sans elle, la barre unique est d'un seul tenant.
 - `TITANFOX_ENCOCHE=gauche,largeur,hauteur` simule une encoche, et active la mise en page sur tous les systèmes. Essai sur un vrai Mac : `tools/bench/mac-bord.sh`.
 
-### Mots de passe (`shell/src/passwords/`, ordinateur)
+### Mots de passe (`shared/passwords/`, `shell/src/passwords/`, `android/…/passwords/`)
 
-- Coffre : `<données>/passwords.db`, à part de `titanfox.db`. Chaque enregistrement est scellé seul et en entier (AES-256-GCM, nonce aléatoire, taille arrondie) ; les données authentifiées portent version, coffre, genre et numéro. Clé de 32 octets protégée par DPAPI (Windows) ou rangée dans le Trousseau (macOS) ; ailleurs, le coffre refuse de s'ouvrir. Un profil copié sur un autre ordinateur donne donc un coffre illisible : l'interface propose de le mettre de côté, sans l'effacer.
+- `titanfox-passwords` (`shared/passwords`) : coffre, choix du site, proposition d'enregistrer, mots de passe forts, CSV ; commun à l'ordinateur et à Android. Chaque système apporte sa protection de la clé (`Protector`).
+- Coffre : `<données>/passwords.db`, à part de `titanfox.db`. Chaque enregistrement est scellé seul et en entier (AES-256-GCM, nonce aléatoire, taille arrondie) ; les données authentifiées portent version, coffre, genre et numéro. Clé de 32 octets protégée par DPAPI (Windows) rangée dans le Trousseau (macOS) ou chiffrée par une clé du Keystore (Android) ; ailleurs, le coffre refuse de s'ouvrir. Un profil copié sur un autre ordinateur donne donc un coffre illisible : l'interface propose de le mettre de côté, sans l'effacer.
 - Pages : script `shared/pages/assets/passwords.js` (cadre principal et cadres de même origine), messages `__tf_pw:` lus par `titanfox_pages::passwords::parse` (hostiles : taille et champs vérifiés). L'origine est l'adresse que le moteur joint au message ; elle doit être celle de l'onglet (`browser/passwords_ui.rs`).
 - Remplissage : seulement au clic dans la liste dessinée par TitanFox (ignoré pendant 500 ms après son apparition), avec l'origine revérifiée trois fois : interface, moteur (`FillPassword`), page (`location.origin`, que la page ne peut pas redéfinir). `site.rs` : même schéma, hôte et port ; autres hôtes du même domaine enregistrable (liste des suffixes publics) à part, en https seulement.
 - Le script tourne dans le monde de la page : la page peut l'imiter ou le lire, mais il ne reçoit rien avant un clic. Une page piratée (XSS) sur le bon site lit, comme dans tout navigateur, ce qu'on y remplit.
 - Confirmation (afficher, copier, exporter) : Windows Hello, Touch ID ou mot de passe du Mac. Sans Windows Hello configuré, rien n'est demandé et la page le dit. Elle protège un ordinateur laissé ouvert, pas d'un programme lancé par l'utilisateur, qui peut demander la clé au système comme TitanFox.
 - Une extension de mots de passe active (`managers.rs`) met TitanFox en retrait. Pas couverts : Servo, panneaux latéraux et fenêtres popup des pages (connexions OAuth).
-- Essais : `cargo test -p titanfox passwords`, `cargo test -p titanfox-core password`, et `cargo build -p titanfox-pages --example pont_passwords && node shared/pages/tests/essai-mots-de-passe.mjs` (Chromium, faux sites).
+- Android (`shared/core-ffi/src/passwords.rs`, `PasswordManager.kt`) : l'origine est celle que `addWebMessageListener` joint au message. La liste s'ouvre en bas de la page, à une place que la page ne choisit pas. Confirmation par `BiometricPrompt` (empreinte, visage ou code). `FLAG_SECURE` partout où un mot de passe s'affiche ; copie marquée `EXTRA_IS_SENSITIVE`, effacée après 30 secondes si TitanFox est encore devant. Un gestionnaire déjà choisi dans Android (Google, Bitwarden…) garde sa place tant que l'utilisateur n'a pas répondu à la question, posée sur la première page de connexion ; si TitanFox est choisi, `importantForAutofill` fait taire l'autre dans les pages seulement.
+- Essais : `cargo test -p titanfox-passwords`, `cargo test -p titanfox passwords`, `cargo test -p titanfox-core-ffi passwords`, `cargo test -p titanfox-core password`, et `cargo build -p titanfox-pages --example pont_passwords && node shared/pages/tests/essai-mots-de-passe.mjs` (Chromium, faux sites).
 
 ### Capturer la page (`shell/src/browser/page_capture.rs`)
 - Le moteur rend la partie visible (`ShellMsg::Screenshot`). Au-delà : `Page.captureScreenshot` avec une zone sous WebView2 ; sous WebKit, la page défile écran par écran et les images sont assemblées, barres fixes cachées après la première. L'élément vient du sélecteur d'éléments (`__tfPickElement(true)`), qui rend sa zone.
 - Menu du clic droit : celui du moteur, complété par TitanFox (`webview/src/app/page_menu.rs`, `shell/src/webkit/page_menu.rs`) ; le choix arrive par `EngineMsg::PageCommand`.
 - Presse-papiers de Windows : PNG et DIB (`platform::copy_image`), GPUI n'écrivant que le PNG.
 - Essais : `tools/bench/capture.mjs` (partie « capture » d'`onglets.mjs`) et `tools/bench/mac-capture.sh` relisent le presse-papiers.
+
+- Android (`android/…/browser/PageCapture.kt`) : même méthode que sous WebKit, chaque écran copié par `PixelCopy`. Assemblage borné à 40 millions de pixels (12 sur un appareil à mémoire réduite) : l'image est réduite, 0,4 au plus, puis coupée. Image dans `cache/captures` (cinq au plus, un jour), donnée au presse-papiers et au partage par `FileProvider`.
+
+### Notifications des sites sans l'API du moteur (`shared/pages/src/notifications.rs`)
+- La WebView d'Android et WebKit dans une application n'ont pas `Notification`. `shared/pages/assets/notifications.js` la fournit (constructeur, `requestPermission`, `ServiceWorkerRegistration.showNotification` et `getNotifications` appelés par la page, `navigator.permissions`), par des messages `__tf_notify:` décrits en tête du fichier. La décision est prise dans le navigateur : origine donnée par le moteur, autorisation `notifications` relue à chaque message.
+- Limites : seulement tant que la page est ouverte, pas de « push », pas d'événement `notificationclick` dans le service worker. Sur Android, le système arrête l'application quelque temps après qu'on l'a quittée. Navigation privée : toujours refusé.
+- Android (`browser/SiteNotifications.kt`) : canal « Notifications des sites », dix par site et par demi-minute au plus, trois onglets autorisés gardés éveillés hors économie d'énergie.
+- Essai : `cargo build -p titanfox-pages --example pont_notifications && node shared/pages/tests/essai-notifications.mjs` (Chromium privé de l'API d'origine).
 
 ### Ce que WebKit ne donne pas aux applications (macOS)
 - **Certificats refusés** (`shell/src/webkit/certificates.rs`, `shell/src/site_certificates.rs`) : à chaque connexion chiffrée, macOS décide, sauf pour un certificat déjà accepté. Quand la page échoue pour cette raison, TitanFox affiche son avertissement ; « Continuer quand même » vaut pour ce serveur (hôte et port) et cette empreinte, 30 jours (`certificats.json`), ou le temps de la fenêtre en navigation privée. Le lien porte un nombre au hasard : une page ne peut pas l'imiter. Le cadenas devient « non sécurisé » (`EngineMsg::CertificateState`) et retire l'accord.
@@ -452,7 +465,11 @@ Servo dans la CI : `titanfox-engine.exe` est gardé en cache sous l'empreinte de
   une image matricielle, mais un SVG découvert trop tard est redemandé par
   la page, sans interception. Les pages restent en direct
   (`WebResourceResponse` interdit les redirections), les onglets privés aussi.
-- Compte chiffré par une clé AES-GCM du Keystore d'Android.
+- Compte chiffré par une clé AES-GCM du Keystore d'Android ; coffre des mots
+  de passe, captures et notifications des sites : voir ces sections.
+- Pas d'extensions Chrome (la WebView ne sait pas en charger) : addons et
+  scripts utilisateur à la place. Une adresse en `.user.js` ouvre l'écran
+  d'installation (`Browser.offerUserScript`), sauf si c'est une page web.
 - Mises à jour : dernière Release contenant `TitanFox-android.apk`,
   installée par `PackageInstaller` (même clé de signature obligatoire).
 - Construction, signature et publication : `android/README.md`.

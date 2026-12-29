@@ -66,9 +66,13 @@ function titanfoxAddon(D, code) {
   // --- Échanges avec le navigateur -----------------------------------------
   let requests = 0;
   const waiting = new Map();
+  // Prise avant les scripts de la page : elle pourrait sinon lire le secret
+  // de l'addon au passage, et parler à sa place.
+  const channel = window.ipc;
+  const post = channel && typeof channel.postMessage === 'function' ? channel.postMessage.bind(channel) : null;
   function send(message) {
-    if (!window.ipc || typeof window.ipc.postMessage !== 'function') return false;
-    window.ipc.postMessage('__tf_addon:' + native.stringify({ a: D.id, t: D.token, ...message }));
+    if (!post) return false;
+    post('__tf_addon:' + native.stringify({ a: D.id, t: D.token, ...message }));
     return true;
   }
   function ask(message, seconds = 30) {
@@ -395,6 +399,7 @@ function titanfoxAddon(D, code) {
       get: (key) => ask({ m: 'get', key }),
       set: (key, value) => ask({ m: 'set', key, value: value === undefined ? null : value }),
       remove: (key) => ask({ m: 'set', key, value: null }),
+      all: () => ask({ m: 'all' }),
     }),
     /** Requête faite par le navigateur : ni cookies, ni limites du site ; domaines de `hosts` seulement. */
     async fetch(address, options = {}) {

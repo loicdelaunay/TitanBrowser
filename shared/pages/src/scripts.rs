@@ -205,7 +205,12 @@ pub fn serialize_state(privacy: &PrivacyConfig, performance: &PerformanceConfig,
 /// extraction `theme-color`, mode sombre 5 moteurs et tweaks de performances).
 pub fn build_document_script(privacy: &PrivacyConfig, performance: &PerformanceConfig, dark: &DarkModeConfig) -> String {
     let json = serialize_state(privacy, performance, dark);
-    format!("window.__TF_INITIAL_STATE__ = {json};\n{RUNTIME_JS}\n{}", pip_script(performance.pip_button))
+    // Une panne de l'un n'arrête pas l'autre ; le bouton n'entre pas dans les
+    // cadres que le script principal laisse intacts (captchas).
+    format!(
+        "window.__TF_INITIAL_STATE__ = {json};\ntry {{\n{RUNTIME_JS}\n}} catch (error) {{ console.debug('TitanFox', error); }}\nif (window.__titanfoxRuntimeInstalled) {{ {} }}",
+        pip_script(performance.pip_button)
+    )
 }
 
 /// Bouton « image dans l'image » au survol des vidéos (`assets/pip.js`).
@@ -806,7 +811,7 @@ const RUNTIME_JS: &str = r#"(() => {
       + 'display:flex;gap:6px;align-items:center;padding:8px 10px;border-radius:18px;background:#2b2930;color:#e6e0e9;'
       + 'font:14px system-ui,sans-serif;box-shadow:0 6px 20px rgba(0,0,0,.45)';
     const label = document.createElement('span');
-    label.textContent = capture ? "Cliquez l'élément à capturer (Échap : annuler)" : "Cliquez ou touchez l'élément à masquer";
+    label.textContent = capture ? (matchMedia('(pointer: coarse)').matches ? "Touchez l'élément à capturer" : "Cliquez l'élément à capturer (Échap : annuler)") : "Cliquez ou touchez l'élément à masquer";
     label.style.cssText = 'padding:0 6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:46vw';
     const button = (text, primary) => {
       const b = document.createElement('button');

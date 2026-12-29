@@ -1,11 +1,9 @@
 //! Gestionnaire de mots de passe de TitanFox (Windows et macOS).
 //!
-//! - [`vault`] : le coffre, chiffré enregistrement par enregistrement ;
-//! - [`key`] : sa clé, protégée par le système (DPAPI, Trousseau) ;
-//! - [`site`] : à quel site va un identifiant ;
-//! - [`offer`] : que proposer après l'envoi d'un formulaire ;
-//! - [`strength`] : mots de passe forts, faibles, réutilisés ;
-//! - [`csv`] : import et export ;
+//! Le coffre, le choix du site, la proposition d'enregistrer, les mots de
+//! passe forts et les fichiers CSV sont communs avec Android
+//! (`titanfox_passwords`). Ici, ce qui est propre à l'ordinateur :
+//! - [`key`] : la clé du coffre, protégée par le système (DPAPI, Trousseau) ;
 //! - [`consent`], [`clipboard`] : confirmation du système, presse-papiers ;
 //! - [`managers`] : extensions de mots de passe, à qui laisser la place.
 //!
@@ -20,13 +18,8 @@ pub const CAN_SYNC: bool = !cfg!(target_os = "macos");
 
 pub mod clipboard;
 pub mod consent;
-pub mod csv;
 mod key;
 pub mod managers;
-pub mod offer;
-pub mod site;
-pub mod strength;
-pub mod vault;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -35,8 +28,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-pub use titanfox_ipc::Secret;
-pub use vault::{Login, Vault};
+pub use titanfox_passwords::{Login, Secret, Vault, csv, now_ms, offer, site, strength, vault};
 
 /// Réglages du gestionnaire, propres à cet appareil. Le coffre n'y est pas :
 /// ni sites, ni identifiants.
@@ -71,7 +63,7 @@ fn open(profile_dir: &Path, create: bool) -> Result<Option<Arc<Vault>>> {
     if !create && !Vault::exists(profile_dir) {
         return Ok(None);
     }
-    let vault = Arc::new(Vault::open(profile_dir)?);
+    let vault = Arc::new(Vault::open(profile_dir, &key::System)?);
     known.insert(profile_dir.to_path_buf(), vault.clone());
     Ok(Some(vault))
 }
@@ -84,11 +76,6 @@ pub fn existing(profile_dir: &Path) -> Result<Option<Arc<Vault>>> {
 /// Coffre du profil, créé au besoin.
 pub fn vault(profile_dir: &Path) -> Result<Arc<Vault>> {
     Ok(open(profile_dir, true)?.expect("coffre créé"))
-}
-
-/// Date en millisecondes.
-pub fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
 #[cfg(test)]

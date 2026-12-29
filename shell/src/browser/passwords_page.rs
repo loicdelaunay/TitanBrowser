@@ -917,8 +917,8 @@ impl Browser {
         }
         Row::new(
             "Mots de passe",
-            "Ceux du gestionnaire de TitanFox, entre vos ordinateurs. Chiffrés de bout en bout comme le reste : ils dépendent alors aussi \
-             du mot de passe de votre compte de synchronisation, choisissez-le long. Désactivé par défaut ; sans effet sur Android.",
+            "Ceux du gestionnaire de TitanFox, entre vos ordinateurs et vos téléphones. Chiffrés de bout en bout comme le reste : ils dépendent alors aussi \
+             du mot de passe de votre compte de synchronisation, choisissez-le long. Désactivé par défaut, à activer sur chaque appareil.",
         )
         .keywords("mots de passe identifiants coffre")
         .control(switch("sync-passwords", self.settings.settings.sync.passwords, theme).on_click(cx.listener(

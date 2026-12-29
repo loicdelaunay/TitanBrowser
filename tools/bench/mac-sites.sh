@@ -81,6 +81,7 @@ done
 python3 -u "$site/serveur.py" "$site" > "$out/serveur.log" 2>&1 &
 server=$!
 
+wait_for 30 curl -s -o /dev/null http://127.0.0.1:8125/
 open -n -a "$app" --stdout "$out/sites.log" --stderr "$out/sites.log" --env "TITANFOX_PROFILE_DIR=$profile" --args "http://127.0.0.1:8125/"
 wait_for 60 titled Sites; check $? "la page est ouverte"
 
@@ -107,7 +108,10 @@ sqlite3 "$profile/titanfox.db" ".timeout 5000" "INSERT OR REPLACE INTO site_perm
 granted() { [ "$(js 'Notification.permission')" = granted ]; }
 wait_for 60 granted; check $? "le site autorisé le sait"
 js "n = new Notification('Bonjour', { body: 'Un message du site', tag: 'essai' }); n.onshow = () => { etat = 'affichée' }; n.onerror = () => { etat = 'refusée' }; 1" > /dev/null
-sleep 3; shot notification-macos
+sleep 3
+# Centre de notifications ouvert (clic sur l'heure) : la question de macOS y est.
+click 985 11; sleep 2; shot notification-macos; click 985 11
+defaults read com.apple.ncprefs 2> /dev/null | grep -A12 -i titanfox | head -14
 # Question de macOS, une fois pour toutes : « Autoriser » est dans le menu de sa bannière.
 wait_for 12 said "affichée"; echo "page : notification → $(js 'window.etat')"
 shot notification
@@ -131,7 +135,8 @@ echo "page : passkeys → $(js 'typeof PublicKeyCredential'), $(js 'window.etat'
 
 # Image dans l'image : une vraie vidéo de la page, par la commande du menu.
 call navigate '{"url": "http://127.0.0.1:8125/video.html"}' > /dev/null; wait_for 20 titled Video; sleep 2
-echo "page : vidéo → $(js "[v.readyState, v.duration, 'webkitSetPresentationMode' in v, typeof __tfPip].join(' ')")"
+echo "page : vidéo → $(js "[v.readyState, v.duration, 'webkitSetPresentationMode' in HTMLVideoElement.prototype, document.pictureInPictureEnabled, typeof __tfPip, window.__titanfoxRuntimeInstalled, typeof __tfApplyState].join(' ')")"
+echo "page : script → $(js "(() => { try { const s = window.__TF_INITIAL_STATE__; return JSON.stringify(s && s.performance).replaceAll(String.fromCharCode(34), '') } catch (e) { return String(e) } })()")"
 js "__tfPip.toggle()" > /dev/null; sleep 2; shot image-dans-image
 [ "$(js 'v.webkitPresentationMode')" = picture-in-picture ]; check $? "la vidéo se détache dans une fenêtre"
 js "__tfPip.toggle()" > /dev/null; sleep 2
