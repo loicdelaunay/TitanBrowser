@@ -19,6 +19,8 @@ pub enum InternalPage {
     SyncedTabs,
     /// Mots de passe enregistrés.
     Passwords,
+    /// Adresses et cartes bancaires enregistrées.
+    Autofill,
 }
 
 impl InternalPage {
@@ -33,6 +35,7 @@ impl InternalPage {
             Self::Extensions => "titanfox://extensions",
             Self::SyncedTabs => "titanfox://synced-tabs",
             Self::Passwords => "titanfox://passwords",
+            Self::Autofill => "titanfox://autofill",
         }
     }
 
@@ -47,6 +50,7 @@ impl InternalPage {
             Self::Extensions => "Extensions",
             Self::SyncedTabs => "Onglets synchronisés",
             Self::Passwords => "Mots de passe",
+            Self::Autofill => "Adresses et cartes",
         }
     }
 
@@ -62,6 +66,7 @@ impl InternalPage {
             "extensions" => Some(Self::Extensions),
             "synced-tabs" | "tabs" => Some(Self::SyncedTabs),
             "passwords" => Some(Self::Passwords),
+            "autofill" => Some(Self::Autofill),
             _ => None,
         }
     }

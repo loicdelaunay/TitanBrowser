@@ -135,7 +135,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        partie: [chargement, publicites, survol, cote-a-cote, lecture, traduction, mots-de-passe, assistant, optimisation, telechargements, telechargements-classiques, actualiser, capture, reseau]
+        partie: [chargement, publicites, survol, cote-a-cote, lecture, traduction, mots-de-passe, assistant, optimisation, telechargements, telechargements-classiques, actualiser, capture, reseau, formulaires]
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -183,6 +183,10 @@ jobs:
           node shared/pages/tests/lecture.mjs scripts-lecture.json
           cargo build -q -p titanfox-pages --example pont_passwords
           node shared/pages/tests/essai-mots-de-passe.mjs
+          cargo build -q -p titanfox-pages --example pont_forms
+          node shared/pages/tests/essai-formulaires.mjs
+          cargo build -q -p titanfox-pages --example pont_notifications
+          node shared/pages/tests/essai-notifications.mjs
           cargo build -q -p titanfox-translate --example pont
           node shared/translate/tests/essai.mjs
       # Serveur MCP : chaque outil, dans le même Chromium.

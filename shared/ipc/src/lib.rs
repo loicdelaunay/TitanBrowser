@@ -622,6 +622,36 @@ pub enum ShellMsg {
     /// TitanFox. Le moteur n'écrit rien si la page affichée n'est plus de
     /// l'origine `origin`. `field` : champ annoncé par la page.
     FillPassword { id: TabId, origin: String, field: u32, username: Option<String>, password: Option<Secret> },
+    /// Remplissage des adresses et des cartes : son script surveille les
+    /// formulaires si l'un des deux est actif ; `capture` : il rapporte aussi
+    /// ce qui est envoyé, pour proposer de l'enregistrer (jamais en navigation
+    /// privée).
+    SetFormFiller { addresses: bool, cards: bool, capture: bool },
+    /// Remplit un formulaire d'adresse ou de carte, après un clic dans la
+    /// liste de TitanFox. Le moteur n'écrit rien si la page affichée n'est plus
+    /// de l'origine `page`, ou le cadre `frame` (`None` : la page elle-même) de
+    /// l'origine `origin`. `values` : JSON des valeurs par champ.
+    FillForm { id: TabId, page: String, origin: String, frame: Option<u32>, field: u32, values: Secret },
+}
+
+/// Cadre d'un autre site d'où vient un message ([`EngineMsg::FormMessage`]).
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct FormFrame {
+    /// Donné par le moteur, à lui rendre pour remplir ce cadre.
+    pub key: u32,
+    /// Place du cadre dans la page ; `None` : pas demandée, ou cadre invisible.
+    pub place: Option<FramePlace>,
+}
+
+/// Place d'un cadre dans la page, en pixels CSS ; `scale` : agrandissement
+/// de son contenu.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct FramePlace {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub scale: f32,
 }
 
 /// Cookie d'un site ([`ShellMsg::ReadCookies`]).
@@ -996,6 +1026,11 @@ pub enum EngineMsg {
     /// page : hostile jusqu'à preuve du contraire. `source` : adresse de la
     /// page qui l'envoie, donnée par le moteur et non par la page.
     PasswordMessage { id: TabId, source: String, body: Secret },
+    /// Message du script des adresses et des cartes (sans son préfixe), tout
+    /// aussi hostile. `page` : adresse de l'onglet ; `source` : celle du
+    /// document qui l'envoie, qui diffère dans un cadre d'un autre site. Les
+    /// deux, comme `frame`, sont données par le moteur et non par la page.
+    FormMessage { id: TabId, page: String, source: String, frame: Option<FormFrame>, body: Secret },
 }
 
 /// Écrit un message sur une ligne et vide le tampon. Un message impossible à

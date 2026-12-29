@@ -228,6 +228,7 @@ impl Browser {
                     self.permissions_block(&theme, cx),
                     self.network_block(&theme, cx),
                     self.passwords_block(&theme, cx),
+                    self.forms_block(&theme, cx),
                 ],
             },
             Category {

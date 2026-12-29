@@ -1,6 +1,8 @@
 //! Gestionnaire de mots de passe, commun à l'ordinateur et à Android.
 //!
 //! - [`vault`] : le coffre, chiffré enregistrement par enregistrement ;
+//! - [`vault::wallet`] : adresses et cartes bancaires, dans le même coffre
+//!   (ordinateur seulement pour l'instant) ;
 //! - [`key`] : sa clé, que chaque système protège à sa façon ([`Protector`]) ;
 //! - [`site`] : à quel site va un identifiant ;
 //! - [`offer`] : que proposer après l'envoi d'un formulaire ;

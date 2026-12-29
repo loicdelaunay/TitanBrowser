@@ -101,6 +101,7 @@ impl Browser {
             InternalPage::Extensions => self.render_extensions_page(cx),
             InternalPage::SyncedTabs => self.render_synced_tabs(cx),
             InternalPage::Passwords => self.render_passwords_page(window, cx),
+            InternalPage::Autofill => self.render_forms_page(window, cx),
         }
     }
 

@@ -454,6 +454,9 @@ impl Browser {
             .items_center()
             .gap(px(12.))
             .child(div().headline_small().text_color(theme.on_surface).child("Mots de passe"))
+            .child(text_button("passwords-forms", "Adresses et cartes", theme.primary).on_click(cx.listener(
+                |this, _: &ClickEvent, window, cx| this.show_page(InternalPage::Autofill, window, cx),
+            )))
             .child(div().flex_1())
             .child(field(&theme, None, &inputs.search).w(px(280.)))
             .children((!blocked).then(|| {
@@ -928,11 +931,11 @@ impl Browser {
 }
 
 /// Site affiché : l'hôte, avec « http:// » quand la connexion n'est pas chiffrée.
-fn shown_site(origin: &str) -> String {
+pub(super) fn shown_site(origin: &str) -> String {
     if origin.starts_with("http://") { origin.to_owned() } else { site::host_of(origin) }
 }
 
-fn field(theme: &Theme, label: Option<&'static str>, input: &Entity<TextInput>) -> Div {
+pub(super) fn field(theme: &Theme, label: Option<&'static str>, input: &Entity<TextInput>) -> Div {
     div()
         .flex()
         .flex_col()

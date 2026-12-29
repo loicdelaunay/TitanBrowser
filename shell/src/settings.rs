@@ -572,6 +572,8 @@ pub struct Settings {
     pub passwords: crate::passwords::PasswordSettings,
     /// DNS chiffré et proxy, propres à cet ordinateur.
     pub network: crate::network::NetworkSettings,
+    /// Remplissage des adresses et des cartes bancaires (même coffre).
+    pub forms: crate::passwords::FormSettings,
 }
 
 /// Traduction des pages (voir `browser/translate.rs`). Langues : codes des modèles (`en`, `zh-Hans`).
@@ -703,6 +705,7 @@ impl Default for Settings {
             translate: TranslateSettings::default(),
             passwords: crate::passwords::PasswordSettings::default(),
             network: crate::network::NetworkSettings::default(),
+            forms: crate::passwords::FormSettings::default(),
         }
     }
 }

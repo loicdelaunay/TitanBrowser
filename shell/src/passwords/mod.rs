@@ -5,6 +5,9 @@
 //! (`titanfox_passwords`). Ici, ce qui est propre à l'ordinateur :
 //! - [`key`] : la clé du coffre, protégée par le système (DPAPI, Trousseau) ;
 //! - [`consent`], [`clipboard`] : confirmation du système, presse-papiers ;
+//! - [`vault::wallet`] : adresses et cartes bancaires, dans le même coffre
+//!   (interface dans `browser/forms_ui.rs` et `browser/forms_page.rs`, script
+//!   des pages dans `titanfox_pages::forms`) ;
 //! - [`managers`] : extensions de mots de passe, à qui laisser la place.
 //!
 //! L'interface est dans `browser/passwords_ui.rs` et
@@ -51,6 +54,22 @@ impl Default for PasswordSettings {
     }
 }
 
+/// Remplissage des adresses et des cartes, propre à cet appareil. Une
+/// extension de mots de passe active met TitanFox en retrait, comme pour les
+/// mots de passe ([`PasswordSettings::beside_extension`]).
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct FormSettings {
+    pub addresses: bool,
+    pub cards: bool,
+}
+
+impl Default for FormSettings {
+    fn default() -> Self {
+        Self { addresses: true, cards: true }
+    }
+}
+
 /// Coffre du profil, ouvert une fois pour toutes les fenêtres. `create` :
 /// le créer s'il n'existe pas encore ; sinon `None`.
 fn open(profile_dir: &Path, create: bool) -> Result<Option<Arc<Vault>>> {
@@ -87,6 +106,8 @@ mod tests {
         let settings: PasswordSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(settings, PasswordSettings::default());
         assert!(settings.enabled && settings.offer_save && !settings.beside_extension);
+        let forms: FormSettings = serde_json::from_str(r#"{"cards":false}"#).unwrap();
+        assert!(forms.addresses && !forms.cards);
     }
 
     /// Le pilotage du navigateur et les addons ne touchent pas au coffre.
@@ -100,7 +121,7 @@ mod tests {
             ("shared/addons/runtime.js", include_str!("../../../shared/addons/assets/runtime.js")),
         ] {
             let source = source.to_lowercase();
-            for word in ["password", "vault", "__tf_pw:", "coffre", "secret::"] {
+            for word in ["password", "vault", "wallet", "__tf_pw:", "__tf_form:", "coffre", "secret::"] {
                 assert!(!source.contains(word), "{name} parle de « {word} »");
             }
         }

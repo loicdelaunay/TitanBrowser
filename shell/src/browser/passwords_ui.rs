@@ -126,11 +126,12 @@ impl Browser {
 
     pub(super) fn send_password_settings(&self) {
         self.send(ShellMsg::SetPasswordManager { enabled: self.passwords_active(), capture: self.passwords_can_save() });
+        self.send_form_settings();
     }
 
     /// Coffre du profil s'il existe ; une erreur n'est signalée qu'une fois,
     /// et expliquée sur la page des mots de passe.
-    fn known_vault(&mut self) -> Option<Arc<Vault>> {
+    pub(super) fn known_vault(&mut self) -> Option<Arc<Vault>> {
         match passwords::existing(&self.profile.data_dir) {
             Ok(vault) => vault,
             Err(error) => {
@@ -210,7 +211,17 @@ impl Browser {
         }
     }
 
-    fn tab_origin(&self, index: usize) -> Option<String> {
+    /// Liste ou proposition des mots de passe ouverte sur cet onglet : elle
+    /// passe avant celle des adresses et des cartes.
+    pub(super) fn shows_password_popup(&self, tab: TabId) -> bool {
+        self.passwords.popup.as_ref().is_some_and(|popup| popup.tab == tab)
+    }
+
+    pub(super) fn shows_password_prompt(&self, tab: TabId) -> bool {
+        self.passwords.prompts.contains_key(&tab)
+    }
+
+    pub(super) fn tab_origin(&self, index: usize) -> Option<String> {
         self.tabs.get(index).filter(|tab| tab.is_web() && tab.in_engine).and_then(|tab| site::origin_of(&tab.url))
     }
 
@@ -346,6 +357,10 @@ impl Browser {
     // --- Liste sous le champ -----------------------------------------------------
 
     fn show_password_popup(&mut self, tab: TabId, origin: String, focus: Focus, cx: &mut Context<Self>) {
+        // Une adresse vient d'être remplie : c'est elle qui a déplacé le focus.
+        if self.just_filled_form() {
+            return;
+        }
         let vault = self.known_vault();
         let mut entries = Vec::new();
         let mut suggestion = None;
@@ -375,6 +390,7 @@ impl Browser {
         if entries.is_empty() && suggestion.is_none() {
             return self.close_password_popup(cx);
         }
+        self.close_form_popup(cx);
         let serial = self.passwords.next_serial();
         // Même liste au même endroit : le délai avant de pouvoir cliquer court toujours.
         let place = (focus.rect.x, focus.rect.y);
@@ -628,7 +644,7 @@ impl Browser {
         )
     }
 
-    fn password_row(theme: &Theme, id: (&'static str, usize), glyph: Icon, title: SharedString, detail: SharedString) -> Stateful<Div> {
+    pub(super) fn password_row(theme: &Theme, id: (&'static str, usize), glyph: Icon, title: SharedString, detail: SharedString) -> Stateful<Div> {
         let hover = theme.hover(theme.on_surface);
         div()
             .id(id)

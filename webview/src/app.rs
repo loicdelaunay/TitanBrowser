@@ -64,6 +64,7 @@ use crate::{popup, scripts};
 
 mod cdp;
 mod downloads;
+mod forms;
 mod native_blocker;
 mod optimize;
 mod page_menu;
@@ -86,6 +87,10 @@ pub enum UserEvent {
     /// resté en arrière-plan.
     LoadFinished { id: TabId },
     SuspendIfHidden { id: TabId },
+    /// Message d'un formulaire dans un cadre d'un autre site (voir `forms`).
+    FrameForm { id: TabId, key: u32, source: String, body: titanfox_ipc::Secret },
+    /// Message prêt pour le shell, depuis un rappel de script.
+    Forward(Box<EngineMsg>),
     /// Une page demande une nouvelle fenêtre : elle devient un onglet.
     OpenTab { opener: TabId, url: String, background: bool },
     /// La page a demandé sa fermeture (`window.close`).
@@ -280,6 +285,8 @@ struct Shared {
     addon_scripts: RefCell<Vec<String>>,
     /// Script du gestionnaire de mots de passe (vide : désactivé).
     password_script: RefCell<String>,
+    /// Remplissage des adresses et des cartes (voir `forms`).
+    forms: forms::Forms,
     /// Dernière navigation commencée, par onglet (identifiant de WebView2).
     navigations: RefCell<HashMap<TabId, u64>>,
     environment: RefCell<Option<ICoreWebView2Environment>>,
@@ -877,6 +884,8 @@ fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) 
                 if message.len() <= titanfox_pages::passwords::MAX_MESSAGE && !ipc_shared.password_script.borrow().is_empty() {
                     ipc_shared.send(&EngineMsg::PasswordMessage { id, source: request.uri().to_string(), body: message.into() });
                 }
+            } else if let Some(message) = body.strip_prefix(titanfox_pages::forms::MESSAGE_PREFIX) {
+                forms::page_message(&ipc_shared, id, request.uri().to_string(), message);
             } else if let Some(click) = body.strip_prefix(popup::CLICK_MESSAGE) {
                 ipc_shared.clicks.borrow_mut().insert(id, (popup::parse_click(click), Instant::now()));
             } else if let Some(url) = body.strip_prefix("__tf_open_tab:") {
@@ -1552,6 +1561,7 @@ impl Engine {
             popup_policy: RefCell::default(),
             addon_scripts: RefCell::default(),
             password_script: RefCell::default(),
+            forms: forms::Forms::default(),
             navigations: RefCell::default(),
             environment: RefCell::default(),
             cpu_samples: RefCell::default(),
@@ -2002,7 +2012,8 @@ impl Engine {
             let _ = unsafe { core.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(old.as_str())) };
         }
         let passwords = self.shared.password_script.borrow();
-        for script in Some(&*passwords).filter(|script| !script.is_empty()).into_iter().chain(self.shared.addon_scripts.borrow().iter()) {
+        let forms = self.shared.forms.script.borrow();
+        for script in [&*passwords, &*forms].into_iter().filter(|script| !script.is_empty()).chain(self.shared.addon_scripts.borrow().iter()) {
             let slot = slot.clone();
             // SAFETY: idem.
             let _ = unsafe {
@@ -3206,6 +3217,11 @@ impl Engine {
                 )?;
             }
 
+            // --- Formulaires des cadres d'autres sites (voir `forms`).
+            if let Err(error) = forms::watch(shared_ref, core, id) {
+                eprintln!("titanfox-webview : cadres non suivis : {error}");
+            }
+
             // --- Liens magnet ouverts par la page (protocole externe).
             if let Ok(core18) = core.cast::<ICoreWebView2_18>() {
                 let proxy = shared_ref.proxy.clone();
@@ -3601,6 +3617,7 @@ impl Engine {
         self.shared.clicks.borrow_mut().remove(&id);
         self.shared.navigations.borrow_mut().remove(&id);
         self.shared.blocked.borrow_mut().remove(&id);
+        self.shared.forms.forget(id);
         self.shared.documents.borrow_mut().remove(&id);
         self.shared.loads.borrow_mut().forget(Page::Tab(id));
         self.shared.https_upgraded.borrow_mut().remove(&id);
@@ -3791,6 +3808,8 @@ impl Engine {
             // WebView2 a ses notifications et son avertissement de certificat.
             ShellMsg::SetNotificationDecisions { .. } | ShellMsg::ForgetCertificate { .. } => {},
             ShellMsg::SetPasswordManager { enabled, capture } => self.set_password_manager(enabled, capture),
+            ShellMsg::SetFormFiller { addresses, cards, capture } => self.set_form_filler(addresses, cards, capture),
+            ShellMsg::FillForm { id, page, origin, frame, field, values } => self.fill_form(id, &page, &origin, frame, field, &values),
             ShellMsg::FillPassword { id, origin, field, username, password } => {
                 self.fill_password(id, &origin, field, username.as_deref(), password.as_ref());
             },
@@ -4133,6 +4152,8 @@ impl Engine {
                     self.suspend_tab(id);
                 }
             },
+            UserEvent::FrameForm { id, key, source, body } => self.on_frame_form(id, key, source, body),
+            UserEvent::Forward(message) => self.shared.send(&message),
             UserEvent::CloseTab { id } => {
                 self.remove(id);
                 self.shared.send(&EngineMsg::TabClosed { id });

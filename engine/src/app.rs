@@ -618,6 +618,8 @@ impl Engine {
             | ShellMsg::TranslatorJob { .. }
             // Gestionnaire de mots de passe : WebView du système seulement.
             | ShellMsg::SetPasswordManager { .. }
+            | ShellMsg::SetFormFiller { .. }
+            | ShellMsg::FillForm { .. }
             | ShellMsg::SetNotificationDecisions { .. }
             | ShellMsg::ForgetCertificate { .. }
             | ShellMsg::FillPassword { .. } => {},
