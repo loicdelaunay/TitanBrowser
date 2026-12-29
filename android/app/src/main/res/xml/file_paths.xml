@@ -4,6 +4,4 @@
     <external-path name="download" path="Download/" />
     <external-path name="documents" path="Documents/" />
     <external-files-path name="download_app" path="Download/" />
-    <!-- « Capturer la page » : image du presse-papiers et du partage. -->
-    <cache-path name="captures" path="captures/" />
 </paths>

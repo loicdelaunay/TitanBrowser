@@ -47,7 +47,7 @@ use objc2_web_kit::{
     WKWebExtensionController, WKWebExtensionControllerConfiguration, WKWebExtensionControllerDelegate,
     WKWebExtensionMatchPattern, WKWebExtensionTab, WKWebExtensionTabChangedProperties, WKWebExtensionTabConfiguration,
     WKWebExtensionWindow, WKWebExtensionWindowConfiguration, WKWebExtensionWindowState, WKWebExtensionWindowType,
-    WKWebView, WKWebViewConfiguration,
+    WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
 };
 use sha2::{Digest, Sha256};
 use titanfox_ipc::{EngineMsg, Rect, TabId};
@@ -324,7 +324,6 @@ fn ensure_host(profile_dir: &Path, mtm: MainThreadMarker) -> bool {
         let web = configuration.webViewConfiguration();
         web.setApplicationNameForUserAgent(Some(&NSString::from_str(EXTENSION_USER_AGENT)));
         configuration.setWebViewConfiguration(Some(&web));
-        configuration.setDefaultWebsiteDataStore(Some(&super::profile_store(mtm)));
         let controller =
             WKWebExtensionController::initWithConfiguration(WKWebExtensionController::alloc(mtm), &configuration);
         let delegate = Delegate::new(mtm);
@@ -581,7 +580,7 @@ pub(super) fn page_configuration(url: &str) -> Option<(Retained<WKWebViewConfigu
     // SAFETY: objets WebKit neufs, sur le fil principal.
     unsafe {
         let configuration = WKWebViewConfiguration::new(mtm);
-        configuration.setWebsiteDataStore(&super::profile_store(mtm));
+        configuration.setWebsiteDataStore(&WKWebsiteDataStore::defaultDataStore(mtm));
         configuration.setWebExtensionController(Some(&controller));
         Some((configuration, None))
     }

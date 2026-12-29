@@ -140,7 +140,6 @@ titan.net.json(pattern: string, fn: (data: any, url: string) => any | void): () 
 titan.storage.get(key): Promise<any>            // null si absent
 titan.storage.set(key, value): Promise<void>
 titan.storage.remove(key): Promise<void>
-titan.storage.all(): Promise<object>            // toutes les valeurs ("min_titanfox": "0.5.35")
 titan.fetch(url, { method?, headers?, body? }?): Promise<{ ok, status, url, text(), json() }>
 
 titan.commands.on(id, fn: () => void): () => void
@@ -270,7 +269,6 @@ Essai automatique, avec le vrai côté navigateur :
 | `shared/addons/src/manifest.rs` | Lecture et contrôle d'`addon.json` |
 | `shared/addons/assets/runtime.js` | L'objet `titan` |
 | `shared/addons/src/host.rs` | Stockage, requêtes, messages des pages |
-| `shared/addons/src/userscript.rs`, `assets/userscript.js` | Scripts utilisateur (`.user.js`) changés en addons |
 | `shared/addons/src/catalogue.rs` | Catalogue : lecture, vérification, mises à jour |
 | `shell/src/browser/addons.rs` | Ordinateur : réglages, menus, `browser` |
 | `shared/core-ffi/src/addons.rs`, `android/…/AddonsSection.kt` | Android |

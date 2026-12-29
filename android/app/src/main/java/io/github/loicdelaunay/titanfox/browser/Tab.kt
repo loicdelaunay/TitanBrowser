@@ -66,19 +66,12 @@ class Tab internal constructor(
     /** Script de document enregistré dans la WebView (remplacé quand les réglages changent). */
     internal var scriptHandler: androidx.webkit.ScriptHandler? = null
     internal var addonHandlers: List<androidx.webkit.ScriptHandler> = emptyList()
-    /** Script des notifications des sites. */
-    internal var notificationHandler: androidx.webkit.ScriptHandler? = null
-    /** Script des mots de passe (absent si le gestionnaire n'agit pas dans les pages). */
-    internal var passwordHandler: androidx.webkit.ScriptHandler? = null
 
     /**
      * Fenêtre demandée par une page, pas encore devenue un onglet : adresse
      * de la page qui l'a ouverte (le bloqueur juge sa première adresse).
      */
     @Volatile internal var windowOpener: String? = null
-
-    /** Adresse en `.user.js` qui est en fait une page web : à ouvrir normalement. */
-    internal var scriptBypass: String? = null
 
     /** Garde de la lecture automatique « sans son seulement » (script de document). */
     internal var autoplayHandler: androidx.webkit.ScriptHandler? = null

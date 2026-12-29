@@ -21,7 +21,7 @@ use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSBitmapImageFileType,
     NSBitmapImageRep, NSImage, NSImageCompressionFactor,
 };
-use objc2_foundation::{NSArray, NSData, NSDate, NSDictionary, NSError, NSHTTPCookie, NSNumber, NSPoint, NSRect, NSSet, NSSize, NSString};
+use objc2_foundation::{NSArray, NSDate, NSDictionary, NSError, NSHTTPCookie, NSNumber, NSPoint, NSRect, NSSet, NSSize, NSString};
 use objc2_web_kit::{
     WKSnapshotConfiguration, WKWebView, WKWebsiteDataRecord, WKWebsiteDataStore, WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache,
 };
@@ -114,22 +114,6 @@ pub(super) fn screenshot(webview: &WKWebView, request: u64, emit: Emit) {
     unsafe { webview.takeSnapshotWithConfiguration_completionHandler(None, &done) };
 }
 
-/// Page complète (ressources comprises) dans un fichier `.webarchive`.
-pub(super) fn save_archive(webview: &WKWebView, request: u64, path: String, emit: Emit) {
-    let done = RcBlock::new(move |data: *mut NSData, error: *mut NSError| {
-        // SAFETY: objets passés par WebKit, vivants pendant le rappel.
-        let result = match unsafe { data.as_ref() } {
-            Some(data) => std::fs::write(&path, data.to_vec()).map(|()| "null".to_owned()).map_err(|error| error.to_string()),
-            None => Err(unsafe { error.as_ref() }
-                .map(|error| error.localizedDescription().to_string())
-                .unwrap_or_else(|| "la page n'a pas donné son contenu".into())),
-        };
-        emit(EngineMsg::EvalResult { request, result });
-    });
-    // SAFETY: WKWebView vivante, sur le fil principal.
-    unsafe { webview.createWebArchiveDataWithCompletionHandler(&done) };
-}
-
 /// Image AppKit → fichier PNG ou JPEG (`quality` : 0 à 1).
 fn encode(image: &NSImage, kind: NSBitmapImageFileType, quality: Option<f64>) -> Option<Vec<u8>> {
     let tiff = image.TIFFRepresentation()?;
@@ -210,7 +194,7 @@ pub(super) fn clear_cache(webviews: &[Retained<WryWebView>]) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     // SAFETY: objets WebKit sur le fil principal ; constantes de WebKit.
     unsafe {
-        let mut stores = vec![super::profile_store(mtm)];
+        let mut stores = vec![WKWebsiteDataStore::defaultDataStore(mtm)];
         for webview in webviews {
             let store = webview.configuration().websiteDataStore();
             if !stores.iter().any(|known| Retained::as_ptr(known) == Retained::as_ptr(&store)) {

@@ -78,8 +78,6 @@ pub enum ReaderMessage {
     Always(bool),
     Closed(bool),
     Print(bool),
-    /// « Lire à voix haute » (voir `aloud`).
-    Speak(bool),
 }
 
 /// Lit un message (sans son préfixe) s'il porte le bon jeton : la page peut
@@ -145,7 +143,7 @@ pub struct EnterOptions<'a> {
 
 /// Readability sans écriture de HTML, que des sites interdisent (Trusted
 /// Types) : ce qu'il garde ou recopie passe par des nœuds plutôt que du texte.
-pub(crate) static LIBRARY: LazyLock<String> = LazyLock::new(|| {
+static LIBRARY: LazyLock<String> = LazyLock::new(|| {
     let readability = READABILITY
         .replace("var pageCacheHtml = page.innerHTML;", "var pageCacheHtml = page.cloneNode(true);")
         .replace("page.innerHTML = pageCacheHtml;", "page.replaceChildren(...pageCacheHtml.cloneNode(true).childNodes);")
@@ -177,7 +175,7 @@ pub fn look_script(look: ReaderLook, always: Option<bool>) -> String {
 }
 
 /// Texte JSON sans risque dans un script.
-pub(crate) fn js(value: &impl Serialize) -> String {
+fn js(value: &impl Serialize) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "null".into()).replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029")
 }
 

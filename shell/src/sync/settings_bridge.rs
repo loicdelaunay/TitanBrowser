@@ -20,7 +20,6 @@ pub const SHARED_SETTINGS: &[&str] = &[
     "tabs_side",
     "tabs_share",
     "search_engine",
-    "custom_search",
     "adblock_enabled",
     "filter_lists",
     "adblock_exceptions",

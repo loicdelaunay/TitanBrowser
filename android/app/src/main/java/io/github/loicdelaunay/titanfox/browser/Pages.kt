@@ -141,14 +141,12 @@ internal object Pages {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_AUTHENTICATION) && canRequestPasskeysForSites(view.context)) {
             WebSettingsCompat.setWebAuthenticationSupport(view.settings, WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_FOR_BROWSER)
         }
-        browser.content?.let { installScript(view, tab, it, browser) }
-        installNotifications(view, tab, browser)
-        browser.passwords?.applyTo(view)
+        browser.content?.let { installScript(view, tab, it) }
         // Messages du script des pages (couleur de thème, rapport du mode sombre).
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-            WebViewCompat.addWebMessageListener(view, "ipc", setOf("*")) { _, message, origin, isMainFrame, _ ->
+            WebViewCompat.addWebMessageListener(view, "ipc", setOf("*")) { _, message, _, isMainFrame, _ ->
                 val data = message.data
-                if (isMainFrame && data != null) browser.onPageMessage(tab, data, origin.toString())
+                if (isMainFrame && data != null) browser.onPageMessage(tab, data)
             }
         }
         applyTabSettings(view, tab, settings)
@@ -172,22 +170,13 @@ internal object Pages {
         return view
     }
 
-    /** L'API `Notification` des pages, que la WebView n'a pas (remplace l'ancien script). */
-    fun installNotifications(view: WebView, tab: Tab, browser: Browser) {
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
-        tab.notificationHandler?.remove()
-        tab.notificationHandler = browser.notifications.script(tab.incognito).takeIf { it.isNotEmpty() }?.let { WebViewCompat.addDocumentStartJavaScript(view, it, setOf("*")) }
-    }
-
     /** Script de chaque document, exécuté avant son premier rendu (remplace l'ancien). */
-    fun installScript(view: WebView, tab: Tab, content: ContentFilter, browser: Browser) {
+    fun installScript(view: WebView, tab: Tab, content: ContentFilter) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
         // Un script par addon : une erreur dans l'un n'arrête pas les autres.
         tab.addonHandlers.forEach { it.remove() }
         tab.addonHandlers = runCatching { content.addons?.scripts(tab.incognito) }.getOrNull().orEmpty()
             .map { WebViewCompat.addDocumentStartJavaScript(view, it, setOf("*")) }
-        tab.passwordHandler?.remove()
-        tab.passwordHandler = browser.passwords?.script(tab)?.let { WebViewCompat.addDocumentStartJavaScript(view, it, setOf("*")) }
         tab.scriptHandler?.remove()
         tab.scriptHandler = content.script(tab.incognito).takeIf { it.isNotEmpty() }?.let { WebViewCompat.addDocumentStartJavaScript(view, it, setOf("*")) }
     }
@@ -455,8 +444,6 @@ internal class PageClient(private val tab: Tab, private val browser: Browser) : 
                         return true
                     }
                 }
-                // Script utilisateur, sur un lien touché : montré avant d'être installé.
-                if (request.isForMainFrame && request.hasGesture() && browser.offerUserScript(tab, uri.toString())) return true
                 // Paramètres de pistage (utm_…, fbclid…) retirés des liens suivis, comme sur ordinateur.
                 val cleaned = if (request.isForMainFrame && !request.isRedirect) browser.content?.clean(uri.toString()) else null
                 if (cleaned != null && cleaned != uri.toString()) {
@@ -513,18 +500,11 @@ internal class PageClient(private val tab: Tab, private val browser: Browser) : 
         val pending = tab.pendingProblem?.takeIf { it.url == url }
         tab.pendingProblem = pending
         tab.problem = pending
-        browser.passwords?.onPageStarted(tab)
-        browser.notifications.onPageStarted(tab)
         tab.certificateAccepted = url.startsWith("https://") && browser.exceptions.hasCertificate(Uri.parse(url).host.orEmpty(), tab.incognito)
         tab.themeColor = null
         tab.favicon = if (pending == null) favicon else null
         if (view === browser.active?.webView) browser.barsHidden = false
         browser.changed()
-    }
-
-    /** La page s'affiche ; elle peut ne jamais finir de charger. */
-    override fun onPageCommitVisible(view: WebView, url: String) {
-        browser.passwords?.onPageShown(tab, complete = false)
     }
 
     override fun onPageFinished(view: WebView, url: String) {
@@ -544,7 +524,6 @@ internal class PageClient(private val tab: Tab, private val browser: Browser) : 
         }
         browser.onVisited(tab)
         browser.onPageReady(tab, view)
-        browser.passwords?.onPageShown(tab, complete = true)
         browser.changed()
     }
 

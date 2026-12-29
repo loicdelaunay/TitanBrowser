@@ -201,7 +201,7 @@ impl Browser {
         }
         let Some(latest) = self.update_releases.first().cloned() else { return };
         let Some(asset) = latest.asset.clone().filter(|_| self.can_self_update()) else { return };
-        let staging = crate::profiles::base_dir().join(update::STAGING_DIR);
+        let staging = self.profile.data_dir.join(update::STAGING_DIR);
         let received = Arc::new(AtomicU64::new(0));
         self.update = UpdateStatus::Downloading { received: 0, total: asset.size };
 
@@ -252,16 +252,10 @@ impl Browser {
     /// Installe la version préparée, relance TitanFox (la nouvelle version)
     /// et quitte celle-ci.
     fn restart(&mut self, cx: &mut Context<Self>) {
-        // Les autres profils se servent des fichiers à remplacer.
-        let others: Vec<String> = crate::profiles::others_running().into_iter().map(|entry| entry.name).collect();
-        if !others.is_empty() {
-            self.show_toast(format!("Fermez d'abord les autres profils ouverts : {}.", others.join(", ")), None, cx);
-            return;
-        }
         self.save_session(true);
         let install_dir = update::self_update_dir(self.profile.portable);
         if let Some(dir) = install_dir.as_deref() {
-            let staging = crate::profiles::base_dir().join(update::STAGING_DIR);
+            let staging = self.profile.data_dir.join(update::STAGING_DIR);
             if let Err(error) = update::apply_staged(&staging, dir, &Version::current()) {
                 log::error!("installation de la mise à jour : {error:#}");
                 self.update = UpdateStatus::Blocked(format!("{error:#}"));
@@ -273,7 +267,7 @@ impl Browser {
         crate::instance::release(&self.profile.data_dir);
         // Chemin connu d'avance : celui de l'exécutable en service a été renommé.
         let exe = install_dir.map(|dir| update::shell_path(&dir)).filter(|path| path.exists());
-        match exe.map_or_else(std::env::current_exe, Ok).and_then(|exe| std::process::Command::new(exe).args(crate::profiles::argument()).spawn()) {
+        match exe.map_or_else(std::env::current_exe, Ok).and_then(|exe| std::process::Command::new(exe).spawn()) {
             Ok(_) => cx.quit(),
             Err(error) => self.update = UpdateStatus::Failed(format!("redémarrage impossible : {error}")),
         }

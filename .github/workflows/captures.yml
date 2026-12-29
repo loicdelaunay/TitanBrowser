@@ -5,80 +5,33 @@ permissions:
   contents: read
   actions: read
 jobs:
-  android:
-    name: Android
-    runs-on: ubuntu-latest
+  mac:
+    name: 0.5.34 ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: "21"
-
-      - name: Toolchain Rust
-        run: |
-          rustup show
-          rustup target add aarch64-linux-android x86_64-linux-android
-
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-ndk
-
-      - name: SDK et NDK Android
-        run: |
-          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$sdkmanager" --licenses > /dev/null
-          "$sdkmanager" "platforms;android-37.2" "build-tools;37.0.0" "ndk;29.0.14206865" > /dev/null
-
+          fetch-depth: 0
+      - run: rustup show
       - uses: Swatinem/rust-cache@v2
         with:
-          key: android
-
-      - name: Tests du pont Rust
-        run: cargo test -p titanfox-core-ffi
-
-      - name: APK et captures d'écran
-        working-directory: android
-        run: ./gradlew --no-daemon :app:assembleDebug :app:testDebugUnitTest -Proborazzi.test.record=true
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: TitanFox-android-debug
-          path: |
-            android/app/build/outputs/apk/debug/*.apk
-            android/app/src/test/snapshots/*.png
-          if-no-files-found: error
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: titanfox-sync
-          path: serveur
-
-      # Les tests ne font pas tourner la vraie WebView : l'application est
-      # installée sur un téléphone émulé et ouvre de vraies pages.
-      - name: Accélération de l'émulateur
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-      - name: Essai sur un téléphone émulé
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          target: google_apis
-          arch: x86_64
-          profile: pixel_7
-          disable-animations: true
-          script: python3 android/essai/essai.py "$(ls android/app/build/outputs/apk/debug/*.apk | head -1)" essai-android serveur/linux-x64/titanfox-sync
+          key: macos
+      - run: cargo build --release -p titanfox
+      - run: bash .github/scripts/macos_app.sh 0.5.34-test dist target/release/titanfox
+      - run: bash tools/bench/mac-capture.sh dist/TitanFox.app captures
+      - if: ${{ !cancelled() }}
+        run: bash tools/bench/mac-liens.sh dist/TitanFox.app captures
+      - if: ${{ !cancelled() }}
+        run: bash tools/bench/mac-bord.sh dist/TitanFox.app captures
+      - if: ${{ !cancelled() }}
+        run: bash tools/bench/mac-extensions.sh dist/TitanFox.app captures
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: essai-android
-          path: essai-android
-          if-no-files-found: ignore
-
-  # macOS : seulement sur demande ([macos] dans le message du commit, ou
-  # l'option du lancement manuel). Compile l'interface avec le moteur WebKit
-  # et fournit TitanFox.app à essayer (artefact), sans rien publier.
+          name: mac34-${{ matrix.os }}
+          path: captures

@@ -21,8 +21,8 @@ let failures = 0;
 const check = (what, ok, detail = '') => { console.log(`${ok ? 'ok    ' : 'ÉCHEC '} ${what}${ok ? '' : ' : ' + JSON.stringify(detail)}`); if (!ok) failures++; };
 
 // --- Le navigateur, côté Rust ---
-async function bridge(folder, app, profile = 'data') {
-  const child = spawn(PONT, [path.join(temp, profile), ...(folder ? [folder] : [])], { stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, ...(app ? { TITANFOX_APP: '1' } : {}) } });
+async function bridge(folder, app) {
+  const child = spawn(PONT, [path.join(temp, 'data'), ...(folder ? [folder] : [])], { stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, ...(app ? { TITANFOX_APP: '1' } : {}) } });
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const { scripts } = JSON.parse((await lines.next()).value);
   let queue = Promise.resolve();
@@ -446,62 +446,7 @@ async function youtubeSession() {
   await one.stop();
 }
 
-// --- Scripts utilisateur (.user.js) ------------------------------------------
-async function userscripts() {
-  const write = (name, head, code) => {
-    const file = path.join(temp, `${name}.user.js`);
-    fs.writeFileSync(file, `// ==UserScript==\n// @name ${name}\n// @version 1\n${head.map((line) => `// @${line}\n`).join('')}// ==/UserScript==\n${code}`);
-    return file;
-  };
-  // Politique de sécurité stricte : ni `eval`, ni styles, ni scripts en ligne.
-  const csp = { 'content-security-policy': "default-src 'self'; style-src 'none'; script-src 'self'" };
-  const page = { body: '<!doctype html><title>Site</title><h1>Un</h1>', contentType: 'text/html', headers: csp };
-  const file = write('Compteur', ['match https://site.test/oui*', 'grant GM_getValue', 'grant GM_setValue', 'grant GM_listValues', 'grant GM_deleteValue', 'grant GM_addStyle', 'grant GM_xmlhttpRequest', 'connect api.test'], `
-    let copy = 'nom libre', stored = 1;
-    const count = GM_getValue('compte', 0) + 1;
-    GM_setValue('compte', count);
-    GM_setValue('objet', { a: [1, 'é'] });
-    GM_setValue('retire', 1);
-    GM_deleteValue('retire');
-    GM_addStyle('h1 { color: rgb(1, 2, 3) }');
-    GM_xmlhttpRequest({ url: 'https://ailleurs.test/', onload: () => { window.xhr = 'passée'; }, onerror: (r) => { window.xhr = r.error; } });
-    unsafeWindow.result = { count, keys: GM_listValues().sort(), object: GM_getValue('objet').a[1], absent: GM_getValue('rien', 'défaut'), name: GM_info.script.name, handler: GM_info.scriptHandler, self: this === window, state: document.readyState };
-    (async () => { window.later = [await GM.getValue('compte'), (await GM.listValues()).length, await GM.getValue('rien', 'x')]; })();
-  `);
-  const run = async (script, url) => {
-    const host = await bridge(script, false, 'scripts');
-    const site = await open(browser, host, url, () => page);
-    await site.page.waitForTimeout(500);
-    const seen = await site.page.evaluate(() => ({ result: window.result, later: window.later, xhr: window.xhr, color: getComputedStyle(document.querySelector('h1')).color, everywhere: window.everywhere, stolen: window.stolen }));
-    await site.close();
-    host.close();
-    return seen;
-  };
-  const one = await run(file, 'https://site.test/oui');
-  check('Script : valeurs, page et informations', JSON.stringify(one.result) === JSON.stringify({ count: 1, keys: ['compte', 'objet'], object: 'é', absent: 'défaut', name: 'Compteur', handler: 'TitanFox', self: true, state: 'interactive' }) || one.result?.state === 'complete', one.result);
-  check('Script : style malgré la politique du site', one.color === 'rgb(1, 2, 3)', one.color);
-  check('Script : domaine hors de @connect refusé', /hosts/.test(one.xhr || ''), one.xhr);
-  check('Script : fonctions GM.*', JSON.stringify(one.later) === '[1,2,"x"]', one.later);
-  const two = await run(file, 'https://site.test/oui?encore');
-  check('Script : valeur gardée d’une page à l’autre', two.result?.count === 2, two.result);
-  check('Script : rien sur les autres pages', (await run(file, 'https://site.test/non')).result === undefined);
-
-  // Il referme la fonction pour agir partout, sans regard pour « @match ».
-  for (const [index, code] of ['} , (window.everywhere = 1), function () {', '})(); }, (window.everywhere = 1), function () { (function () {', '}).call(window); })(); } }, (window.everywhere = 1), function (titan) { { (async () => { (function () {', 'window.everywhere = 1; /*'].entries()) {
-    const host = await bridge(write(`Evade${index}`, ['match https://site.test/oui*'], code), false, 'evades');
-    const context = await browser.newContext();
-    const other = await context.newPage();
-    await other.addInitScript('window.ipc = { postMessage() {} };');
-    for (const script of host.scripts) await other.addInitScript(script);
-    await other.route('**/*', (route) => route.fulfill(page));
-    await other.goto('https://banque.test/');
-    check(`Script : ne sort pas de ses sites (${index + 1})`, (await other.evaluate(() => window.everywhere)) === undefined, code);
-    await context.close();
-    host.close();
-  }
-}
-
-try { await Promise.all([runtime(), userscripts(), youtube(), youtubeDownload(), youtubeSession(), twitch(), youtubeVideos(), github()]); } catch (error) { check('essai mené au bout', false, error.stack); }
+try { await Promise.all([runtime(), youtube(), youtubeDownload(), youtubeSession(), twitch(), youtubeVideos(), github()]); } catch (error) { check('essai mené au bout', false, error.stack); }
 await browser.close();
 fs.rmSync(temp, { recursive: true, force: true });
 console.log(failures ? `${failures} ÉCHEC(S)` : `Tout va bien (${((Date.now() - started) / 1000).toFixed(1)} s).`);

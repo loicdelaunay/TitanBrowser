@@ -19,7 +19,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -65,29 +64,13 @@ fun PageArea(model: AppModel, ui: UiState, tab: Tab?, modifier: Modifier = Modif
         // Site en http, certificat refusé, erreur réseau : par-dessus la page de la WebView.
         if (tab != null && !tab.isNewTab && !tab.crashed) tab.problem?.let { ProblemPage(browser, tab, it) }
         // Mode lecture : thème, taille et police de l'article.
-        if (tab != null && tab.readerMode && tab.id == browser.activeId && !browser.capture.running) {
+        if (tab != null && tab.readerMode && tab.id == browser.activeId) {
             SmallFloatingActionButton(onClick = { ui.readerSheet = true }, Modifier.align(Alignment.BottomEnd).padding(16.dp)) {
                 Text("Aa", style = MaterialTheme.typography.titleMedium)
             }
         }
         // Deux pages côte à côte : la recherche est dans celle de l'onglet actif.
-        if (tab != null && tab.id == browser.activeId && !browser.capture.running) browser.find?.let { FindBar(model, Modifier.align(Alignment.TopCenter)) }
-        // Mots de passe : liste d'un champ de connexion, proposition d'enregistrer.
-        if (tab != null && tab.id == browser.activeId && !tab.isNewTab && !browser.capture.running) {
-            val bottom = Modifier.align(Alignment.BottomCenter)
-            val captured = browser.capture.shown
-            if (captured != null) {
-                val context = LocalContext.current
-                CapturePreview(
-                    captured, bottom,
-                    onSave = { browser.capture.save(context, captured) },
-                    onShare = { browser.capture.share(context, captured) },
-                    onClose = browser.capture::dismiss,
-                )
-            } else {
-                PasswordPanels(model, ui, tab, bottom)
-            }
-        }
+        if (tab != null && tab.id == browser.activeId) browser.find?.let { FindBar(model, Modifier.align(Alignment.TopCenter)) }
     }
 }
 

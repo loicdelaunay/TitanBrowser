@@ -23,17 +23,13 @@ uniffi::setup_scaffolding!();
 
 mod addons;
 mod downloads;
-mod notifications;
 mod optimize;
 mod pages;
-mod passwords;
 mod theme;
 pub use addons::*;
 pub use downloads::*;
-pub use notifications::*;
 pub use optimize::*;
 pub use pages::*;
-pub use passwords::*;
 pub use theme::{Palette, palette};
 
 // --- Erreurs -------------------------------------------------------------------
@@ -314,8 +310,7 @@ impl Core {
     }
 
     /// Un cycle de synchronisation (voir [`CycleRequest`]) ; renvoie un [`CycleResponse`] en JSON.
-    /// `passwords` : le coffre, ouvert seulement si l'utilisateur synchronise ses mots de passe.
-    pub fn sync_cycle(&self, request_json: String, passwords: Option<Arc<Passwords>>) -> Result<String> {
+    pub fn sync_cycle(&self, request_json: String) -> Result<String> {
         let request: CycleRequest = serde_json::from_str(&request_json)?;
         let credentials: Credentials = serde_json::from_str(&request.credentials)?;
         let mut mirror = MirrorState { revision: request.mirror.revision, base: request.mirror.base, ..MirrorState::default() };
@@ -325,7 +320,7 @@ impl Core {
             shared_settings: self.shared_settings.clone(),
             // Pas d'extensions sur Android.
             extensions: None,
-            passwords: passwords.filter(|_| request.settings.passwords).and_then(|p| p.sync_host()),
+            passwords: None,
             credentials,
             settings: request.settings,
             device_name: request.device_name,
@@ -465,7 +460,6 @@ enum EffectDto {
     DataChanged,
     SettingsChanged,
     AppsChanged,
-    PasswordsChanged,
     Open { url: String },
     Close { url: String },
     #[serde(rename_all = "camelCase")]
@@ -484,7 +478,8 @@ impl From<Effect> for EffectDto {
             Effect::AppsChanged => Self::AppsChanged,
             // Pas d'extensions sur Android : sans effet.
             Effect::ExtensionsChanged => Self::DataChanged,
-            Effect::PasswordsChanged => Self::PasswordsChanged,
+            // Pas de coffre de mots de passe sur Android : jamais émis.
+            Effect::PasswordsChanged => Self::DataChanged,
             Effect::Open(url) => Self::Open { url },
             Effect::Close(url) => Self::Close { url },
             Effect::MirrorOpen { key, url } => Self::MirrorOpen { key, url },

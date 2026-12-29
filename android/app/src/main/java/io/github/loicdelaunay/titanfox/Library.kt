@@ -26,6 +26,7 @@ interface Library : BrowserStorage {
     suspend fun favicon(host: String): ByteArray? = null
 
     suspend fun removePermission(origin: String, kind: String) {}
+    suspend fun permissions(): List<SitePermissionRecord> = emptyList()
 }
 
 class CoreLibrary(private val core: () -> Core?, private val scope: CoroutineScope, private val onChange: () -> Unit) : Library {

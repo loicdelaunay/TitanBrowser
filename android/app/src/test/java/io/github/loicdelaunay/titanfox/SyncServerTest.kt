@@ -27,7 +27,7 @@ class SyncServerTest {
 
     private fun cycle(core: Core, credentials: String, tabs: TabSetJson?, pending: List<PendingJson> = emptyList(), full: Boolean = false): CycleResponseJson {
         val request = CycleRequestJson(credentials, SyncPrefs(), "Téléphone de test", tabs, null, MirrorJson(), pending, full, System.currentTimeMillis())
-        return JSON.decodeFromString(core.syncCycle(JSON.encodeToString(request), null))
+        return JSON.decodeFromString(core.syncCycle(JSON.encodeToString(request)))
     }
 
     @Test

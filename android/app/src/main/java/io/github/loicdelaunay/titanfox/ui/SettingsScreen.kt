@@ -59,8 +59,7 @@ private val SECTIONS = listOf(
     Section("search", R.drawable.ic_search, "Recherche", "Moteur, suggestions"),
     Section("privacy", R.drawable.ic_shield, "Confidentialité", "Cookies, données des sites, navigateur par défaut"),
     Section("private", R.drawable.ic_domino_mask, "Navigation privée", "Réglages propres aux onglets privés"),
-    Section("permissions", R.drawable.ic_shield_lock, "Autorisations des sites", "Caméra, micro, position, notifications, par site"),
-    Section("passwords", R.drawable.ic_key, "Mots de passe", "Enregistrés, remplis au toucher, forts, par site"),
+    Section("permissions", R.drawable.ic_shield_lock, "Autorisations des sites", "Caméra, micro, position, par site"),
     Section("downloads", R.drawable.ic_download, "Téléchargements", "Segments, téléchargements simultanés, dossier"),
     Section("reader", R.drawable.ic_description, "Mode lecture", "Thème, taille du texte, sites ouverts en lecture"),
     Section("performance", R.drawable.ic_memory, "Performances", "Optimisation réseau, onglets en arrière-plan, mémoire"),
@@ -146,7 +145,6 @@ private fun SectionContent(model: AppModel, id: String, onSection: (String) -> U
                 PerformanceSection(model, settings, update)
             }
             "permissions" -> PermissionsSection(model)
-            "passwords" -> PasswordsSection(model, settings, update)
             "downloads" -> DownloadsSection(model, settings, update)
             "reader" -> ReaderSection(settings, update)
             "addons" -> AddonsSection(model, settings, update)
@@ -845,9 +843,7 @@ private fun PermissionsSection(model: AppModel) {
     val labels = mapOf("camera" to "Caméra", "microphone" to "Micro", "geolocation" to "Position", "notifications" to "Notifications")
     Group(null) {
         Text(
-            "Ce que vous avez répondu aux sites (« Mémoriser pour ce site »). Désactiver bloque, « Oublier » fait redemander. " +
-                "Les notifications d'un site n'arrivent que tant que son onglet est ouvert et que TitanFox tourne : Android l'arrête quelque " +
-                "temps après que vous l'avez quitté.",
+            "Ce que vous avez répondu aux sites (« Mémoriser pour ce site »). Désactiver bloque, « Oublier » fait redemander.",
             Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -869,14 +865,12 @@ private fun PermissionsSection(model: AppModel) {
                     Switch(checked = decision.allow, onCheckedChange = { allow ->
                         scope.launch {
                             model.library.setPermission(decision.origin, decision.kind, allow)
-                            model.browser.notifications.refresh()
                             revision++
                         }
                     })
                     TextButton(onClick = {
                         scope.launch {
                             model.library.removePermission(decision.origin, decision.kind)
-                            model.browser.notifications.refresh()
                             revision++
                         }
                     }) { Text("Oublier") }

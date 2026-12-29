@@ -64,7 +64,7 @@ pub fn pack_folder(folder: &Path) -> Result<Vec<u8>> {
 
 /// Installe une archive du catalogue, qui doit bien contenir `id` en `version`.
 pub(crate) fn install_archive(data_dir: &Path, bytes: &[u8], id: &str, version: &str) -> Result<Addon> {
-    place(data_dir, read_zip(bytes)?, None, true, |addon| {
+    place(data_dir, read_zip(bytes)?, None, |addon| {
         if addon.id() != id || addon.manifest.version != version {
             bail!("l'archive contient {} {}, pas {id} {version}", addon.id(), addon.manifest.version);
         }
@@ -82,18 +82,12 @@ pub fn install(data_dir: &Path, source: &Path) -> Result<Addon> {
     } else {
         read_zip(&fs::read(source).with_context(|| format!("{} illisible", source.display()))?)?
     };
-    place(data_dir, files, Some(source), false, |_| Ok(()))
-}
-
-/// Installe des fichiers préparés par TitanFox (script utilisateur) : jamais
-/// mis à jour tout seuls.
-pub(crate) fn place_user(data_dir: &Path, files: Files) -> Result<Addon> {
-    place(data_dir, files, None, false, |_| Ok(()))
+    place(data_dir, files, Some(source), |_| Ok(()))
 }
 
 /// Pose les fichiers dans le profil. `source` : d'où ils viennent, pour une
-/// installation à la main. `sealed` : ils viennent du catalogue, tels quels.
-fn place(data_dir: &Path, files: Files, source: Option<&Path>, sealed: bool, check: impl FnOnce(&Addon) -> Result<()>) -> Result<Addon> {
+/// installation à la main ; sinon, ils viennent du catalogue.
+fn place(data_dir: &Path, files: Files, source: Option<&Path>, check: impl FnOnce(&Addon) -> Result<()>) -> Result<Addon> {
     let root = files
         .iter()
         .filter(|(path, _)| path.file_name().is_some_and(|name| name == "addon.json"))
@@ -112,7 +106,7 @@ fn place(data_dir: &Path, files: Files, source: Option<&Path>, sealed: bool, che
             fs::create_dir_all(target.parent().unwrap_or(&staging))?;
             fs::write(target, bytes)?;
         }
-        if sealed {
+        if source.is_none() {
             fs::write(staging.join(SEAL), seal(&files))?;
         }
         let addon = Addon::read(&staging)?;

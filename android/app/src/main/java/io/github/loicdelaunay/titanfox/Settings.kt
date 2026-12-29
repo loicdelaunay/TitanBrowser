@@ -157,23 +157,6 @@ data class SyncPrefs(
     @SerialName("snapshot_minutes") val snapshotMinutes: Int = 60,
     @SerialName("snapshot_keep") val snapshotKeep: Int = 10,
     val sessions: Boolean = true,
-    /** Mots de passe du gestionnaire de TitanFox : seulement si l'utilisateur le demande. */
-    val passwords: Boolean = false,
-)
-
-/** Gestionnaire de mots de passe : propre à cet appareil, jamais synchronisé. */
-@Serializable
-data class PasswordPrefs(
-    /** Interrupteur général : proposer d'enregistrer et de remplir. */
-    val enabled: Boolean = true,
-    val offerSave: Boolean = true,
-    /** Proposer un mot de passe fort dans les inscriptions. */
-    val suggest: Boolean = true,
-    /**
-     * Android a déjà un gestionnaire (Google, Bitwarden…) : TitanFox agit-il
-     * quand même ? null : pas encore demandé.
-     */
-    val beside: Boolean? = null,
 )
 
 /** Règle du mode sombre pour un site (comme sur ordinateur). */
@@ -348,7 +331,6 @@ data class AppSettings(
     val darkMode: DarkModePrefs = DarkModePrefs(),
     /** Confidentialité réglée sur ordinateur (clé `privacy`, reçue par la synchronisation). */
     val privacy: kotlinx.serialization.json.JsonObject? = null,
-    val passwords: PasswordPrefs = PasswordPrefs(),
     val updateCheck: Boolean = true,
     val updateHours: Int = 1,
     val sync: SyncPrefs = SyncPrefs(),

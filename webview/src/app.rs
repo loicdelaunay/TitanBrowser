@@ -16,10 +16,10 @@ use base64::Engine as _;
 use titanfox_host::blocker::{self, Blocker, Engine as Filters};
 use titanfox_host::config::Config;
 use titanfox_host::ipc::{self, Outbox};
-use titanfox_host::platform;
+use titanfox_host::{platform, shortcuts};
 use titanfox_ipc::{
     Cookie, DarkModeConfig, ENGINE_TAB_ID_BASE, EngineMsg, LoadState, PerformanceConfig, PopupLevel, PrivacyConfig,
-    Rect, ShellMsg, TabId, TabStat, TrackingLevel,
+    Rect, ShellMsg, Shortcut, TabId, TabStat, TrackingLevel,
 };
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
@@ -41,6 +41,7 @@ use webview2_com::{
 };
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::System::Com::{IStream, STREAM_SEEK_SET};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
     HWND_TOP, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos,
@@ -63,10 +64,8 @@ use crate::{popup, scripts};
 
 mod cdp;
 mod downloads;
-mod forms;
 mod native_blocker;
 mod optimize;
-mod keys;
 mod page_menu;
 mod reload;
 use cdp::{Driven, PageDialog};
@@ -87,10 +86,6 @@ pub enum UserEvent {
     /// resté en arrière-plan.
     LoadFinished { id: TabId },
     SuspendIfHidden { id: TabId },
-    /// Message d'un formulaire dans un cadre d'un autre site (voir `forms`).
-    FrameForm { id: TabId, key: u32, source: String, body: titanfox_ipc::Secret },
-    /// Message prêt pour le shell, depuis un rappel de script.
-    Forward(Box<EngineMsg>),
     /// Une page demande une nouvelle fenêtre : elle devient un onglet.
     OpenTab { opener: TabId, url: String, background: bool },
     /// La page a demandé sa fermeture (`window.close`).
@@ -285,12 +280,6 @@ struct Shared {
     addon_scripts: RefCell<Vec<String>>,
     /// Script du gestionnaire de mots de passe (vide : désactivé).
     password_script: RefCell<String>,
-    /// Remplissage des adresses et des cartes (voir `forms`).
-    forms: forms::Forms,
-    /// Raccourcis en vigueur (voir `keys`).
-    keymap: RefCell<titanfox_ipc::shortcuts::Keymap>,
-    /// Raccourci que la page peut garder pour elle, et quand il a été tapé.
-    left_to_page: Cell<Option<(titanfox_ipc::Shortcut, Instant)>>,
     /// Dernière navigation commencée, par onglet (identifiant de WebView2).
     navigations: RefCell<HashMap<TabId, u64>>,
     environment: RefCell<Option<ICoreWebView2Environment>>,
@@ -877,12 +866,9 @@ fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) 
         .with_hotkeys_zoom(true)
         .with_initialization_script(popup::CLICK_SCRIPT)
         .with_initialization_script(LINK_NEW_TAB_SCRIPT)
-        .with_initialization_script(keys::UNUSED_KEY_SCRIPT)
         .with_ipc_handler(move |request| {
             let body = request.body();
-            if body == keys::UNUSED_KEY {
-                keys::unused(&ipc_shared);
-            } else if let Some(message) = body.strip_prefix(titanfox_ipc::ADDON_MESSAGE_PREFIX) {
+            if let Some(message) = body.strip_prefix(titanfox_ipc::ADDON_MESSAGE_PREFIX) {
                 ipc_shared.send(&EngineMsg::AddonMessage { id, body: message.to_owned() });
             } else if let Some(message) = body.strip_prefix(titanfox_translate::PAGE_PREFIX) {
                 ipc_shared.send(&EngineMsg::TranslateMessage { id, body: message.to_owned() });
@@ -891,8 +877,6 @@ fn tab_builder<'a>(builder: WebViewBuilder<'a>, shared: &Rc<Shared>, id: TabId) 
                 if message.len() <= titanfox_pages::passwords::MAX_MESSAGE && !ipc_shared.password_script.borrow().is_empty() {
                     ipc_shared.send(&EngineMsg::PasswordMessage { id, source: request.uri().to_string(), body: message.into() });
                 }
-            } else if let Some(message) = body.strip_prefix(titanfox_pages::forms::MESSAGE_PREFIX) {
-                forms::page_message(&ipc_shared, id, request.uri().to_string(), message);
             } else if let Some(click) = body.strip_prefix(popup::CLICK_MESSAGE) {
                 ipc_shared.clicks.borrow_mut().insert(id, (popup::parse_click(click), Instant::now()));
             } else if let Some(url) = body.strip_prefix("__tf_open_tab:") {
@@ -1383,11 +1367,6 @@ fn browser_args(gpu: &str, smooth_scrolling: bool, engine_flags: &str, devtools_
     if flags.contains(&"webrtc_block") {
         args.push("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
     }
-    // DNS chiffré ou proxy : tout passe par le relais de TitanFox, qui résout
-    // les noms. Chromium garde « localhost » en direct.
-    let relay = flags.iter().find_map(|flag| flag.strip_prefix("relay=")?.parse::<u16>().ok());
-    let relay = relay.map(|port| format!("--proxy-server=http://127.0.0.1:{port}"));
-    args.extend(relay.as_deref());
     let debugging = devtools_port.map(|port| format!("--remote-debugging-port={port}"));
     args.extend(debugging.as_deref());
     args.join(" ")
@@ -1568,9 +1547,6 @@ impl Engine {
             popup_policy: RefCell::default(),
             addon_scripts: RefCell::default(),
             password_script: RefCell::default(),
-            forms: forms::Forms::default(),
-            keymap: RefCell::new(keys::default_keymap()),
-            left_to_page: Cell::new(None),
             navigations: RefCell::default(),
             environment: RefCell::default(),
             cpu_samples: RefCell::default(),
@@ -2021,8 +1997,7 @@ impl Engine {
             let _ = unsafe { core.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(old.as_str())) };
         }
         let passwords = self.shared.password_script.borrow();
-        let forms = self.shared.forms.script.borrow();
-        for script in [&*passwords, &*forms].into_iter().filter(|script| !script.is_empty()).chain(self.shared.addon_scripts.borrow().iter()) {
+        for script in Some(&*passwords).filter(|script| !script.is_empty()).into_iter().chain(self.shared.addon_scripts.borrow().iter()) {
             let slot = slot.clone();
             // SAFETY: idem.
             let _ = unsafe {
@@ -3111,9 +3086,32 @@ impl Engine {
 
             let shared = shared_ref.clone();
             controller.add_AcceleratorKeyPressed(
-                &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| match args {
-                    Some(args) => keys::pressed(&shared, &args),
-                    None => Ok(()),
+                &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+                    args.KeyEventKind(&mut kind)?;
+                    if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN {
+                        return Ok(());
+                    }
+                    let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+                    args.PhysicalKeyStatus(&mut status)?;
+                    let mut key = 0u32;
+                    args.VirtualKey(&mut key)?;
+                    let down = |vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY| GetKeyState(vk.0 as i32) < 0;
+                    let Some(shortcut) = shortcuts::from_virtual_key(key, down(VK_CONTROL), down(VK_SHIFT), down(VK_MENU))
+                    else {
+                        return Ok(());
+                    };
+                    args.SetHandled(true)?;
+                    // Une touche maintenue ne répète pas l'action.
+                    if status.WasKeyDown.as_bool() {
+                        return Ok(());
+                    }
+                    if matches!(shortcut, Shortcut::FocusAddressBar | Shortcut::NewTab) {
+                        platform::focus_shell();
+                    }
+                    shared.send(&EngineMsg::Shortcut { shortcut });
+                    Ok(())
                 })),
                 &mut token,
             )?;
@@ -3201,11 +3199,6 @@ impl Engine {
                     })),
                     &mut token,
                 )?;
-            }
-
-            // --- Formulaires des cadres d'autres sites (voir `forms`).
-            if let Err(error) = forms::watch(shared_ref, core, id) {
-                eprintln!("titanfox-webview : cadres non suivis : {error}");
             }
 
             // --- Liens magnet ouverts par la page (protocole externe).
@@ -3603,7 +3596,6 @@ impl Engine {
         self.shared.clicks.borrow_mut().remove(&id);
         self.shared.navigations.borrow_mut().remove(&id);
         self.shared.blocked.borrow_mut().remove(&id);
-        self.shared.forms.forget(id);
         self.shared.documents.borrow_mut().remove(&id);
         self.shared.loads.borrow_mut().forget(Page::Tab(id));
         self.shared.https_upgraded.borrow_mut().remove(&id);
@@ -3791,16 +3783,7 @@ impl Engine {
                     }
                 }
             },
-            // WebView2 a ses notifications et son avertissement de certificat.
-            ShellMsg::SetNotificationDecisions { .. } | ShellMsg::ForgetCertificate { .. } => {},
             ShellMsg::SetPasswordManager { enabled, capture } => self.set_password_manager(enabled, capture),
-            ShellMsg::SetFormFiller { addresses, cards, capture } => self.set_form_filler(addresses, cards, capture),
-            ShellMsg::FillForm { id, page, origin, frame, field, values } => self.fill_form(id, &page, &origin, frame, field, &values),
-            // La page entière passe par le protocole DevTools (`Page.captureSnapshot`).
-            ShellMsg::SaveArchive { request, .. } => {
-                self.shared.send(&EngineMsg::EvalResult { request, result: Err("archive propre à WebKit".into()) });
-            },
-            ShellMsg::SetShortcuts { keys } => *self.shared.keymap.borrow_mut() = keys,
             ShellMsg::FillPassword { id, origin, field, username, password } => {
                 self.fill_password(id, &origin, field, username.as_deref(), password.as_ref());
             },
@@ -4143,8 +4126,6 @@ impl Engine {
                     self.suspend_tab(id);
                 }
             },
-            UserEvent::FrameForm { id, key, source, body } => self.on_frame_form(id, key, source, body),
-            UserEvent::Forward(message) => self.shared.send(&message),
             UserEvent::CloseTab { id } => {
                 self.remove(id);
                 self.shared.send(&EngineMsg::TabClosed { id });
@@ -4239,8 +4220,6 @@ mod tests {
         assert!(browser_args("auto", true, "gpu_raster,webrtc_block", None).contains("--enable-gpu-rasterization"));
         assert!(browser_args("auto", true, "no_hw_accel", None).contains("--disable-gpu"));
         assert!(browser_args("auto", true, "web_payments", None).contains("--enable-features=HardwareMediaKeyHandling,WebPayments"));
-        assert!(browser_args("auto", true, "relay=4100", None).ends_with(" --proxy-server=http://127.0.0.1:4100"));
-        assert!(!browser_args("auto", true, "relay", None).contains("--proxy-server"));
         assert!(browser_args("auto", true, "", Some(6080)).ends_with(" --remote-debugging-port=6080"));
         assert_eq!(titanfox_ipc::webview_folder("auto", true), "webview2");
         assert_eq!(titanfox_ipc::webview_folder("high_performance", false), "webview2-hp-noss");

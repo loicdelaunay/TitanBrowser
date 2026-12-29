@@ -345,12 +345,6 @@ impl Browser {
     /// Entrée de TitanFox choisie dans le menu du moteur.
     pub(super) fn on_page_command(&mut self, id: TabId, command: PageCommand, window: &mut Window, cx: &mut Context<Self>) {
         let shot = match command {
-            PageCommand::ReadLater { link: Some(link), title } => return self.read_later(&[(link, title)], cx),
-            PageCommand::ReadLater { link: None, .. } => {
-                let page = self.index_of(id).map(|index| (self.tabs[index].url.clone(), self.tabs[index].title.clone()));
-                return self.read_later(&page.into_iter().collect::<Vec<_>>(), cx);
-            },
-            PageCommand::SavePage => return self.save_page(id, super::save_page::Format::Complete, cx),
             PageCommand::CaptureFull => Shot::Full,
             PageCommand::CaptureVisible => Shot::Visible,
             PageCommand::CaptureElement => Shot::Element,
@@ -423,7 +417,8 @@ impl Browser {
                     Err(error) => {
                         log::warn!("capture de la page : {error}");
                         this.close_capture(cx);
-                        this.show_toast(format!("Capture impossible : {error}."), None, cx);
+                        this.notice = Some(format!("Capture impossible : {error}."));
+                        cx.notify();
                     },
                 }
             });
@@ -468,7 +463,7 @@ impl Browser {
                 shown.saved = true;
                 shown.text = format!("Enregistrée dans {}", folder.file_name().unwrap_or_default().to_string_lossy());
             },
-            Err(error) => self.show_toast(format!("Enregistrement impossible : {error}."), None, cx),
+            Err(error) => self.notice = Some(format!("Enregistrement impossible : {error}.")),
         }
         cx.notify();
     }

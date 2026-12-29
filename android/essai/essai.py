@@ -5,9 +5,8 @@
 
 Les tests ordinaires ne font pas tourner la vraie WebView. Ici l'application
 est installée et ouvre de vraies pages : réseau local, site en http,
-certificat refusé, adresse introuvable, redirection vers un site en http,
-page modifiée par un addon ou par un script utilisateur, mot de passe
-enregistré puis rempli, capture de page et notification d'un site. Avec l'exécutable du serveur de synchronisation,
+certificat refusé, adresse introuvable, redirection vers un site en http, et
+page modifiée par un addon. Avec l'exécutable du serveur de synchronisation,
 essaie aussi l'optimisation réseau : un relais note ce que l'application demande.
 """
 import base64
@@ -29,39 +28,7 @@ SYNC = sys.argv[3] if len(sys.argv) > 3 else None
 PACKAGE = "io.github.loicdelaunay.titanfox.debug"
 # L'ordinateur, vu de l'émulateur.
 LOCAL = "http://10.0.2.2:8123"
-# Le même, par « adb reverse » : un site sûr pour Chromium, comme en https (notifications).
-SECURE = "http://localhost:8123"
 CONTINUE = "Continuer quand même"
-PAGES = {
-    "/connexion": """<!doctype html><title>Connexion</title><h1>Connexion</h1><h2>Rien</h2>
-<form action="/bienvenue"><p><label for="u">Compte du terrier</label><br><input id="u" name="login" autocomplete="username">
-<p><label for="p">Code du terrier</label><br><input id="p" name="mdp" type="password"><p><button>Entrer</button></form>
-<script>setInterval(() => { document.querySelector('h2').textContent = u.value ? `${u.value} avec ${p.value.length} signes` : 'Rien'; }, 300);
-document.querySelector('form').addEventListener('submit', () => { p.name = ''; });</script>""",
-    "/bienvenue": "<!doctype html><title>Bienvenue</title><h1>Bienvenue au terrier</h1>",
-    "/longue": """<!doctype html><title>Longue</title><meta name="viewport" content="width=device-width"><style>body{margin:0}nav{position:fixed;top:0;background:#fc0;width:100%}
-section{height:90vh;font-size:40px;padding-top:40px}section:nth-child(odd){background:#cde}</style><nav>Barre fixe</nav>
-<script>for (let i = 1; i <= 6; i++) document.write(`<section>Partie ${i}</section>`)</script>""",
-    "/notification": """<!doctype html><title>Notification</title><h1>Pas encore</h1><button style="font-size:30px">Prévenir</button>
-<script>document.querySelector('button').onclick = async () => {
-  const answer = await Notification.requestPermission();
-  const note = new Notification('Message du terrier', { body: 'Bonjour', tag: 'essai' });
-  note.onshow = () => { document.querySelector('h1').textContent = `Notification ${answer}`; };
-  note.onclick = () => { document.querySelector('h1').textContent = 'Notification touchée'; };
-};</script>""",
-}
-USER_SCRIPT = """// ==UserScript==
-// @name        Script du terrier
-// @version     1.0
-// @author      Renard
-// @match       http://localhost/script*
-// @grant       GM_getValue
-// @grant       GM_setValue
-// ==/UserScript==
-const visits = GM_getValue('visites', 0) + 1;
-GM_setValue('visites', visits);
-document.querySelector('h1').textContent = `Script actif, visite ${visits}`;
-"""
 # Relais entre l'application et le serveur de synchronisation, et ce qu'il a vu passer.
 RELAY = 8124
 SYNC_PORT = 8125
@@ -104,18 +71,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write("<!doctype html><h1>Accès refusé</h1>".encode())
             return
-        if self.path == "/essai.user.js":
-            self.send_response(200)
-            self.send_header("Content-Type", "text/javascript; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(USER_SCRIPT.encode())
-            return
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.end_headers()
-        if page := PAGES.get(self.path.partition("?")[0]):
-            self.wfile.write(page.encode())
-            return
         if self.path == "/prive":
             self.wfile.write("<!doctype html><title>Privé</title><h1>Espace privé ouvert</h1>".encode())
             return
@@ -224,18 +182,6 @@ def wait(text, seconds=45):
     raise AssertionError(f"« {text} » absent de l'écran, qui montre : {[n[0][:60] for n in seen]}")
 
 
-def tap_exact(text, seconds=10):
-    """Touche ce texte précis (« Enregistrer », pas « Enregistrer le mot de passe ? »)."""
-    end = time.time() + seconds
-    while True:
-        seen = nodes()
-        if node := next((node for node in seen if node[0] == text), None):
-            break
-        assert time.time() < end, f"« {text} » absent de l'écran, qui montre : {[n[0][:60] for n in seen]}"
-        time.sleep(1)
-    adb("shell", "input", "tap", str(node[1]), str(node[2]))
-
-
 def tap(text):
     node = find(text, wait(text, 10))
     adb("shell", "input", "tap", str(node[1]), str(node[2]))
@@ -338,96 +284,6 @@ def addon_changes_the_page():
     open_url(f"{LOCAL}/addon")
     wait("Addon android loading gardé")
     shot("addon")
-
-
-def password_saved_then_filled():
-    """Connexion, « Enregistrer », puis retour : l'identifiant est proposé et rempli au toucher."""
-    open_url(f"{SECURE}/connexion")
-    seen = wait("Compte du terrier")
-    time.sleep(3)
-    # Téléphone qui a déjà un gestionnaire : TitanFox demande qui s'en charge.
-    if find("Utiliser TitanFox", nodes()):
-        tap("Utiliser TitanFox")
-        time.sleep(2)
-        open_url(f"{SECURE}/connexion?choisi")
-        seen = wait("Compte du terrier")
-    assert not find("TitanFox · localhost", seen), "liste ouverte sans avoir touché le champ"
-    tap("Compte du terrier")
-    adb("shell", "input", "text", "renard")
-    tap("Code du terrier")
-    adb("shell", "input", "text", "terrier")
-    wait("renard avec 7 signes", 15)
-    tap_exact("Entrer")
-    wait("Bienvenue au terrier")
-    wait("Enregistrer le mot de passe", 20)
-    shot("mot-de-passe-enregistrer")
-    time.sleep(1)
-    tap_exact("Enregistrer")
-    wait("Mot de passe enregistré", 15)
-    open_url(f"{SECURE}/connexion?encore")
-    wait("Rien")
-    tap("Compte du terrier")
-    wait("TitanFox · localhost", 15)
-    shot("mot-de-passe-liste")
-    # Un geste dans la demi-seconde qui suit l'ouverture ne compte pas.
-    time.sleep(1)
-    tap_exact("renard")
-    wait("renard avec 7 signes", 15)
-
-
-def page_captured():
-    """Toute une page, plus haute que l'écran : l'image du presse-papiers est à sa taille."""
-    open_url(f"{SECURE}/longue")
-    wait("Partie 1")
-    time.sleep(1)
-    tap_exact("Menu")
-    tap("Capturer la page")
-    tap("Toute la page")
-    wait("Capture copiée", 60)
-    shot("capture-apercu")
-    name = adb("shell", "run-as", PACKAGE, "ls", "-t", "cache/captures").stdout.decode().split()[0]
-    image = adb("exec-out", "run-as", PACKAGE, "cat", f"cache/captures/{name}").stdout
-    OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / "capture-page.png").write_bytes(image)
-    assert image.startswith(b"\x89PNG"), image[:40]
-    width, height = int.from_bytes(image[16:20], "big"), int.from_bytes(image[20:24], "big")
-    print(f"       {width} × {height}", flush=True)
-    # Six parties de 90 % de l'écran, à la largeur de l'écran.
-    assert width >= 700 and height > 4 * width, f"image de {width} × {height}"
-    wait("Partie 1", 15)
-
-
-def site_notification():
-    """Accord demandé, notification affichée ; la toucher ramène à la page, qui l'apprend."""
-    open_url(f"{SECURE}/notification")
-    wait("Pas encore")
-    tap_exact("Prévenir")
-    wait("les notifications", 15)
-    shot("notification-accord")
-    tap_exact("Autoriser")
-    wait("Notification granted", 20)
-    shown = adb("shell", "dumpsys", "notification", "--noredact").stdout.decode("utf-8", "replace")
-    assert "Message du terrier" in shown, "notification absente"
-    adb("shell", "input", "keyevent", "HOME")
-    time.sleep(1)
-    adb("shell", "cmd", "statusbar", "expand-notifications")
-    wait("Message du terrier", 20)
-    shot("notification")
-    tap("Message du terrier")
-    wait("Notification touchée", 20)
-
-
-def user_script_installed():
-    """Une adresse en .user.js montre le script ; accepté, il agit et garde ses données."""
-    open_url(f"{SECURE}/essai.user.js")
-    seen = wait("Installer ce script")
-    assert find("localhost/script", seen) and find("Renard", seen), "sites ou auteur absents"
-    shot("script-utilisateur")
-    tap_exact("Installer")
-    wait("Script du terrier 1.0", 20)
-    for visit in (1, 2):
-        open_url(f"{SECURE}/script?{visit}")
-        wait(f"Script actif, visite {visit}")
 
 
 def sync_account():
@@ -667,7 +523,6 @@ def main():
     server = http.server.ThreadingHTTPServer(("0.0.0.0", 8123), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     adb("install", "-r", "-g", APK)
-    adb("reverse", "tcp:8123", "tcp:8123")
     adb("logcat", "-c", check=False)
     if os.environ.get("ETAPE"):
         sys.exit(1 if run((globals()[os.environ["ETAPE"]],)) else 0)
@@ -676,7 +531,7 @@ def main():
     if SYNC:
         sync_server = start_sync_server()
         optimize_steps = (sync_account, optimized_images, many_slow_images, without_the_server)
-    failures = run((declined, local_network, password_protected_site, back_after_a_link, back_after_a_link_with_result, insecure_site, accepted_site_opens_again, redirect_to_http, bad_certificate, unknown_site, page_after_an_error, addon_changes_the_page, user_script_installed, password_saved_then_filled, page_captured, site_notification, *optimize_steps))
+    failures = run((declined, local_network, password_protected_site, back_after_a_link, back_after_a_link_with_result, insecure_site, accepted_site_opens_again, redirect_to_http, bad_certificate, unknown_site, page_after_an_error, addon_changes_the_page, *optimize_steps))
     # Application neuve : la proposition revient, acceptée cette fois.
     adb("uninstall", PACKAGE)
     adb("install", "-g", APK)

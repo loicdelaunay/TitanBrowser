@@ -14,8 +14,7 @@ d'Android, et le même cœur Rust pour la synchronisation et la base locale.
 
 | Dossier | Rôle |
 | --- | --- |
-| `app/src/main/java/.../browser/` | Onglets, WebView, fenêtres surgissantes, téléchargements, autorisations, captures de page, notifications des sites |
-| `app/src/main/java/.../passwords/` | Mots de passe : clé du coffre dans le Keystore, état des panneaux, presse-papiers |
+| `app/src/main/java/.../browser/` | Onglets, WebView, fenêtres surgissantes, téléchargements, autorisations |
 | `app/src/main/java/.../ui/` | Interface : barre d'outils, onglets (grille, barre, côté), dispositions pliables, réglages |
 | `app/src/main/java/.../sync/` | Synchronisation : appels au cœur Rust, compte chiffré par le Keystore |
 | `app/src/main/java/.../update/` | Mises à jour depuis les Releases GitHub |
@@ -104,6 +103,5 @@ demande une fois l'autorisation d'installer des applications).
 
 Les tests ordinaires remplacent la WebView. `android/essai/essai.py` installe
 l'APK de test (adb) et ouvre de vraies pages : réseau local en http, site
-public en http, certificat refusé, adresse introuvable, mot de passe enregistré
-puis rempli, page capturée, notification d'un site, script utilisateur installé. La CI le lance sur un
+public en http, certificat refusé, adresse introuvable. La CI le lance sur un
 téléphone émulé quand Android est demandé (`[android]`).

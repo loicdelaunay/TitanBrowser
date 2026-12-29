@@ -6,7 +6,6 @@ use std::sync::{Arc, RwLock};
 
 use serde_json::json;
 use titanfox_addons::catalogue::Catalogue;
-use titanfox_addons::userscript;
 use titanfox_addons::{self as addons, Action, Addon, Context, MESSAGE_PREFIX, Registry, States, Storage};
 
 use crate::CoreError;
@@ -29,79 +28,6 @@ pub enum AddonAction {
     OpenTab { url: String },
     Toast { text: String },
     Nothing,
-}
-
-/// Script utilisateur prêt à être installé : ses bibliothèques sont déjà
-/// téléchargées, ce que l'écran montre est ce qui sera installé.
-#[derive(uniffi::Object)]
-pub struct UserScriptDraft {
-    draft: userscript::Draft,
-    replaces: Option<String>,
-}
-
-/// Ce qu'il faut montrer avant d'accepter un script utilisateur.
-#[derive(uniffi::Record)]
-pub struct UserScriptInfo {
-    pub name: String,
-    pub version: String,
-    pub description: String,
-    pub author: String,
-    /// D'où il vient ; vide : un fichier.
-    pub source: String,
-    /// Version installée qu'il remplace.
-    pub replaces: Option<String>,
-    pub matches: Vec<String>,
-    pub exclude: Vec<String>,
-    pub all_sites: bool,
-    /// Domaines qu'il pourra joindre (« *.api.fr » : sous-domaines compris).
-    pub connect: Vec<String>,
-    pub storage: bool,
-    pub libraries: Vec<UserScriptLibrary>,
-    pub warnings: Vec<String>,
-    pub sha256: String,
-    pub code: String,
-}
-
-#[derive(uniffi::Record)]
-pub struct UserScriptLibrary {
-    pub url: String,
-    pub sha256: String,
-}
-
-#[uniffi::export]
-impl UserScriptDraft {
-    pub fn info(&self) -> UserScriptInfo {
-        let draft = &self.draft;
-        UserScriptInfo {
-            name: draft.name.clone(),
-            version: draft.version.clone(),
-            description: draft.description.clone(),
-            author: draft.author.clone(),
-            source: draft.record.source.clone(),
-            replaces: self.replaces.clone(),
-            matches: draft.matches.clone(),
-            exclude: draft.exclude.clone(),
-            all_sites: draft.all_sites,
-            connect: draft.connect.clone(),
-            storage: draft.storage,
-            libraries: draft.record.requires.iter().map(|l| UserScriptLibrary { url: l.url.clone(), sha256: l.sha256.clone() }).collect(),
-            warnings: draft.warnings.clone(),
-            sha256: draft.record.sha256.clone(),
-            code: draft.code.clone(),
-        }
-    }
-}
-
-/// L'adresse est-elle celle d'un script utilisateur (`.user.js`) ?
-#[uniffi::export]
-pub fn is_user_script_url(url: String) -> bool {
-    userscript::is_script_url(&url)
-}
-
-/// Le texte est-il un script utilisateur ?
-#[uniffi::export]
-pub fn is_user_script(text: String) -> bool {
-    userscript::is_script(&text)
 }
 
 struct Loaded {
@@ -202,8 +128,6 @@ impl Addons {
                         "id": manifest.id, "name": manifest.name, "version": manifest.version, "description": manifest.description,
                         "author": manifest.author, "removable": addon.removable(), "enabled": addon.enabled(&loaded.states),
                         "supported": manifest.supports("android"), "settings": settings,
-                        "script": userscript::record(addon).is_some(),
-                        "sites": manifest.pages.iter().flat_map(|page| page.matches.iter()).collect::<Vec<_>>(),
                     })
                 })
                 .collect();
@@ -314,27 +238,6 @@ impl Addons {
     /// Installe l'archive .zip `path` et renvoie le nom de l'addon.
     pub fn install(&self, path: String) -> Result<String, CoreError> {
         let addon = addons::install(&self.data, Path::new(&path))?;
-        self.reload();
-        Ok(format!("{} {}", addon.manifest.name, addon.manifest.version))
-    }
-
-    /// Prépare l'installation d'un script utilisateur déjà lu. Bloquant : ses
-    /// bibliothèques sont téléchargées. Rien n'est installé.
-    pub fn prepare_script(&self, code: String, source: String) -> Result<Arc<UserScriptDraft>, CoreError> {
-        let draft = userscript::prepare(&code, &source)?;
-        Ok(Arc::new(UserScriptDraft { replaces: draft.replaces(&self.data), draft }))
-    }
-
-    /// Même chose depuis son adresse ; `None` : c'est une page web (GitHub
-    /// montre le code d'un script à une adresse qui finit pareil). Bloquant.
-    pub fn download_script(&self, url: String) -> Result<Option<Arc<UserScriptDraft>>, CoreError> {
-        let code = userscript::download(&url)?;
-        if userscript::is_script(&code) { self.prepare_script(code, url).map(Some) } else { Ok(None) }
-    }
-
-    /// Installe un script que l'utilisateur vient d'accepter.
-    pub fn install_script(&self, script: Arc<UserScriptDraft>) -> Result<String, CoreError> {
-        let addon = script.draft.install(&self.data)?;
         self.reload();
         Ok(format!("{} {}", addon.manifest.name, addon.manifest.version))
     }

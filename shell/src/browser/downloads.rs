@@ -483,7 +483,7 @@ impl Browser {
                 .rounded_full()
                 .hover(move |style| style.bg(hover))
                 .tooltip(crate::ui::tooltip(if active.is_empty() {
-                    self.with_keys("Téléchargements", titanfox_ipc::Shortcut::ShowDownloads)
+                    "Téléchargements (Ctrl+J)".to_owned()
                 } else {
                     let progress = overall(&active).map(|fraction| format!(" ({} %)", (fraction * 100.) as u32));
                     format!("{count} téléchargement(s) en cours{}", progress.unwrap_or_default())

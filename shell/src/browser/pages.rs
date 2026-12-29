@@ -29,7 +29,7 @@ pub(super) const MONTHS: [&str; 12] = [
 ];
 
 /// Date locale d'un instant Unix.
-pub(super) fn local_date_time(timestamp: i64) -> Option<(Date, String)> {
+fn local_date_time(timestamp: i64) -> Option<(Date, String)> {
     let zoned = jiff::Timestamp::from_second(timestamp).ok()?.to_zoned_datetime(jiff::tz::TimeZone::system());
     Some((zoned.date(), format!("{:02}:{:02}", zoned.hour(), zoned.minute())))
 }
@@ -40,7 +40,7 @@ pub(super) fn clock() -> String {
 }
 
 /// Intitulé d'un jour dans l'historique.
-pub(super) fn day_label(date: Date, today: Date) -> String {
+fn day_label(date: Date, today: Date) -> String {
     if date == today {
         return "Aujourd'hui".into();
     }
@@ -101,8 +101,6 @@ impl Browser {
             InternalPage::Extensions => self.render_extensions_page(cx),
             InternalPage::SyncedTabs => self.render_synced_tabs(cx),
             InternalPage::Passwords => self.render_passwords_page(window, cx),
-            InternalPage::Autofill => self.render_forms_page(window, cx),
-            InternalPage::ReadingList => self.render_reading_list(cx),
         }
     }
 
@@ -135,7 +133,7 @@ impl Browser {
     }
 
     /// En-tête d'une page de liste : titre, recherche, action éventuelle.
-    pub(super) fn list_header(&self, theme: &Theme, title: &'static str, action: Option<Stateful<Div>>) -> Div {
+    fn list_header(&self, theme: &Theme, title: &'static str, action: Option<Stateful<Div>>) -> Div {
         div()
             .w_full()
             .pt(px(28.))
@@ -162,7 +160,7 @@ impl Browser {
     }
 
     /// Ligne d'une liste de pages : titre et adresse, avec un bouton à droite.
-    pub(super) fn page_row(
+    fn page_row(
         theme: &Theme,
         id: (&'static str, u64),
         lead: Div,
@@ -474,7 +472,7 @@ impl Browser {
     }
 
     /// Mise en page commune : colonne centrée, en-tête fixe, liste défilante.
-    pub(super) fn list_page(id: &'static str, header: Div, list: Div) -> Div {
+    fn list_page(id: &'static str, header: Div, list: Div) -> Div {
         div().size_full().flex().justify_center().px(px(24.)).child(
             div()
                 .w_full()

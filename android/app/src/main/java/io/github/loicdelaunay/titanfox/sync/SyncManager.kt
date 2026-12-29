@@ -234,7 +234,7 @@ class SyncManager(
         )
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { JSON.decodeFromString<CycleResponseJson>(core.syncCycle(JSON.encodeToString(request), browser.passwords?.core)) }
+                runCatching { JSON.decodeFromString<CycleResponseJson>(core.syncCycle(JSON.encodeToString(request))) }
             }
             running = false
             result.onSuccess { response ->
@@ -274,12 +274,7 @@ class SyncManager(
 
     private fun apply(effect: EffectJson) {
         when (effect.type) {
-            "dataChanged" -> {
-                stateFlow.update { it.copy(dataRevision = it.dataRevision + 1) }
-                // Les autorisations des sites voyagent avec le reste.
-                browser.notifications.refresh()
-            }
-            "passwordsChanged" -> browser.passwords?.onSynced()
+            "dataChanged" -> stateFlow.update { it.copy(dataRevision = it.dataRevision + 1) }
             "settingsChanged" -> scope.launch { readSharedSettings(apply = true) }
             "open" -> effect.url?.let {
                 browser.openUrl(it, select = false)

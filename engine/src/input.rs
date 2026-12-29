@@ -2,7 +2,6 @@
 
 use servo::{Code, Cursor, Key, KeyState, KeyboardEvent, Location, Modifiers, MouseButton, NamedKey};
 use titanfox_ipc::Shortcut;
-use titanfox_ipc::shortcuts::{Chord, Keymap};
 use winit::event::{ElementState, KeyEvent};
 use winit::keyboard::{
     Key as WinitKey, KeyCode, KeyLocation, ModifiersState, NamedKey as WinitNamedKey, PhysicalKey,
@@ -70,66 +69,102 @@ pub fn keyboard_event(event: &KeyEvent, state: ModifiersState) -> KeyboardEvent 
 }
 
 /// Raccourci du navigateur correspondant à une frappe faite dans la page, le
-/// cas échéant, d'après la table commune. La page ne reçoit alors pas la touche.
-pub fn shortcut(event: &KeyEvent, state: ModifiersState, keymap: &Keymap) -> Option<Shortcut> {
-    if event.state != ElementState::Pressed || state.super_key() {
+/// cas échéant. La page ne reçoit alors pas la touche.
+pub fn shortcut(event: &KeyEvent, state: ModifiersState) -> Option<Shortcut> {
+    if event.state != ElementState::Pressed {
         return None;
     }
-    let named = match &event.logical_key {
-        WinitKey::Named(WinitNamedKey::BrowserBack) => return Some(Shortcut::Back),
-        WinitKey::Named(WinitNamedKey::BrowserForward) => return Some(Shortcut::Forward),
-        WinitKey::Named(WinitNamedKey::BrowserRefresh) => return Some(Shortcut::Reload),
-        WinitKey::Named(named) => Some(named_key(named)),
-        // Les répétitions automatiques ne doivent pas ouvrir dix onglets.
-        _ if event.repeat => return None,
-        _ => None,
-    };
-    let find = |key: String| {
-        let chord = Chord { ctrl: state.control_key(), alt: state.alt_key(), shift: state.shift_key(), cmd: false, key };
-        keymap.get(&chord.normalized().to_string()).copied()
-    };
-    // Chiffres : par position physique, pour fonctionner aussi en AZERTY où la
-    // rangée du haut produit « & é " » sans Maj.
-    let digit = match event.physical_key {
-        PhysicalKey::Code(code) if !state.shift_key() => digit(code).map(|digit| digit.to_string()),
-        _ => None,
-    };
-    let typed = match &event.logical_key {
-        WinitKey::Character(text) => Some(text.to_string()),
-        _ => None,
-    };
-    named.or(digit).and_then(find).or_else(|| typed.and_then(find))
-}
+    let ctrl = state.control_key();
+    let shift = state.shift_key();
+    let alt = state.alt_key();
+    if state.super_key() {
+        return None;
+    }
 
-/// Nom d'une touche dans la table des raccourcis (celui de GPUI).
-fn named_key(key: &WinitNamedKey) -> String {
-    let name = match key {
-        WinitNamedKey::ArrowLeft => "left",
-        WinitNamedKey::ArrowRight => "right",
-        WinitNamedKey::ArrowUp => "up",
-        WinitNamedKey::ArrowDown => "down",
-        WinitNamedKey::PageUp => "pageup",
-        WinitNamedKey::PageDown => "pagedown",
-        // « Tab », « F5 », « Space »… : le même nom, en minuscules.
-        other => return format!("{other:?}").to_lowercase(),
-    };
-    name.to_owned()
-}
+    if let WinitKey::Named(named) = &event.logical_key {
+        return match (named, ctrl, shift, alt) {
+            (WinitNamedKey::Tab, true, false, false) => Some(Shortcut::NextTab),
+            (WinitNamedKey::Tab, true, true, false) => Some(Shortcut::PreviousTab),
+            (WinitNamedKey::PageDown, true, false, false) => Some(Shortcut::NextTab),
+            (WinitNamedKey::PageUp, true, false, false) => Some(Shortcut::PreviousTab),
+            (WinitNamedKey::F4, true, false, false) => Some(Shortcut::CloseTab),
+            (WinitNamedKey::F5, true, _, false) | (WinitNamedKey::F5, _, true, false) => Some(Shortcut::HardReload),
+            (WinitNamedKey::F5, _, _, false) => Some(Shortcut::Reload),
+            (WinitNamedKey::F6, false, false, false) => Some(Shortcut::FocusAddressBar),
+            (WinitNamedKey::F3, false, false, false) => Some(Shortcut::FindNext),
+            (WinitNamedKey::F3, false, true, false) => Some(Shortcut::FindPrevious),
+            (WinitNamedKey::F9, false, false, false) => Some(Shortcut::ReaderMode),
+            (WinitNamedKey::F11, false, false, false) => Some(Shortcut::Fullscreen),
+            (WinitNamedKey::F12, false, false, false) => Some(Shortcut::DevTools),
+            (WinitNamedKey::ArrowLeft, false, false, true) => Some(Shortcut::Back),
+            (WinitNamedKey::ArrowRight, false, false, true) => Some(Shortcut::Forward),
+            (WinitNamedKey::BrowserBack, ..) => Some(Shortcut::Back),
+            (WinitNamedKey::BrowserForward, ..) => Some(Shortcut::Forward),
+            (WinitNamedKey::BrowserRefresh, ..) => Some(Shortcut::Reload),
+            _ => None,
+        };
+    }
 
-fn digit(code: KeyCode) -> Option<u8> {
-    Some(match code {
-        KeyCode::Digit0 | KeyCode::Numpad0 => 0,
-        KeyCode::Digit1 | KeyCode::Numpad1 => 1,
-        KeyCode::Digit2 | KeyCode::Numpad2 => 2,
-        KeyCode::Digit3 | KeyCode::Numpad3 => 3,
-        KeyCode::Digit4 | KeyCode::Numpad4 => 4,
-        KeyCode::Digit5 | KeyCode::Numpad5 => 5,
-        KeyCode::Digit6 | KeyCode::Numpad6 => 6,
-        KeyCode::Digit7 | KeyCode::Numpad7 => 7,
-        KeyCode::Digit8 | KeyCode::Numpad8 => 8,
-        KeyCode::Digit9 | KeyCode::Numpad9 => 9,
-        _ => return None,
-    })
+    // Les répétitions automatiques ne doivent pas ouvrir dix onglets.
+    if event.repeat {
+        return None;
+    }
+
+    // Chiffres et zoom : par position physique, pour fonctionner aussi en
+    // AZERTY où la rangée du haut produit « & é " » sans Maj.
+    if ctrl
+        && !alt
+        && !shift
+        && let PhysicalKey::Code(code) = event.physical_key
+    {
+        let digit = match code {
+            KeyCode::Digit1 => Some(0),
+            KeyCode::Digit2 => Some(1),
+            KeyCode::Digit3 => Some(2),
+            KeyCode::Digit4 => Some(3),
+            KeyCode::Digit5 => Some(4),
+            KeyCode::Digit6 => Some(5),
+            KeyCode::Digit7 => Some(6),
+            KeyCode::Digit8 => Some(7),
+            KeyCode::Digit9 => Some(u8::MAX),
+            _ => None,
+        };
+        if let Some(index) = digit {
+            return Some(Shortcut::SelectTab(index));
+        }
+        match code {
+            KeyCode::Digit0 | KeyCode::Numpad0 => return Some(Shortcut::ZoomReset),
+            KeyCode::NumpadAdd => return Some(Shortcut::ZoomIn),
+            KeyCode::NumpadSubtract => return Some(Shortcut::ZoomOut),
+            _ => {},
+        }
+    }
+
+    let WinitKey::Character(text) = &event.logical_key else { return None };
+    let text = text.to_lowercase();
+    match (text.as_str(), ctrl, shift, alt) {
+        ("t", true, false, false) => Some(Shortcut::NewTab),
+        ("t", true, true, false) => Some(Shortcut::ReopenClosedTab),
+        ("w", true, false, false) => Some(Shortcut::CloseTab),
+        ("l", true, false, false) => Some(Shortcut::FocusAddressBar),
+        ("d", false, false, true) => Some(Shortcut::FocusAddressBar),
+        ("d", true, false, false) => Some(Shortcut::ToggleBookmark),
+        ("h", true, false, false) => Some(Shortcut::ShowHistory),
+        ("o", true, true, false) => Some(Shortcut::ShowBookmarks),
+        (",", true, false, false) => Some(Shortcut::ShowSettings),
+        ("r", true, true, false) => Some(Shortcut::HardReload),
+        ("r", true, _, false) => Some(Shortcut::Reload),
+        ("+" | "=", true, _, false) => Some(Shortcut::ZoomIn),
+        ("-", true, false, false) => Some(Shortcut::ZoomOut),
+        ("f", true, false, false) => Some(Shortcut::Find),
+        ("p", true, false, false) => Some(Shortcut::Print),
+        ("o", true, false, false) => Some(Shortcut::OpenFile),
+        ("j", true, false, false) => Some(Shortcut::ShowDownloads),
+        ("n", true, true, false) => Some(Shortcut::NewPrivateWindow),
+        ("b", true, true, false) => Some(Shortcut::ToggleBookmarksBar),
+        ("i", true, true, false) => Some(Shortcut::DevTools),
+        _ => None,
+    }
 }
 
 pub fn mouse_button(button: winit::event::MouseButton) -> MouseButton {

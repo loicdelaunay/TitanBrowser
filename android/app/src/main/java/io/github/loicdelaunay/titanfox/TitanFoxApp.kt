@@ -8,8 +8,6 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import io.github.loicdelaunay.titanfox.browser.Browser
 import io.github.loicdelaunay.titanfox.browser.NetworkOptimizer
 import io.github.loicdelaunay.titanfox.browser.PageContent
-import io.github.loicdelaunay.titanfox.passwords.KeystoreGuard
-import io.github.loicdelaunay.titanfox.passwords.PasswordManager
 import io.github.loicdelaunay.titanfox.sync.SyncManager
 import io.github.loicdelaunay.titanfox.update.Updater
 import java.io.File
@@ -22,12 +20,10 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.titanfox_core_ffi.Core
 import uniffi.titanfox_core_ffi.ImageOptimizer
-import uniffi.titanfox_core_ffi.Passwords
 
 /** Ce que l'interface utilise : réglages, onglets, bibliothèque, synchronisation, mises à jour. */
 class AppModel(
@@ -65,17 +61,6 @@ class TitanFoxApp : Application() {
         val content = PageContent(filesDir)
         content.apply(settings.current)
         browser.content = content
-        browser.notifications.appContext = this
-        browser.notifications.refresh()
-        browser.passwords = runCatching { Passwords(File(filesDir, "profile").path, KeystoreGuard) }.getOrNull()?.let { vault ->
-            PasswordManager(
-                activity = { browser.host?.context },
-                core = vault,
-                settings = { settings.current },
-                onChanged = { if (settings.current.sync.passwords) sync.schedule() },
-                message = { browser.messages.tryEmit(it) },
-            )
-        }
         browser.exceptions = io.github.loicdelaunay.titanfox.browser.SecurityExceptions(getSharedPreferences("securite", MODE_PRIVATE))
         browser.addUserFilter = { rule -> settings.update { s -> if (rule in s.userFilters) s else s.copy(userFilters = s.userFilters + rule) } }
         browser.saveAddonSetting = { addon, key, value ->
@@ -89,7 +74,6 @@ class TitanFoxApp : Application() {
         scope.launch { downloads.messages.collect { browser.messages.tryEmit(it) } }
         scope.launch { settings.settings.drop(1).collect { downloads.apply(it) } }
         scope.launch { settings.settings.drop(1).collect { browser.applyReaderStyle() } }
-        scope.launch { settings.settings.map { it.passwords }.distinctUntilChanged().drop(1).collect { browser.updatePageScripts() } }
         // Lecture automatique et cookies tiers (classiques ou privés) : les pages ouvertes suivent.
         scope.launch { settings.settings.drop(1).collect { browser.applyTabSettings() } }
         // Optimisation réseau : suit le réglage et le compte de synchronisation.
