@@ -185,6 +185,27 @@ La couleur du site actif teinte légèrement, d'une couleur unie, le cadre de la
 ### Image dans l'image (`shared/pages/assets/pip.js`)
 - Bouton au survol des vidéos, dans tous les cadres, dans une racine fermée que la page ne voit pas ; il n'agit que sur un vrai clic. La commande du menu prend la plus grande vidéo de la page (`Runtime.evaluate` avec `userGesture` sous WebView2).
 
+### Raccourcis clavier (`shared/ipc/src/shortcuts.rs`)
+- Une seule table (`ACTIONS`) : action, libellé, combinaisons d'origine sous Windows et sur Mac. Les réglages (`settings.json`, clé `shortcuts`, propre à l'appareil) n'en gardent que les changements ; `keymap` donne les combinaisons en vigueur.
+- L'interface en tire ses `KeyBinding` (`shell/src/keys.rs`, une action GPUI unique, `RunShortcut`) ; les moteurs la reçoivent par `ShellMsg::SetShortcuts` : codes de touche pour WebView2 (`shared/host/src/shortcuts.rs`, `webview/src/app/keys.rs`), script de page pour WebKit (`shell/src/webkit/page_bridge.js`, table dans `window.__tfKeys`), touches de winit pour Servo.
+- Une combinaison retirée à TitanFox va à la page, pas à la fonction d'Edge (`IsBrowserAcceleratorKeyEnabled`).
+- Essai du script de page : `cargo run -q -p titanfox-ipc --example raccourcis > touches.json && node shared/ipc/tests/raccourcis.mjs touches.json`.
+
+### Entrées de TitanFox dans le menu des pages
+- Le menu est celui du moteur, complété par `webview/src/app/page_menu.rs` et `shell/src/webkit/page_menu.rs` ; le choix revient par `EngineMsg::PageCommand`. WebKit ne dit pas quel lien est visé : `page_bridge.js` l'annonce au clic droit (`__tf_menu:`), juste avant l'ouverture du menu.
+
+### Essais des fonctions du quotidien
+- `tools/bench/onglets.mjs <exe> outils` (Windows) et `tools/bench/mac-outils.sh` (Mac) : moteurs ajoutés, raccourcis changés, liste de lecture, enregistrement et voix, avec de vraies frappes et de vrais clics droits.
+
+### Moteurs de recherche (`shell/src/search_engines.rs`)
+- `search_engine` reste le dernier moteur intégré choisi ; les moteurs ajoutés, le choix de l'un d'eux par défaut et les mots-clés sont à part (`custom_search`), ignorés sans dommage par une version plus ancienne.
+- `Engines::pick` lit « mot-clé texte » ; `omnibox::resolve` et les suggestions passent par lui. Adresse vérifiée à l'ajout et à chaque lecture : `https`, ou `http` sur le réseau local, et `%s` hors du nom du site.
+
+### Enregistrer la page (`shell/src/browser/save_page.rs`)
+- Page complète : MHTML de `Page.captureSnapshot` sous WebView2, `.webarchive` écrit par WebKit (`ShellMsg::SaveArchive`). HTML seul : l'arbre affiché, recopié dans un document inerte. Un PDF, une image ou un texte ouvert dans un onglet est téléchargé tel quel, par la page elle-même.
+- Le fichier passe par le gestionnaire de téléchargements (`add_browser`) : dossier, « toujours demander », nom libre, liste.
+- Ctrl+S va d'abord à la page (éditeurs en ligne) : sous WebView2, la touche lui est laissée sans la fonction d'Edge, et un script signale qu'elle n'en a rien fait (`keys::UNUSED_KEY_SCRIPT`) ; sous WebKit, `page_bridge.js` attend de même.
+
 ### Mode développeur (`shell/src/browser/dev_log.rs`)
 - Journal des onglets en mémoire (messages du moteur, et erreurs des pages par un script ajouté à ceux des addons), seulement quand le mode est activé. Les rapports copiés passent tous par `mask` (paramètres des adresses, courriels, jetons, dossier personnel) et `plain_settings` (ni texte libre ni noms de sites).
 
@@ -218,6 +239,12 @@ Cinq modes mémorisés par nom d'hôte (`SiteDarkRule` dans `settings.json`) :
 - Shell → page : `EvalJs` (contrôle léger après chaque chargement ou changement d'adresse, ouverture, réglages, sortie). Page → shell : `EngineMsg::ReaderMessage`, avec un jeton remis à la vue à son ouverture.
 - Réglages : `settings.json`, clé `reader`, synchronisée entre ordinateurs. Android garde les siens (`reader…` de `AppSettings`), propres à l'appareil.
 - Essai : `cargo run -q -p titanfox-pages --example lecture > scripts.json && node shared/pages/tests/lecture.mjs scripts.json` (Chromium, politique de sécurité stricte).
+
+### Lecture à voix haute (`shared/pages/src/aloud.rs`, `shell/src/browser/aloud.rs`)
+- `speechSynthesis` du moteur, une phrase à la fois (`aloud.js`), sur l'article extrait par le mode lecture ou, à défaut, sur le contenu visible de la page. La pause arrête la phrase et la reprend à son début : celle des moteurs est peu fiable avec les voix en ligne.
+- La barre est dessinée par TitanFox ; la page répond par le canal du mode lecture (`EngineMsg::ReaderMessage`), avec un jeton propre à la lecture. Lancement par `Runtime.evaluate` et `userGesture` sous WebView2, qui ne laisse sinon parler qu'une page déjà cliquée.
+- Phrase surlignée par `CSS.highlights` dans la vue de lecture (à défaut, son paragraphe). L'onglet lu reste éveillé.
+- Essais : ceux du mode lecture (`lecture.mjs`), avec des voix simulées.
 
 ### Performances (`PerformanceConfig`)
 - Mode basse mémoire WebView2 (`COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW`).
@@ -261,6 +288,7 @@ Partagée en mode WAL entre le shell et les moteurs :
 - `installed_apps` : PWA installées (nom, URL de démarrage, icône PNG, couleur de thème, préférence GPU).
 - `filter_lists` & `disk_cache` : listes de filtres en cache et cache HTTP de Servo.
 - Schéma 9 : index `history_frequent` (sites les plus visités) et `history_fts`, index FTS5 à trigrammes de l'adresse et du titre tenu par déclencheurs, pour les recherches « contient » de la barre d'adresse et de la page Historique (`Store::search_history` : d'abord les 1 000 premières entrées par leur index, puis l'index de recherche dès 3 caractères, sinon toute la table).
+- Schéma 10 : `reading_list` (liste de lecture, `shared/core/src/store/reading_list.rs`). Pas encore synchronisée ; `uid` (stable), `modified` et l'adresse unique sont là pour l'être.
 - Purge de l'historique (*Réglages › Stockage › Conserver l'historique*, un an par défaut, réglage partagé entre appareils) : chaque jour, les pages plus anciennes sont oubliées ; celles déjà sur le serveur de synchronisation y sont effacées par `sync_deleted`.
 
 Côté shell, le fil d'interface garde sa connexion pour les lectures et les écritures rares. Chaque fenêtre a deux fils de fond avec leur propre connexion (`shell/src/browser/db.rs`) : un fil d'écriture (visites, titres, icônes, session toutes les 5 s, purge), qui exécute tout dans l'ordre d'arrivée et qu'on attend (`flush_writes`) avant une écriture directe qui doit le suivre (fermeture de fenêtre, effacement de l'historique, sortie) ; un fil de recherche pour la barre d'adresse, qui ne traite que la dernière frappe.

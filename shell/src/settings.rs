@@ -429,6 +429,11 @@ pub struct Settings {
     /// Rail des onglets verticaux réduit aux icônes.
     pub rail_collapsed: bool,
     pub search_engine: SearchEngine,
+    /// Moteurs ajoutés et mots-clés (voir `search_engines`).
+    pub custom_search: crate::search_engines::SearchSettings,
+    /// Raccourcis clavier changés (voir `titanfox_ipc::shortcuts`), propres à
+    /// cet appareil : ils dépendent du système et du clavier.
+    pub shortcuts: titanfox_ipc::shortcuts::Overrides,
     pub adblock_enabled: bool,
     /// URL des listes de filtres du bloqueur.
     pub filter_lists: Vec<String>,
@@ -566,6 +571,8 @@ pub struct Settings {
     pub history_retention_days: u32,
     /// Mode lecture : présentation, sites toujours ouverts ainsi.
     pub reader: ReaderSettings,
+    /// Lecture à voix haute : vitesse et voix, propres à cet appareil.
+    pub read_aloud: titanfox_pages::aloud::AloudSettings,
     /// Traduction des pages, faite sur l'ordinateur.
     pub translate: TranslateSettings,
     /// Gestionnaire de mots de passe (le coffre est à part, chiffré).
@@ -633,6 +640,8 @@ impl Default for Settings {
             tabs_share: 45,
             rail_collapsed: false,
             search_engine: SearchEngine::default(),
+            custom_search: Default::default(),
+            shortcuts: Default::default(),
             adblock_enabled: true,
             filter_lists: default_filter_lists(),
             gpu: GpuPreference::default(),
@@ -702,6 +711,7 @@ impl Default for Settings {
             sync: SyncSettings::default(),
             history_retention_days: crate::store::DEFAULT_HISTORY_RETENTION_DAYS,
             reader: ReaderSettings::default(),
+            read_aloud: Default::default(),
             translate: TranslateSettings::default(),
             passwords: crate::passwords::PasswordSettings::default(),
             network: crate::network::NetworkSettings::default(),

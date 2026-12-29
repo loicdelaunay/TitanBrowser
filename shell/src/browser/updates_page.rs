@@ -255,8 +255,7 @@ impl Browser {
         // Les autres profils se servent des fichiers à remplacer.
         let others: Vec<String> = crate::profiles::others_running().into_iter().map(|entry| entry.name).collect();
         if !others.is_empty() {
-            self.notice = Some(format!("Fermez d'abord les autres profils ouverts : {}.", others.join(", ")));
-            cx.notify();
+            self.show_toast(format!("Fermez d'abord les autres profils ouverts : {}.", others.join(", ")), None, cx);
             return;
         }
         self.save_session(true);

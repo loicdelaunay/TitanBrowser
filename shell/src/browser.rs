@@ -1,6 +1,7 @@
 //! Une fenêtre de TitanFox : le navigateur, ou une application web
 //! installée. Onglets, navigation, liaison avec le moteur.
 
+mod aloud;
 mod bookmark_editor;
 mod bookmarks_bar;
 pub(crate) mod chrome;
@@ -26,11 +27,14 @@ mod pages;
 mod network_page;
 mod permissions;
 mod profiles_ui;
+mod search_settings;
 mod session;
 mod settings_page;
+mod shortcuts_settings;
 mod side_panel;
 mod sleep;
 mod sync_ui;
+mod toast;
 mod tools;
 mod updates_page;
 mod hover_card;
@@ -42,6 +46,8 @@ mod addons;
 mod blocked_windows;
 mod web_apps;
 mod reader;
+mod reading_list;
+mod save_page;
 mod translate;
 mod mcp_settings;
 mod forms_page;
@@ -63,7 +69,7 @@ use gpui::{
     Action, App, Bounds, Context, Entity, FocusHandle, Focusable, Image, ImageFormat, KeyBinding,
     Pixels, Subscription, Task, Window, WindowAppearance, actions, prelude::*,
 };
-use titanfox_ipc::{EngineMsg, LoadState, Rect, ShellMsg, Shortcut, TabId};
+use titanfox_ipc::{EngineMsg, LoadState, Rect, ShellMsg, Shortcut, TabId, shortcuts};
 
 use crate::engine::{Engine, EngineEvent, engine_executable, webview_executable};
 use crate::import;
@@ -78,113 +84,22 @@ use crate::theme::{BASELINE_SEED, ColorSource, Theme, ThemeMode, ThemeSpec};
 pub use self::groups::TabTransfer;
 pub use self::updates_page::UpdateStatus;
 
-actions!(
-    browser,
-    [
-        NewTab,
-        CloseTab,
-        ReopenClosedTab,
-        NextTab,
-        PreviousTab,
-        FocusAddressBar,
-        Reload,
-        HardReload,
-        ToggleEdge,
-        GoBack,
-        GoForward,
-        ToggleBookmark,
-        ShowHistory,
-        ShowBookmarks,
-        ShowSettings,
-        ZoomIn,
-        ZoomOut,
-        ZoomReset,
-        SelectTab1,
-        SelectTab2,
-        SelectTab3,
-        SelectTab4,
-        SelectTab5,
-        SelectTab6,
-        SelectTab7,
-        SelectTab8,
-        SelectLastTab,
-        Quit,
-        ToggleBookmarksBar,
-        ToggleInspector,
-        DismissOverlay,
-        ToggleFullscreen,
-        Find,
-        FindNext,
-        FindPrevious,
-        Print,
-        OpenFile,
-        NewPrivateWindow,
-        ShowDownloads,
-        ToggleReader,
-    ]
-);
+actions!(browser, [DismissOverlay]);
+
+/// Action d'un raccourci de la table commune.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = browser, no_json)]
+struct RunShortcut(Shortcut);
 
 /// Raccourcis du navigateur quand le focus est dans l'interface. Quand il
 /// est dans la page, le moteur reconnaît les mêmes et les signale par
 /// [`EngineMsg::Shortcut`].
-pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
-    // « secondary » : Commande sur macOS, Ctrl ailleurs.
-    let bindings: [(&str, Box<dyn Action>); 50] = [
-        ("secondary-t", Box::new(NewTab)),
-        ("secondary-w", Box::new(CloseTab)),
-        ("secondary-f4", Box::new(CloseTab)),
-        ("secondary-shift-t", Box::new(ReopenClosedTab)),
-        ("ctrl-tab", Box::new(NextTab)),
-        ("ctrl-shift-tab", Box::new(PreviousTab)),
-        ("ctrl-pagedown", Box::new(NextTab)),
-        ("ctrl-pageup", Box::new(PreviousTab)),
-        ("secondary-l", Box::new(FocusAddressBar)),
-        ("alt-d", Box::new(FocusAddressBar)),
-        ("f6", Box::new(FocusAddressBar)),
-        ("secondary-r", Box::new(Reload)),
-        ("f5", Box::new(Reload)),
-        ("secondary-shift-r", Box::new(HardReload)),
-        ("secondary-f5", Box::new(HardReload)),
-        ("shift-f5", Box::new(HardReload)),
-        ("alt-left", Box::new(GoBack)),
-        ("alt-right", Box::new(GoForward)),
-        ("secondary-d", Box::new(ToggleBookmark)),
-        ("secondary-h", Box::new(ShowHistory)),
-        ("secondary-shift-o", Box::new(ShowBookmarks)),
-        ("secondary-,", Box::new(ShowSettings)),
-        ("secondary-=", Box::new(ZoomIn)),
-        ("secondary-+", Box::new(ZoomIn)),
-        ("secondary--", Box::new(ZoomOut)),
-        ("secondary-0", Box::new(ZoomReset)),
-        ("secondary-1", Box::new(SelectTab1)),
-        ("secondary-2", Box::new(SelectTab2)),
-        ("secondary-3", Box::new(SelectTab3)),
-        ("secondary-4", Box::new(SelectTab4)),
-        ("secondary-5", Box::new(SelectTab5)),
-        ("secondary-6", Box::new(SelectTab6)),
-        ("secondary-7", Box::new(SelectTab7)),
-        ("secondary-8", Box::new(SelectTab8)),
-        ("secondary-9", Box::new(SelectLastTab)),
-        ("secondary-shift-q", Box::new(Quit)),
-        ("secondary-shift-b", Box::new(ToggleBookmarksBar)),
-        ("f12", Box::new(ToggleInspector)),
-        ("secondary-shift-i", Box::new(ToggleInspector)),
-        ("escape", Box::new(DismissOverlay)),
-        ("f11", Box::new(ToggleFullscreen)),
-        ("secondary-f", Box::new(Find)),
-        ("f3", Box::new(FindNext)),
-        ("shift-f3", Box::new(FindPrevious)),
-        ("secondary-p", Box::new(Print)),
-        ("secondary-o", Box::new(OpenFile)),
-        ("secondary-shift-n", Box::new(NewPrivateWindow)),
-        ("secondary-j", Box::new(ShowDownloads)),
-        ("f9", Box::new(ToggleReader)),
-        // Macs seulement (sans effet ailleurs).
-        ("ctrl-cmd-e", Box::new(ToggleEdge)),
-    ];
-    bindings
-        .into_iter()
-        .filter_map(|(keystrokes, action)| crate::keys::binding(cx, keystrokes, action, None))
+pub fn key_bindings(overrides: &shortcuts::Overrides, cx: &App) -> Vec<KeyBinding> {
+    let bind = |keys: &str, action| crate::keys::binding(cx, keys, action, None);
+    let own = shortcuts::keymap(overrides, crate::keys::MAC);
+    own.iter()
+        .filter_map(|(keys, shortcut)| bind(keys, Box::new(RunShortcut(*shortcut)) as Box<dyn Action>))
+        .chain(bind("escape", Box::new(DismissOverlay)))
         .collect()
 }
 
@@ -541,6 +456,7 @@ struct PageData {
     bookmarks: Vec<Bookmark>,
     apps: Vec<InstalledApp>,
     cache: CacheUsage,
+    reading_list: Vec<crate::store::ReadingItem>,
 }
 
 /// Import de marque-pages en cours ou terminé.
@@ -803,6 +719,15 @@ pub struct Browser {
     engine_downloads: downloads::EngineDownloads,
     edge: edge::Edge,
     page_capture: page_capture::PageCapture,
+    toast: toast::Toast,
+    /// Dernière demande d'enregistrement d'une page.
+    saved_page_at: Option<Instant>,
+    /// Lecture à voix haute.
+    aloud: aloud::Aloud,
+    /// Réglages › Recherche : moteur en cours d'édition.
+    engine_form: Option<search_settings::EngineForm>,
+    /// Réglages › Raccourcis : combinaison en cours de frappe.
+    recording: Option<shortcuts_settings::Recording>,
     /// Mode développeur : journal des onglets.
     dev_log: dev_log::DevLog,
     /// Synchronisation : champs du compte, formulaire choisi, confirmation de suppression.
@@ -1159,6 +1084,11 @@ impl Browser {
             engine_downloads: downloads::EngineDownloads::new(cx),
             edge: edge::Edge::default(),
             page_capture: page_capture::PageCapture::default(),
+            toast: toast::Toast::default(),
+            saved_page_at: None,
+            aloud: aloud::Aloud::default(),
+            engine_form: None,
+            recording: None,
             dev_log: dev_log::DevLog::default(),
             sync_inputs,
             user_agent_input,
@@ -1277,10 +1207,10 @@ impl Browser {
     /// Onglets de départ : ceux de la session de la fenêtre (déjà chargés),
     /// puis les adresses demandées.
     fn open_initial_tabs(&mut self, initial: Vec<String>) {
-        let engine = self.settings().search_engine;
+        let engines = self.settings().engines();
         let mut added: Vec<Tab> = Vec::new();
         for input in &initial {
-            if let Some(destination) = omnibox::resolve(input, engine) {
+            if let Some(destination) = omnibox::resolve(input, &engines) {
                 let id = self.allocate_tab_id();
                 added.push(match destination {
                     Destination::Url(url) => Tab::web(id, url),
@@ -1606,9 +1536,9 @@ impl Browser {
     /// Affiche la fenêtre (lancement suivant, ou clic sur l'icône quand
     /// TitanFox tourne en arrière-plan) et ouvre les adresses demandées.
     pub fn reveal(&mut self, urls: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let engine = self.settings().search_engine;
+        let engines = self.settings().engines();
         for input in urls {
-            match omnibox::resolve(&input, engine) {
+            match omnibox::resolve(&input, &engines) {
                 Some(Destination::Url(url)) => self.open_url_in_new_tab(url, window, cx),
                 Some(Destination::Internal(page)) => self.show_page(page, window, cx),
                 None => {},
@@ -1859,7 +1789,7 @@ impl Browser {
         if muted {
             self.send(ShellMsg::SetMuted { id, muted });
         }
-        if self.tabs[index].keep_awake || self.addon_keeps_awake(&self.tabs[index].url) || self.is_driven(id) {
+        if self.tabs[index].keep_awake || self.addon_keeps_awake(&self.tabs[index].url) || self.is_driven(id) || self.is_read_aloud(id) {
             self.send_keep_awake(index);
         }
     }
@@ -1946,6 +1876,7 @@ impl Browser {
         self.send_optimize_settings();
         self.send_dark_mode_settings();
         self.send_password_settings();
+        self.send_shortcuts();
         if let Some(tab) = self.inspector.as_ref().map(|i| i.tab) {
             self.send(ShellMsg::SetNetworkCapture { id: Some(tab) });
         }
@@ -2456,6 +2387,8 @@ impl Browser {
 
     fn on_shortcut(&mut self, shortcut: Shortcut, window: &mut Window, cx: &mut Context<Self>) {
         match shortcut {
+            // Une application web n'a qu'un onglet.
+            Shortcut::NewTab if self.is_app() => {},
             Shortcut::NewTab => self.new_tab(window, cx),
             Shortcut::CloseTab => self.close_selected_or_active(window, cx),
             Shortcut::ReopenClosedTab => self.reopen_closed_tab(window, cx),
@@ -2490,7 +2423,11 @@ impl Browser {
             Shortcut::OpenFile => self.open_file(window, cx),
             Shortcut::ShowDownloads => self.show_downloads(window, cx),
             Shortcut::ReaderMode => self.toggle_reader(window, cx),
-
+            Shortcut::Quit => self.quit(cx),
+            Shortcut::ReadAloud => self.toggle_read_aloud(cx),
+            Shortcut::SavePage => self.save_active_page(save_page::Format::Complete, cx),
+            Shortcut::ReadLater => self.read_active_page_later(cx),
+            Shortcut::ShowReadingList => self.show_page(InternalPage::ReadingList, window, cx),
         }
     }
 
@@ -2614,6 +2551,7 @@ impl Browser {
             InternalPage::Bookmarks => {
                 store.bookmarks(&query, 2000).map(|entries| self.page_data.bookmarks = entries)
             },
+            InternalPage::ReadingList => store.reading_list(&query).map(|items| self.page_data.reading_list = items),
             InternalPage::Settings => {
                 self.page_data.cache = store.cache_usage();
                 store.apps().map(|apps| self.page_data.apps = apps)
@@ -2741,7 +2679,7 @@ impl Browser {
 
     /// Ouvre une adresse dans un onglet placé après l'onglet actif, sans l'afficher.
     fn open_url_in_background_tab(&mut self, url: String, cx: &mut Context<Self>) {
-        let Some(Destination::Url(url)) = omnibox::resolve(&url, self.settings().search_engine) else { return };
+        let Some(Destination::Url(url)) = omnibox::resolve(&url, &self.settings().engines()) else { return };
         let id = self.allocate_tab_id();
         let at = (self.active + 1).min(self.tabs.len());
         let mut tab = Tab::web(id, url);
@@ -3663,7 +3601,7 @@ impl Browser {
     }
 
     fn navigate_input(&mut self, input: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(destination) = omnibox::resolve(input, self.settings().search_engine) {
+        if let Some(destination) = omnibox::resolve(input, &self.settings().engines()) {
             self.navigate(destination, window, cx);
         }
     }
@@ -3994,71 +3932,7 @@ impl Render for Browser {
         self.render_window(window, cx)
             .key_context("Browser")
             .track_focus(&self.focus_handle)
-            .on_action(cx.listener(|this, _: &NewTab, window, cx| {
-                if !this.is_app() {
-                    this.new_tab(window, cx)
-                }
-            }))
-            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
-                this.close_selected_or_active(window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ReopenClosedTab, window, cx| {
-                this.reopen_closed_tab(window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle_tab(true, window, cx)))
-            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
-                this.cycle_tab(false, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &FocusAddressBar, window, cx| {
-                this.focus_address_bar(window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &Reload, _, cx| this.reload(cx)))
-            .on_action(cx.listener(|this, _: &HardReload, _, cx| this.hard_reload(false, cx)))
-            .on_action(cx.listener(|this, _: &ToggleEdge, _, cx| this.toggle_edge(cx)))
-            .on_action(cx.listener(|this, _: &GoBack, _, cx| this.go_back(cx)))
-            .on_action(cx.listener(|this, _: &GoForward, _, cx| this.go_forward(cx)))
-            .on_action(cx.listener(|this, _: &ToggleBookmark, window, cx| this.toggle_bookmark(window, cx)))
-            .on_action(cx.listener(|this, _: &ShowHistory, window, cx| {
-                this.show_page(InternalPage::History, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ShowBookmarks, window, cx| {
-                this.show_page(InternalPage::Bookmarks, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ShowSettings, window, cx| {
-                this.show_page(InternalPage::Settings, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(Some(true), cx)))
-            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(Some(false), cx)))
-            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom(None, cx)))
-            .on_action(cx.listener(|this, _: &SelectTab1, window, cx| this.select_tab(0, window, cx)))
-            .on_action(cx.listener(|this, _: &SelectTab2, window, cx| this.select_tab(1, window, cx)))
-            .on_action(cx.listener(|this, _: &SelectTab3, window, cx| this.select_tab(2, window, cx)))
-            .on_action(cx.listener(|this, _: &SelectTab4, window, cx| this.select_tab(3, window, cx)))
-            .on_action(cx.listener(|this, _: &SelectTab5, window, cx| this.select_tab(4, window, cx)))
-            .on_action(cx.listener(|this, _: &SelectTab6, window, cx| this.select_tab(5, window, cx)))
-            .on_action(cx.listener(|this, _: &SelectTab7, window, cx| this.select_tab(6, window, cx)))
-            .on_action(cx.listener(|this, _: &SelectTab8, window, cx| this.select_tab(7, window, cx)))
-            .on_action(cx.listener(|this, _: &SelectLastTab, window, cx| {
-                this.select_tab(usize::MAX, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &Quit, _, cx| this.quit(cx)))
-            .on_action(cx.listener(|this, _: &ToggleBookmarksBar, _, cx| this.toggle_bookmarks_bar(cx)))
-            .on_action(cx.listener(|this, _: &ToggleInspector, window, cx| this.toggle_inspector(window, cx)))
-            .on_action(cx.listener(|this, _: &ToggleFullscreen, window, cx| this.toggle_fullscreen(window, cx)))
-            .on_action(cx.listener(|this, _: &Find, window, cx| this.on_shortcut(Shortcut::Find, window, cx)))
-            .on_action(cx.listener(|this, _: &FindNext, window, cx| this.on_shortcut(Shortcut::FindNext, window, cx)))
-            .on_action(cx.listener(|this, _: &FindPrevious, window, cx| {
-                this.on_shortcut(Shortcut::FindPrevious, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &Print, window, cx| this.on_shortcut(Shortcut::Print, window, cx)))
-            .on_action(cx.listener(|this, _: &OpenFile, window, cx| this.on_shortcut(Shortcut::OpenFile, window, cx)))
-            .on_action(cx.listener(|this, _: &NewPrivateWindow, window, cx| {
-                this.on_shortcut(Shortcut::NewPrivateWindow, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ShowDownloads, window, cx| {
-                this.on_shortcut(Shortcut::ShowDownloads, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ToggleReader, window, cx| this.toggle_reader(window, cx)))
+            .on_action(cx.listener(|this, action: &RunShortcut, window, cx| this.on_shortcut(action.0, window, cx)))
             .on_action(cx.listener(|this, _: &DismissOverlay, _, cx| {
                 if this.overlay.is_some() {
                     this.close_overlay(cx);

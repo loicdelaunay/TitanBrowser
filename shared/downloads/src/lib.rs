@@ -29,6 +29,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 #[cfg(not(target_os = "android"))]
+pub use crate::names::sanitize as safe_file_name;
 pub use crate::media::{Compression, MediaRequest, Output, wants_account};
 #[cfg(not(target_os = "android"))]
 pub use crate::session::{Cookie, Session};

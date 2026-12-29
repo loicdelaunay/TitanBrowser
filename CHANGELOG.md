@@ -15,6 +15,11 @@ Des profils séparés pour le travail et le personnel, le DNS sécurisé, les vi
 - Mac : un **certificat non reconnu** (box, NAS, serveur personnel) n'est plus une impasse. TitanFox explique le risque et permet de continuer, pour 30 jours et pour ce certificat seulement.
 - Mac : les sites peuvent demander votre **position**, avec votre accord.
 - **Adresses et cartes bancaires** (Windows et Mac) : TitanFox propose de les enregistrer, puis de les remplir d'un clic. Les cartes, seulement sur les sites sécurisés et après confirmation par Windows Hello, Touch ID ou le mot de passe du Mac ; le cryptogramme n'est jamais gardé. Chez un prestataire (Stripe, Adyen…), la liste nomme le site qui recevra la carte. Tout se gère dans la page « Adresses et cartes ».
+- **Moteurs de recherche au choix** (Réglages › Recherche) : ajoutez le vôtre avec son adresse. Dans la barre d'adresse, un mot-clé suivi d'un espace cherche avec son moteur, comme « @google météo ».
+- **Raccourcis clavier personnalisables** (Réglages › Raccourcis) : cliquez sur une combinaison, tapez la nouvelle. Les conflits sont signalés, et les menus affichent vos raccourcis.
+- **Liste de lecture** : « Lire plus tard » au clic droit d'un onglet, d'une page ou d'un lien. La liste est dans ⋮ › Marque-pages.
+- **Lecture à voix haute** : ⋮ › Page et outils, ou le mode lecture, avec pause, phrase précédente ou suivante, vitesse et voix. La phrase lue est surlignée dans le mode lecture.
+- **Enregistrer la page** (Ctrl+S ou ⌘S) : complète en un seul fichier, ou en HTML seul.
 - **Scripts utilisateur** (`.user.js`, Greasemonkey et Tampermonkey) : TitanFox montre l'auteur, les sites visés et les permissions avant d'installer. Depuis un fichier sur ordinateur, depuis un lien ou un fichier sur Android.
 
 ### Android
@@ -23,6 +28,7 @@ Des profils séparés pour le travail et le personnel, le DNS sécurisé, les vi
 - **Notifications des sites**, avec votre accord, tant que leur onglet est ouvert.
 
 ### Corrections
+- Mac : ⌘1 à ⌘9, depuis une page, mènent au bon onglet. L'historique est ⌘Y, dans les pages comme dans l'interface.
 - **Addons** : leur code reste cantonné aux sites qu'ils annoncent, et une page ne peut plus parler à leur place.
 
 ## 0.5.34 — 2026-12-29

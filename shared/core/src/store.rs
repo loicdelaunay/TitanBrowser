@@ -13,6 +13,9 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
+mod reading_list;
+pub use reading_list::ReadingItem;
+
 /// GPU demandé pour TitanFox. Le système applique ce choix au lancement des
 /// processus : il prend effet au prochain démarrage du navigateur.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -28,7 +31,7 @@ pub enum GpuPreference {
 }
 
 /// Version du schéma, dans `PRAGMA user_version`.
-const SCHEMA_VERSION: i32 = 9;
+const SCHEMA_VERSION: i32 = 10;
 
 /// Index de recherche de l'historique (schéma 9) : table FTS5 à trigrammes
 /// sur l'adresse et le titre, tenue à jour par des déclencheurs. Les
@@ -432,6 +435,9 @@ impl Store {
                  PRAGMA user_version = 9;
                  COMMIT;"
             ))?;
+        }
+        if version < 10 {
+            conn.execute_batch(&format!("BEGIN; {} PRAGMA user_version = 10; COMMIT;", reading_list::TABLE))?;
         }
         Ok(Self { conn })
     }
@@ -1637,6 +1643,7 @@ mod tests {
         s.save_session(&tabs[..1], &[]).unwrap();
         assert_eq!(s.load_session().unwrap().len(), 1);
         assert!(s.load_session_groups().unwrap().is_empty());
+        assert!(s.reading_list("").unwrap().is_empty());
     }
 
     #[test]

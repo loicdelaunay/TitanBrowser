@@ -24,6 +24,7 @@ mod passwords;
 mod platform;
 mod profile;
 mod profiles;
+mod search_engines;
 mod settings;
 #[cfg(any(target_os = "macos", test))]
 mod site_certificates;
@@ -139,15 +140,16 @@ fn main() {
         // Téléchargements : l'état est dans le profil, ceux qui tournaient reprennent.
         let downloads = titanfox_downloads::Manager::new(profile.data_dir.join("downloads"), platform::downloads_dir());
         cx.set_global(Downloads(downloads));
-        configure_downloads(&settings::SettingsFile::load(&profile.data_dir).settings, cx);
+        let settings = settings::SettingsFile::load(&profile.data_dir).settings;
+        configure_downloads(&settings, cx);
         // Synchronisation : un seul service pour toutes les fenêtres.
         sync::hub::init(&profile, cx);
         mcp::init(&profile.data_dir, cx);
         cx.set_global(AppProfile(profile));
-        cx.bind_keys(text_input::key_bindings(cx));
+        // Avant les menus de macOS, qui affichent leurs raccourcis.
+        keys::install(&settings.shortcuts, cx);
         #[cfg(target_os = "macos")]
         set_mac_menus(cx);
-        cx.bind_keys(browser::key_bindings(cx));
         // Thème provisoire : la fenêtre installe celui des réglages en s'ouvrant.
         cx.set_global(Theme::new(ThemeSpec {
             seed: BASELINE_SEED,
@@ -206,7 +208,6 @@ gpui::actions!(titanfox, [Quit]);
 fn set_mac_menus(cx: &mut App) {
     use gpui::{Menu, MenuItem, OsAction};
     cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
-    cx.bind_keys([gpui::KeyBinding::new("cmd-q", Quit, None)]);
     cx.set_menus(vec![
         Menu { name: "TitanFox".into(), items: vec![MenuItem::action("Quitter TitanFox", Quit)], disabled: false },
         Menu {

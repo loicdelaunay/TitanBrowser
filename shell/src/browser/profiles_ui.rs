@@ -123,8 +123,7 @@ impl Browser {
 
     fn open_profile(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Err(error) = profiles::open(id) {
-            self.notice = Some(format!("Ce profil ne s'ouvre pas : {error}"));
-            cx.notify();
+            self.show_toast(format!("Ce profil ne s'ouvre pas : {error}"), None, cx);
         }
     }
 
@@ -146,7 +145,7 @@ impl Browser {
     fn after_profile_change(&mut self, done: std::io::Result<()>, cx: &mut Context<Self>) {
         self.profiles_ui.list = profiles::all();
         if let Err(error) = done {
-            self.notice = Some(format!("Profils : {error}."));
+            self.show_toast(format!("Profils : {error}."), None, cx);
         }
         cx.notify();
     }
