@@ -266,12 +266,15 @@ De petits modules propres à TitanFox, à installer depuis *Réglages › Addons
 | | |
 |---|---|
 | **Onglets** | Croix au survol seulement · son coupé par onglet · « Ne jamais mettre en veille » · onglets rouverts au démarrage, fenêtre par fenêtre · molette et flèches quand ils débordent |
+| **Profils** | Travail, personnel… chacun ses connexions, favoris, mots de passe et réglages, dans ses propres fenêtres, avec une pastille de couleur |
 | **Fenêtres** | Taille et position retrouvées · plein écran avec barres au survol · navigation privée dans un dossier jetable |
-| **Pages** | Zoom retenu par site · recherche dans la page · lecteur PDF et impression · « Cette page a planté », avec sa cause |
+| **Pages** | Capture de la page entière, visible ou d'un élément · enregistrement en un seul fichier · vidéo dans une fenêtre flottante · liste de lecture · lecture à voix haute · zoom retenu par site · recherche dans la page · lecteur PDF et impression · « Cette page a planté », avec sa cause |
 | **Apparence** | Clair, sombre ou système · couleur au choix ou celle de Windows · quatre densités · largeur de la barre d'adresse · favoris avec ou sans noms |
-| **Compatibilité** | Navigateur annoncé aux sites : Chrome, Edge, Firefox, Safari ou le vôtre · connexions Google, Apple et Microsoft dans une vraie fenêtre · clés d'accès |
+| **Compatibilité** | Navigateur annoncé aux sites : Chrome, Edge, Firefox, Safari ou le vôtre · connexions Google, Apple et Microsoft dans une vraie fenêtre · clés d'accès (Windows et Android) · certificats de votre box ou de votre NAS, acceptés un par un |
 | **Mémoire** | Onglets inactifs suspendus, puis déchargés si la mémoire manque, jamais avec un formulaire en cours · économie automatique sur batterie |
-| **Autorisations** | Caméra, micro et position par site · oubli en un clic · fenêtres autorisées par site |
+| **Réseau** | DNS chiffré : Cloudflare, Quad9, FDN, AdGuard, Google ou le vôtre · proxy HTTP ou SOCKS 5, avec exceptions |
+| **Clavier et recherche** | Raccourcis à votre goût · moteurs de recherche ajoutés, appelés d'un mot-clé |
+| **Autorisations** | Caméra, micro, position et notifications par site · oubli en un clic · fenêtres autorisées par site |
 | **Reprise** | Favoris de Chrome, Edge, Brave, Firefox, Opera et Vivaldi |
 | **Mises à jour** | Cherchées toutes les heures, annoncées avec leurs nouveautés, installées au redémarrage |
 | **Curieux** | Moteur Servo, écrit en Rust, à essayer d'un clic · pilotage par une IA avec les outils de Chrome DevTools MCP, une clé par assistant, sur ce PC ou le réseau local (coupé par défaut) |
