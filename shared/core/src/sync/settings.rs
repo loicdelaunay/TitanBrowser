@@ -48,7 +48,7 @@ pub struct SyncSettings {
     pub extensions: bool,
     /// … et leurs réglages synchronisés (`chrome.storage.sync`).
     pub extension_settings: bool,
-    /// Mots de passe du gestionnaire de TitanFox (ordinateur) : seulement si
+    /// Mots de passe du gestionnaire de TitanFox : seulement si
     /// l'utilisateur le demande.
     pub passwords: bool,
 }

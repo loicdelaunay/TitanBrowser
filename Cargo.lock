@@ -7817,7 +7817,9 @@ dependencies = [
  "titanfox-ipc",
  "titanfox-optimize",
  "titanfox-pages",
+ "titanfox-passwords",
  "uniffi",
+ "zeroize",
 ]
 
 [[package]]

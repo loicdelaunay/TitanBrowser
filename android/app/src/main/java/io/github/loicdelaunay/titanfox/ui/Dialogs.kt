@@ -46,6 +46,7 @@ fun Dialogs(model: AppModel, ui: UiState) {
             text = {
                 Column {
                     Text("Ce site veut utiliser ${prompt.what}.")
+                    prompt.note?.let { Text(it, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     if (prompt.canRemember) {
                         Row(Modifier.fillMaxWidth().clickable { remember = !remember }.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = remember, onCheckedChange = { remember = it })

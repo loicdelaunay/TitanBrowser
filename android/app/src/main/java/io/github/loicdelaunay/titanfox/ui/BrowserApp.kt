@@ -96,9 +96,13 @@ fun BrowserApp(model: AppModel, posture: Posture, onExit: () -> Unit, ui: UiStat
                 }
             }
         }
-        EdgePrompt(model, ui, Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.safeDrawing))
-        UpdateToast(model, Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.safeDrawing))
-        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(bottom = 64.dp))
+        // Une capture copie l'écran : rien ne doit recouvrir la page.
+        if (!browser.capture.running) {
+            EdgePrompt(model, ui, Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.safeDrawing))
+            UpdateToast(model, Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.safeDrawing))
+            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(bottom = 64.dp))
+        }
         Dialogs(model, ui)
+        UserScriptPrompt(model)
     } } }
 }

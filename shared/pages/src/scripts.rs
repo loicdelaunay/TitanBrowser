@@ -806,7 +806,7 @@ const RUNTIME_JS: &str = r#"(() => {
       + 'display:flex;gap:6px;align-items:center;padding:8px 10px;border-radius:18px;background:#2b2930;color:#e6e0e9;'
       + 'font:14px system-ui,sans-serif;box-shadow:0 6px 20px rgba(0,0,0,.45)';
     const label = document.createElement('span');
-    label.textContent = capture ? "Cliquez l'élément à capturer (Échap : annuler)" : "Cliquez ou touchez l'élément à masquer";
+    label.textContent = capture ? (matchMedia('(pointer: coarse)').matches ? "Touchez l'élément à capturer" : "Cliquez l'élément à capturer (Échap : annuler)") : "Cliquez ou touchez l'élément à masquer";
     label.style.cssText = 'padding:0 6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:46vw';
     const button = (text, primary) => {
       const b = document.createElement('button');
