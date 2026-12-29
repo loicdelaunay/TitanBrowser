@@ -3783,6 +3783,8 @@ impl Engine {
                     }
                 }
             },
+            // WebView2 a ses notifications et son avertissement de certificat.
+            ShellMsg::SetNotificationDecisions { .. } | ShellMsg::ForgetCertificate { .. } => {},
             ShellMsg::SetPasswordManager { enabled, capture } => self.set_password_manager(enabled, capture),
             ShellMsg::FillPassword { id, origin, field, username, password } => {
                 self.fill_password(id, &origin, field, username.as_deref(), password.as_ref());
