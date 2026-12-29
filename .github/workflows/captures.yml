@@ -10,15 +10,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { essai: bit-clair, script: bitgmail, os: macos-26 }
-          - { essai: bit-sombre, script: bitgmail, os: macos-26, reglages: ', "dark_mode": {"enabled": true, "anti_white_flash": true}' }
+          - { essai: n26a, script: niveaux, os: macos-26 }
+          - { essai: n26b, script: niveaux, os: macos-26 }
+          - { essai: n15, script: niveaux, os: macos-15 }
     name: finale ${{ matrix.essai }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     env:
       GH_TOKEN: ${{ github.token }}
       DEPART: ${{ matrix.depart }}
-      REGLAGES: ${{ matrix.reglages }}
     steps:
       - uses: actions/checkout@v4
       - run: gh release download v0.5.31 -p TitanFox-macos-arm64.zip -O app.zip && ditto -x -k app.zip dist
