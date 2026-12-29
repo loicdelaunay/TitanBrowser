@@ -9,7 +9,7 @@ use serde_json::Value;
 use titanfox_ipc::TabId;
 
 use crate::omnibox::{self, Destination};
-use crate::settings::SearchEngine;
+use crate::search_engines::Engines;
 use crate::store::{Bookmark, HistoryEntry};
 
 /// Nombre de lignes affichées au plus.
@@ -135,7 +135,7 @@ pub struct Sources<'a> {
 pub fn build(
     typed: &str,
     completed: Option<(&str, &str)>,
-    engine: SearchEngine,
+    engines: &Engines,
     sources: Sources<'_>,
 ) -> Vec<Suggestion> {
     let query = typed.trim();
@@ -144,6 +144,10 @@ pub fn build(
     }
     let lower = query.to_lowercase();
     let mut rows: Vec<Suggestion> = Vec::new();
+    // Avec un mot-clé (« @ddg gpui »), on cherche la suite avec son moteur.
+    let search = engines.pick(query);
+    let keyword = &query[..query.len() - search.text.len()];
+    let search_url = |text: &str| search.engine.search_url(text);
 
     // Première ligne : ce que fait Entrée.
     match completed {
@@ -153,8 +157,8 @@ pub fn build(
             url: url.to_owned(),
             fill: fill.to_owned(),
         }),
-        None => match omnibox::resolve(query, engine) {
-            Some(Destination::Url(url)) if !url.starts_with(engine.query_prefix()) => rows.push(Suggestion {
+        None => match omnibox::resolve(query, engines) {
+            Some(Destination::Url(url)) if url != search_url(search.text) => rows.push(Suggestion {
                 kind: Kind::Url,
                 title: query.to_owned(),
                 url,
@@ -163,14 +167,10 @@ pub fn build(
             _ => {},
         },
     }
-    let search_url = |text: &str| {
-        let encoded: String = url::form_urlencoded::byte_serialize(text.as_bytes()).collect();
-        format!("{}{encoded}", engine.query_prefix())
-    };
     let search_row = Suggestion {
         kind: Kind::Search,
-        title: query.to_owned(),
-        url: search_url(query),
+        title: search.text.to_owned(),
+        url: search_url(search.text),
         fill: query.to_owned(),
     };
     if rows.is_empty() {
@@ -215,8 +215,8 @@ pub fn build(
     if rows.first().is_some_and(|row| row.kind != Kind::Search) {
         rows.push(search_row);
     }
-    for remote in sources.remote.iter().filter(|r| !r.eq_ignore_ascii_case(query)).take(4) {
-        rows.push(Suggestion { kind: Kind::Search, title: remote.clone(), url: search_url(remote), fill: remote.clone() });
+    for remote in sources.remote.iter().filter(|r| !r.eq_ignore_ascii_case(search.text)).take(4) {
+        rows.push(Suggestion { kind: Kind::Search, title: remote.clone(), url: search_url(remote), fill: format!("{keyword}{remote}") });
     }
 
     // Une adresse n'apparaît qu'une fois (la première ligne l'emporte). Une
@@ -243,8 +243,9 @@ pub fn parse_remote(body: &str) -> Vec<String> {
     items.into_iter().filter_map(Value::as_str).map(str::to_owned).filter(|s| !s.trim().is_empty()).collect()
 }
 
-/// Suggestions du moteur de recherche (réseau : hors de l'interface).
-pub fn fetch_remote(engine: SearchEngine, query: &str) -> Result<Vec<String>> {
+/// Suggestions du moteur de recherche (réseau : hors de l'interface), à
+/// l'adresse `prefix` suivie de la recherche.
+pub fn fetch_remote(prefix: &str, query: &str) -> Result<Vec<String>> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(3)))
         .user_agent(concat!("TitanFox/", env!("CARGO_PKG_VERSION")))
@@ -252,7 +253,7 @@ pub fn fetch_remote(engine: SearchEngine, query: &str) -> Result<Vec<String>> {
         .into();
     let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
     let body = agent
-        .get(&format!("{}{encoded}", engine.suggest_prefix()))
+        .get(&format!("{prefix}{encoded}"))
         .call()
         .context("suggestions indisponibles")?
         .body_mut()
@@ -265,6 +266,11 @@ pub fn fetch_remote(engine: SearchEngine, query: &str) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::Settings;
+
+    fn engines() -> Engines {
+        Settings::default().engines()
+    }
 
     fn visit(url: &str, title: &str, visits: i64) -> HistoryEntry {
         HistoryEntry { id: 0, url: url.into(), title: title.into(), last_visit: 0, visit_count: visits }
@@ -308,7 +314,7 @@ mod tests {
         let history = [visit("https://music.youtube.com/", "YouTube Music", 5)];
         let rows = |query: &str| {
             let sources = Sources { apps: &apps, history: &history, bookmarks: &[], tabs: &[], remote: &[] };
-            build(query, None, SearchEngine::DuckDuckGo, sources)
+            build(query, None, &engines(), sources)
         };
         for query in ["music", "you", "YouTube mu"] {
             let rows = rows(query);
@@ -341,7 +347,7 @@ mod tests {
         let rows = build(
             "rust",
             None,
-            SearchEngine::DuckDuckGo,
+            &engines(),
             Sources { apps: &[], history: &history, bookmarks: &bookmarks, tabs: &tabs, remote: &remote },
         );
         assert_eq!(rows[0].kind, Kind::Search, "« rust » n'est pas une adresse : recherche");
@@ -357,7 +363,7 @@ mod tests {
         let rows = build(
             "you",
             Some(("youtube.com", "https://www.youtube.com/")),
-            SearchEngine::DuckDuckGo,
+            &engines(),
             Sources { apps: &[], history: &[], bookmarks: &[], tabs: &[], remote: &[] },
         );
         assert_eq!(rows[0].url, "https://www.youtube.com/");
@@ -366,10 +372,21 @@ mod tests {
 
     #[test]
     fn typed_addresses_are_offered_as_is() {
-        let rows = build("example.org", None, SearchEngine::DuckDuckGo, Sources { apps: &[], history: &[], bookmarks: &[], tabs: &[], remote: &[] });
+        let rows = build("example.org", None, &engines(), Sources { apps: &[], history: &[], bookmarks: &[], tabs: &[], remote: &[] });
         assert_eq!(rows[0].kind, Kind::Url);
         assert_eq!(rows[0].url, "https://example.org/");
         assert_eq!(rows[1].kind, Kind::Search);
+    }
+
+    #[test]
+    fn a_keyword_searches_with_its_engine() {
+        let remote = ["rust book".to_owned()];
+        let sources = || Sources { apps: &[], history: &[], bookmarks: &[], tabs: &[], remote: &remote };
+        let rows = build("@google rust", None, &engines(), sources());
+        assert_eq!((rows[0].title.as_str(), rows[0].url.as_str()), ("rust", "https://www.google.com/search?q=rust"));
+        assert_eq!((rows[1].url.as_str(), rows[1].fill.as_str()), ("https://www.google.com/search?q=rust+book", "@google rust book"));
+        // Le reste aurait l'air d'une adresse : c'est quand même une recherche.
+        assert_eq!(build("@bing example.org", None, &engines(), sources())[0].kind, Kind::Search);
     }
 
     #[test]

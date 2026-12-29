@@ -4,6 +4,7 @@
 //! couleur de thème), catalogue des listes de filtres et conversion des
 //! listes pour les bloqueurs intégrés aux moteurs (WebView2, WebKit).
 
+pub mod aloud;
 pub mod blocker;
 pub mod catalog;
 pub mod content_rules;

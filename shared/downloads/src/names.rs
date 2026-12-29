@@ -130,7 +130,7 @@ pub(crate) fn name_from_url(url: &str) -> Option<String> {
 }
 
 /// Rend un nom valide sous Windows (caractères interdits, noms réservés, points finaux).
-pub(crate) fn sanitize(name: &str) -> String {
+pub fn sanitize(name: &str) -> String {
     let mut out: String = name
         .chars()
         .map(|c| match c {

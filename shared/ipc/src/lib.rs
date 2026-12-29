@@ -14,6 +14,7 @@ use zeroize::Zeroizing;
 
 mod secret;
 pub use secret::Secret;
+pub mod shortcuts;
 
 /// Variable d'environnement : port TCP local sur lequel le shell écoute.
 pub const ENV_PORT: &str = "TITANFOX_IPC_PORT";
@@ -514,6 +515,9 @@ pub enum ShellMsg {
     /// Commande du protocole DevTools (WebView2) ; `params` : objet JSON,
     /// `session` : cadre d'un autre site. Réponse : [`EngineMsg::CdpResult`].
     Cdp { id: TabId, request: u64, session: Option<String>, method: String, params: String },
+    /// Enregistre la page complète dans `path` (`.webarchive`, WebKit seulement).
+    /// Réponse : [`EngineMsg::EvalResult`].
+    SaveArchive { id: TabId, request: u64, path: String },
     /// Événements DevTools à remettre pour cet onglet ([`EngineMsg::CdpEvent`]) ;
     /// ils s'ajoutent à ceux déjà demandés.
     CdpWatch { id: TabId, events: Vec<String> },
@@ -618,6 +622,10 @@ pub enum ShellMsg {
     /// les identifiants envoyés, pour proposer de les enregistrer (jamais en
     /// navigation privée).
     SetPasswordManager { enabled: bool, capture: bool },
+    /// Raccourcis en vigueur : ces combinaisons vont au shell
+    /// ([`EngineMsg::Shortcut`]), les autres à la page. Avant ce message, les
+    /// combinaisons d'origine.
+    SetShortcuts { keys: shortcuts::Keymap },
     /// Remplit le formulaire de l'onglet, après un clic dans la liste de
     /// TitanFox. Le moteur n'écrit rien si la page affichée n'est plus de
     /// l'origine `origin`. `field` : champ annoncé par la page.
@@ -695,6 +703,15 @@ pub struct TabStat {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PageCommand {
+    /// « Lire plus tard » : la page, ou le lien visé.
+    ReadLater {
+        link: Option<String>,
+        /// Texte du lien.
+        #[serde(default)]
+        title: String,
+    },
+    /// Page complète, en un seul fichier.
+    SavePage,
     CaptureFull,
     CaptureVisible,
     CaptureElement,
@@ -756,7 +773,7 @@ pub enum LoadState {
 }
 
 /// Raccourcis clavier saisis pendant que la page a le focus et qui
-/// concernent le shell.
+/// concernent le shell. Leurs combinaisons : [`shortcuts::ACTIONS`].
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Shortcut {
@@ -806,6 +823,14 @@ pub enum Shortcut {
     ReaderMode,
     /// ⌃⌘E, sur Mac.
     EdgeToEdge,
+    Quit,
+    /// Garde la page affichée dans la liste de lecture.
+    ReadLater,
+    ShowReadingList,
+    /// Lit la page à voix haute, ou arrête.
+    ReadAloud,
+    /// Ctrl+S ; la page peut le garder pour elle.
+    SavePage,
 }
 
 /// Messages du moteur vers le shell.

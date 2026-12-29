@@ -191,6 +191,7 @@ const tfReader = (() => {
     hr { border: 0; border-top: 1px solid var(--line); margin: 2em 0; }
     table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: 1.4em 0; font-size: .92em; }
     th, td { border: 1px solid var(--line); padding: 6px 10px; text-align: start; vertical-align: top; }
+    ::highlight(titanfox-voix) { background-color: var(--mark); }
     .spoken { background: var(--mark); box-shadow: 0 0 0 6px var(--mark); border-radius: 2px; }
 
     @media print {
@@ -199,6 +200,7 @@ const tfReader = (() => {
       main { max-width: none; padding: 0; }
       a[href] { color: inherit; }
       h1, h2, h3, h4 { break-after: avoid; } img, figure, pre, tr { break-inside: avoid; }
+      ::highlight(titanfox-voix) { background-color: transparent; }
       .spoken { background: none; box-shadow: none; }
     }`;
   // Page d'origine : ni son défilement ni ses filtres (mode sombre « Filtre »)
@@ -343,74 +345,26 @@ const tfReader = (() => {
     panelButton.setAttribute('aria-expanded', String(!panel.hidden));
   }
 
-  // --- Lecture à voix haute --------------------------------------------------
-  const canSpeak = () => 'speechSynthesis' in window && typeof SpeechSynthesisUtterance === 'function';
+  // --- Lecture à voix haute (voir `aloud.js`) ----------------------------------
+  const aloud = () => (window.__tfAloud && window.__tfAloud.active() ? window.__tfAloud : null);
 
-  /** Morceaux courts : les voix de Chromium s'arrêtent sur les longs textes. */
-  function pieces(text) {
-    const out = [];
-    for (const sentence of text.replace(/\s+/g, ' ').trim().match(/[^.!?…。！？]+[.!?…。！？]*["»”’)\]]*\s*/g) || []) {
-      const words = sentence.length > 240 ? sentence.match(/.{1,240}(?:\s|$)|.{1,240}/g) : [sentence];
-      for (const part of words) {
-        if (out.length && out[out.length - 1].length + part.length <= 240) out[out.length - 1] += part;
-        else out.push(part);
-      }
-    }
-    return out.map((part) => part.trim()).filter(Boolean);
+  function speaking(value) {
+    const button = open && open.speakButton;
+    if (!button) return;
+    const label = value ? 'Mettre la lecture en pause' : 'Lire à voix haute';
+    button.replaceChildren(drawing(value ? 'pause' : 'speak'));
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    button.setAttribute('aria-pressed', String(value));
   }
 
-  function speechButton(speaking) {
-    const { speakButton } = open;
-    if (!speakButton) return;
-    const label = speaking ? 'Mettre la lecture en pause' : 'Lire à voix haute';
-    speakButton.replaceChildren(drawing(speaking ? 'pause' : 'speak'));
-    speakButton.title = label;
-    speakButton.setAttribute('aria-label', label);
-    speakButton.setAttribute('aria-pressed', String(speaking));
-  }
-
-  /** Arrête la voix ; la lecture reprendra au même paragraphe. */
-  function silence() {
-    if (!open || !open.speech.run) return;
-    open.speech.run = 0;
-    open.shadow.querySelectorAll('.spoken').forEach((block) => block.classList.remove('spoken'));
-    try { speechSynthesis.cancel(); } catch (_) {}
-    speechButton(false);
-  }
-
-  function speak() {
-    const { speech, main, lang } = open;
-    if (speech.run) return silence();
-    const blocks = [...main.querySelectorAll('h1, h2, h3, h4, h5, h6, p, li, blockquote, figcaption, pre, dt, dd')]
-      .filter((block) => !block.classList.contains('meta') && !block.querySelector('p, li, blockquote') && block.textContent.trim());
-    if (!blocks.length) return;
-    const run = (speech.run = ++speech.count);
-    const next = (index) => {
-      if (!open || open.speech !== speech || speech.run !== run) return;
-      blocks.forEach((block, i) => block.classList.toggle('spoken', i === index));
-      if (index >= blocks.length) {
-        speech.at = 0;
-        return silence();
-      }
-      speech.at = index;
-      const block = blocks[index];
-      const box = block.getBoundingClientRect();
-      if (box.top < 60 || box.bottom > innerHeight) block.scrollIntoView({ block: 'center' });
-      const texts = pieces(block.textContent);
-      if (!texts.length) return next(index + 1);
-      texts.forEach((text, i) => {
-        const utterance = new SpeechSynthesisUtterance(text);
-        if (lang) utterance.lang = lang;
-        utterance.onerror = () => { if (speech.run === run) silence(); };
-        if (i === texts.length - 1) utterance.onend = () => next(index + 1);
-        // Gardée en vie : Chromium oublie sinon de signaler la fin.
-        (speech.kept = i ? speech.kept : []).push(utterance);
-        speechSynthesis.speak(utterance);
-      });
-    };
-    speechSynthesis.cancel();
-    speechButton(true);
-    next(Math.min(speech.at, blocks.length - 1));
+  /** L'article, pour la voix : celui de la vue, sinon extrait sans l'afficher. */
+  function article() {
+    if (open) return { root: open.main, lang: open.lang, shown: true };
+    const found = extract();
+    if (!found) return null;
+    const root = make('main', {}, make('h1', {}, found.title || document.title), found.body);
+    return { root, lang: found.lang || document.documentElement.lang || '', shown: false };
   }
 
   // --- Entrée et sortie -------------------------------------------------------
@@ -472,7 +426,7 @@ const tfReader = (() => {
     force(host, { display: 'block', 'min-height': '100%', height: 'auto', background: 'none', filter: 'none', opacity: '1', visibility: 'visible' });
     const shadow = host.attachShadow({ mode: 'open' });
     const lang = article.lang || document.documentElement.lang || '';
-    open = { token: options.token, frame, shadow, lang, look: {}, controls: [], speech: { run: 0, count: 0, at: 0, kept: [] }, scroll: [scrollX, scrollY] };
+    open = { token: options.token, frame, shadow, lang, look: {}, controls: [], scroll: [scrollX, scrollY] };
 
     const text = article.title || document.title;
     const meta = [article.siteName || options.site, article.byline, date(article.publishedTime)].filter(Boolean).join(' · ');
@@ -493,12 +447,13 @@ const tfReader = (() => {
       stepper('Interligne', 'line_height', (value) => (value / 100).toLocaleString('fr-FR')),
       always && make('label', { class: 'always' }, always, make('span', {}, 'Toujours ouvrir ' + options.site + ' en mode lecture')));
     open.panelButton = tool('text', 'Thème et texte', () => togglePanel(), { 'aria-expanded': 'false' });
-    open.speakButton = canSpeak() ? tool('speak', 'Lire à voix haute', speak, { 'aria-pressed': 'false' }) : null;
+    open.speakButton = 'speechSynthesis' in window && window.ipc
+      ? tool('speak', 'Lire à voix haute', () => { if (aloud()) aloud().toggle(); else post({ speak: true }); }, { 'aria-pressed': 'false' }) : null;
     const bar = make('div', { class: 'bar', role: 'toolbar', 'aria-label': 'Mode lecture' },
       tool('close', 'Quitter le mode lecture (Échap)', () => exit()),
       make('span', { class: 'site' }, options.site),
       open.speakButton,
-      tool('print', "Imprimer l'article", () => { silence(); togglePanel(false); post({ print: true }); }),
+      tool('print', "Imprimer l'article", () => { togglePanel(false); post({ print: true }); }),
       open.panelButton);
     const view = (open.view = make('div', { class: 'view' }, bar, open.panel, main));
     applyLook(options.look);
@@ -524,12 +479,14 @@ const tfReader = (() => {
     try { frame.showModal(); } catch (_) { frame.setAttribute('open', ''); }
     frame.focus({ preventScroll: true });
     frame.scrollTop = 0;
+    // Page déjà lue à voix haute : la phrase en cours se surligne dans la vue.
+    if (aloud()) aloud().refresh();
     return true;
   }
 
   function exit() {
     if (!open) return;
-    silence();
+    if (aloud()) aloud().stop();
     const { frame, removeSheet, scroll, leaving } = open;
     post({ closed: true });
     open = null;
@@ -567,5 +524,6 @@ const tfReader = (() => {
     /** Où chercher dans la page (Ctrl+F) : l'article affiché, sinon rien. */
     root: () => (open ? open.main : null),
     left: () => left === here(),
+    article, speaking,
   };
 })();
