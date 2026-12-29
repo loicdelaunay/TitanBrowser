@@ -9,8 +9,6 @@ pub mod catalog;
 pub mod content_rules;
 pub mod dark;
 pub mod dnr;
-pub mod geolocation;
-pub mod notifications;
 pub mod reader;
 pub mod passwords;
 pub mod scripts;

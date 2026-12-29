@@ -570,8 +570,6 @@ pub struct Settings {
     pub translate: TranslateSettings,
     /// Gestionnaire de mots de passe (le coffre est à part, chiffré).
     pub passwords: crate::passwords::PasswordSettings,
-    /// DNS chiffré et proxy, propres à cet ordinateur.
-    pub network: crate::network::NetworkSettings,
 }
 
 /// Traduction des pages (voir `browser/translate.rs`). Langues : codes des modèles (`en`, `zh-Hans`).
@@ -702,7 +700,6 @@ impl Default for Settings {
             reader: ReaderSettings::default(),
             translate: TranslateSettings::default(),
             passwords: crate::passwords::PasswordSettings::default(),
-            network: crate::network::NetworkSettings::default(),
         }
     }
 }
@@ -728,10 +725,6 @@ impl Settings {
         }
         if self.web_payments {
             flags.push("web_payments");
-        }
-        // Remplacé par le port du relais au lancement du moteur.
-        if self.network.active() {
-            flags.push(crate::network::ENGINE_FLAG);
         }
         flags.join(",")
     }

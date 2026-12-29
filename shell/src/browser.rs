@@ -23,9 +23,7 @@ mod omnibox_ui;
 mod overlay;
 mod page_capture;
 mod pages;
-mod network_page;
 mod permissions;
-mod profiles_ui;
 mod session;
 mod settings_page;
 mod side_panel;
@@ -419,8 +417,6 @@ struct Tab {
     /// Dernière fois que l'onglet était affiché.
     last_active: Instant,
     crashed: Option<String>,
-    /// Certificat refusé, accepté par l'utilisateur : page non sécurisée.
-    certificate_accepted: bool,
     /// La page ne répond plus.
     frozen: Frozen,
     /// Icône du site.
@@ -463,7 +459,6 @@ impl Tab {
             hibernated: false,
             last_active: Instant::now(),
             crashed: None,
-            certificate_accepted: false,
             frozen: Frozen::No,
             favicon: None,
             blocked_hosts: Vec::new(),
@@ -765,8 +760,6 @@ pub struct Browser {
     star_corner: Rc<Cell<Option<gpui::Point<Pixels>>>>,
     /// Navigation privée : autorisations accordées « toujours », le temps de la fenêtre.
     private_permissions: HashMap<(String, String), bool>,
-    /// Dernières décisions de notifications connues du moteur (macOS).
-    sent_notice_decisions: Option<std::collections::BTreeMap<String, bool>>,
     /// Un téléchargement a été lancé : le bouton reste dans la barre d'outils.
     downloads_seen: bool,
     /// Un téléchargement s'est terminé depuis la dernière ouverture du panneau.
@@ -807,8 +800,6 @@ pub struct Browser {
     sync_inputs: sync_ui::SyncInputs,
     /// Agent utilisateur personnalisé (réglages, moteur de rendu).
     user_agent_input: Entity<TextInput>,
-    network_ui: network_page::NetworkUi,
-    profiles_ui: profiles_ui::ProfilesUi,
     sync_form: sync_ui::AccountForm,
     sync_confirm_delete: bool,
     /// Mode lecture de chaque onglet.
@@ -998,8 +989,6 @@ impl Browser {
             input.set_text(settings.settings.custom_user_agent.clone(), cx);
             input
         });
-        let profiles_ui = profiles_ui::ProfilesUi::new(window, cx);
-        let network_ui = network_page::NetworkUi::new(&settings.settings.network, window, cx);
         let user_agent_subscription = cx.subscribe_in(&user_agent_input, window, |this, _, event, _, cx| {
             if let TextInputEvent::Changed(text) | TextInputEvent::Submit(text) = event {
                 let text = text.trim().to_owned();
@@ -1135,7 +1124,6 @@ impl Browser {
             bookmark_editor: None,
             star_corner: Rc::default(),
             private_permissions: HashMap::new(),
-            sent_notice_decisions: None,
             downloads_seen: false,
             downloads_fresh: false,
             downloads_active_before: false,
@@ -1158,8 +1146,6 @@ impl Browser {
             dev_log: dev_log::DevLog::default(),
             sync_inputs,
             user_agent_input,
-            network_ui,
-            profiles_ui,
             sync_form: sync_ui::AccountForm::default(),
             sync_confirm_delete: false,
             reader: Default::default(),
@@ -1440,7 +1426,6 @@ impl Browser {
         self.push_sync_settings(cx);
         self.share_settings(cx);
         crate::mcp::apply(&self.settings.settings, cx);
-        crate::network::apply(&self.settings.settings.network);
         cx.notify();
     }
 
@@ -1685,9 +1670,7 @@ impl Browser {
             self.native_ui = false;
             // Extensions : comme avec WebView2, si elles sont activées (jamais en privé).
             let extensions = self.settings().webview_extensions && !self.is_private();
-            crate::network::apply(&self.settings().network);
-            let relay = crate::network::port(&self.settings().network);
-            match Engine::webkit(window, self.is_private(), &self.profile, extensions, relay) {
+            match Engine::webkit(window, self.is_private(), &self.profile, extensions) {
                 Ok((engine, events)) => self.attach_engine(engine, events, window, cx),
                 Err(error) => self.engine_state = EngineState::Failed(format!("{error:#}")),
             }
@@ -1735,8 +1718,7 @@ impl Browser {
                 }
                 let native = self.settings().adblock_engine == crate::settings::AdblockEngine::Native;
                 env.push((titanfox_ipc::ENV_ADBLOCK_NATIVE, if native { "1" } else { "0" }.to_owned()));
-                crate::network::apply(&self.settings().network);
-                let flags = crate::network::engine_flags(self.settings());
+                let flags = self.settings().engine_flags_env();
                 if !flags.is_empty() {
                     env.push((titanfox_ipc::ENV_ENGINE_FLAGS, flags));
                 }
@@ -2080,8 +2062,6 @@ impl Browser {
                 self.send(ShellMsg::SetColorScheme { dark: Theme::get(cx).dark });
                 self.send_engine_options();
                 self.send_adblock_settings();
-                self.sent_notice_decisions = None;
-                self.send_notice_decisions();
                 self.sent_occlusion.clear();
                 self.sync_occlusion();
                 // Envoie d'abord les dimensions réelles (`SetBounds`) avant tout `CreateTab`,
@@ -2241,21 +2221,6 @@ impl Browser {
             EngineMsg::WindowBlocked { id, url, .. } => self.on_window_blocked(id, url, cx),
             EngineMsg::AdblockStatus { enabled, rules } => {
                 self.adblock_rules = enabled.then_some(rules);
-            },
-            EngineMsg::NotificationClicked { id } => {
-                if let Some(index) = self.index_of(id) {
-                    self.activate(index, window, cx);
-                    if let Some(id) = self.window_id {
-                        platform::show_window(id, true);
-                    }
-                    cx.activate(true);
-                    window.activate_window();
-                }
-            },
-            EngineMsg::CertificateState { id, accepted } => {
-                if let Some(index) = self.index_of(id) {
-                    self.tabs[index].certificate_accepted = accepted;
-                }
             },
             EngineMsg::ElementPicked { id, selector } => self.on_element_picked(id, selector, cx),
             EngineMsg::PageFocused { id } => self.on_page_focused(id, window, cx),
@@ -3532,10 +3497,6 @@ impl Browser {
             (Mode::Private, Some(tab)) => format!("{} — Navigation privée — TitanFox", tab.display_title()),
             (Mode::Viewer { .. }, Some(tab)) => format!("{} — TitanFox", tab.display_title()),
             (_, None) => "TitanFox".into(),
-        };
-        let title = match self.profile_title().filter(|_| !self.is_app()) {
-            Some(profile) => format!("{title} ({profile})"),
-            None => title,
         };
         window.set_window_title(&title);
     }

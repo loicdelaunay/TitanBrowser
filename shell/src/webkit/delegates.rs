@@ -112,12 +112,6 @@ define_class!(
         fn did_receive_challenge(&self, webview: &WKWebView, challenge: &NSURLAuthenticationChallenge, handler: &ChallengeBlock) {
             let space = challenge.protectionSpace();
             let method = space.authenticationMethod().to_string();
-            if method == "NSURLAuthenticationMethodServerTrust"
-                && let Some(credential) = super::certificates::answer(&self.ivars().shared, &space)
-            {
-                handler.call((NSURLSessionAuthChallengeDisposition::UseCredential, Retained::as_ptr(&credential).cast_mut()));
-                return;
-            }
             let host = space.host().to_string();
             let page = url::Url::parse(&page_url(webview)).ok().and_then(|url| url.host_str().map(str::to_owned));
             // Une image ou un cadre d'un autre site ne demande rien : la question
@@ -270,11 +264,7 @@ impl Navigation {
             .map(|value| value.to_string());
         if let Some(failed) = failed.filter(|url| url.starts_with("http://") || url.starts_with("https://")) {
             let message = error.localizedDescription().to_string();
-            later(shared.key, move |state| {
-                if domain != "NSURLErrorDomain" || !state.show_certificate_page(id, &failed, code) {
-                    state.show_error_page(id, failed, message);
-                }
-            });
+            later(shared.key, move |state| state.show_error_page(id, failed, message));
         }
     }
 
@@ -295,9 +285,6 @@ impl Navigation {
         let Some(url) = request.URL().and_then(|url| url.absoluteString()).map(|url| url.to_string()) else {
             return false;
         };
-        if super::certificates::follow(shared, id, &url) {
-            return true;
-        }
         // Les liens magnet vont au gestionnaire de téléchargements.
         if url.get(..7).is_some_and(|scheme| scheme.eq_ignore_ascii_case("magnet:")) {
             shared.emit(EngineMsg::Download {

@@ -291,9 +291,6 @@ pub struct PerformanceConfig {
     /// d'énergie (le shell en déduit `low_memory_mode` envoyé au moteur).
     #[serde(default = "default_true")]
     pub auto_memory_saver: bool,
-    /// Bouton « image dans l'image » au survol des vidéos.
-    #[serde(default = "default_true")]
-    pub pip_button: bool,
 }
 
 impl Default for PerformanceConfig {
@@ -309,7 +306,6 @@ impl Default for PerformanceConfig {
             background_throttling: true,
             dns_prefetch: true,
             auto_memory_saver: true,
-            pip_button: true,
         }
     }
 }
@@ -493,11 +489,6 @@ pub enum ShellMsg {
         #[serde(default)]
         capture: bool,
     },
-    /// Sites autorisés ou non à afficher des notifications, par origine, pour
-    /// les moteurs sans API `Notification` (WebKit). Envoyé à chaque changement.
-    SetNotificationDecisions { decisions: std::collections::BTreeMap<String, bool> },
-    /// Retire l'accord donné au certificat du site `url` (macOS).
-    ForgetCertificate { url: String },
     /// Donne le focus clavier à la page.
     FocusContent,
     /// Vide le cache HTTP.
@@ -832,11 +823,6 @@ pub enum EngineMsg {
     AddonMessage { id: TabId, body: String },
     /// État du bloqueur après chargement des listes.
     AdblockStatus { enabled: bool, rules: u32 },
-    /// Une notification du site a été touchée : son onglet revient devant.
-    NotificationClicked { id: TabId },
-    /// La page affichée ne tient que par un certificat refusé que
-    /// l'utilisateur a accepté : elle n'est pas « sécurisée ».
-    CertificateState { id: TabId, accepted: bool },
     /// Élément choisi avec le sélecteur ([`ShellMsg::PickElement`]) : sélecteur CSS.
     ElementPicked { id: TabId, selector: String },
     /// L'utilisateur a cliqué dans la page : elle a pris le focus clavier.

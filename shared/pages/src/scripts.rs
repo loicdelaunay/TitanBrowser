@@ -205,20 +205,7 @@ pub fn serialize_state(privacy: &PrivacyConfig, performance: &PerformanceConfig,
 /// extraction `theme-color`, mode sombre 5 moteurs et tweaks de performances).
 pub fn build_document_script(privacy: &PrivacyConfig, performance: &PerformanceConfig, dark: &DarkModeConfig) -> String {
     let json = serialize_state(privacy, performance, dark);
-    format!("window.__TF_INITIAL_STATE__ = {json};\n{RUNTIME_JS}\n{}", pip_script(performance.pip_button))
-}
-
-/// Bouton « image dans l'image » au survol des vidéos (`assets/pip.js`).
-/// Absent si le réglage est coupé : rien n'écoute alors la souris.
-fn pip_script(enabled: bool) -> String {
-    if enabled { format!("{}(true);", include_str!("../assets/pip.js").trim_end()) } else { String::new() }
-}
-
-/// Commande du menu : met la plus grande vidéo de la page dans l'image, ou
-/// l'en sort. Rend « ok », « aucune » ou « cadre ».
-pub fn pip_toggle_script() -> String {
-    let install = include_str!("../assets/pip.js").trim_end();
-    format!("(() => {{ if (!window.__tfPip) {install}(false);\nreturn window.__tfPip ? window.__tfPip.toggle() : 'aucune'; }})()")
+    format!("window.__TF_INITIAL_STATE__ = {json};\n{RUNTIME_JS}")
 }
 
 /// Préfixe du message d'état de la page (défilement et saisie en cours, voir
@@ -257,12 +244,7 @@ pub fn restore_scroll_script(x: i32, y: i32) -> String {
 /// Appel léger pour mettre à jour un onglet déjà chargé sans le recharger.
 pub fn build_live_update_script(privacy: &PrivacyConfig, performance: &PerformanceConfig, dark: &DarkModeConfig) -> String {
     let json = serialize_state(privacy, performance, dark);
-    // Installe le bouton s'il manque ; coupé, il se tait.
-    let live = match performance.pip_button {
-        true => pip_script(true),
-        false => "window.__tfPip && window.__tfPip.enable(false);".to_owned(),
-    };
-    format!("if (typeof window.__tfApplyState === 'function') {{ window.__tfApplyState({json}); }}\n{live}")
+    format!("if (typeof window.__tfApplyState === 'function') {{ window.__tfApplyState({json}); }}")
 }
 
 const RUNTIME_JS: &str = r#"(() => {

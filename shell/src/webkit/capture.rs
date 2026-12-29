@@ -194,7 +194,7 @@ pub(super) fn clear_cache(webviews: &[Retained<WryWebView>]) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     // SAFETY: objets WebKit sur le fil principal ; constantes de WebKit.
     unsafe {
-        let mut stores = vec![super::profile_store(mtm)];
+        let mut stores = vec![WKWebsiteDataStore::defaultDataStore(mtm)];
         for webview in webviews {
             let store = webview.configuration().websiteDataStore();
             if !stores.iter().any(|known| Retained::as_ptr(known) == Retained::as_ptr(&store)) {

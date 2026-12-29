@@ -36,7 +36,6 @@ macro_rules! icons {
 }
 
 icons! {
-    AccountCircle => "account_circle",
     Add => "add",
     Apps => "apps",
     ArrowBack => "arrow_back",
@@ -116,7 +115,6 @@ icons! {
     PlayArrow => "play_arrow",
     Power => "power_settings_new",
     PhotoCamera => "photo_camera",
-    PictureInPicture => "picture_in_picture",
     Print => "print",
     Progress => "progress_activity",
     Public => "public",

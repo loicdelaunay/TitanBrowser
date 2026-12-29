@@ -1674,7 +1674,6 @@ impl Browser {
                     .tooltip(crate::ui::tooltip("Historique (Ctrl+H)"))
                     .on_click(cx.listener(|this, _, window, cx| this.show_page(InternalPage::History, window, cx)))
             }))
-            .children(self.render_profile_button(cx))
             .child(
                 icon_button("settings", Icon::Settings, &theme)
                     .occlude()
@@ -1738,8 +1737,7 @@ impl Browser {
         let focused = self.address.read(cx).is_focused(window);
         let lead = match &tab.content {
             TabContent::Page(_) => Icon::Search,
-            TabContent::Web if tab.url.starts_with("https://") && !tab.certificate_accepted => Icon::Lock,
-            TabContent::Web if tab.url.starts_with("https://") => Icon::NoEncryption,
+            TabContent::Web if tab.url.starts_with("https://") => Icon::Lock,
             TabContent::Web if tab.url.starts_with("http://") => Icon::NoEncryption,
             TabContent::Web if tab.url.starts_with("file:") => Icon::Description,
             TabContent::Web => Icon::Public,
