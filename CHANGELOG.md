@@ -3,6 +3,14 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.33 — 2026-12-29
+
+Les captchas ne sont plus gênés par la protection contre le pistage.
+
+### Corrections
+- **Captchas** (hCaptcha, reCAPTCHA, Cloudflare…) : la protection de l'empreinte et le mode sombre n'entrent plus dans leur cadre. Ils y voyaient un navigateur retouché et pouvaient refuser de se valider, par exemple à la connexion de Steam.
+- La carte graphique annoncée par cette protection correspond au système : un Mac ou un téléphone n'annonce plus une carte de Windows.
+
 ## 0.5.32 — 2026-12-29
 
 Sur Mac, les icônes des sites s'affichent enfin, et l'économie automatique suit la batterie. Le menu est plus court, et un problème se signale en un clic.
