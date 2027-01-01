@@ -78,7 +78,7 @@ use crate::import;
 use crate::omnibox::{self, Destination, InternalPage};
 use crate::platform::{self, GpuPreference};
 use crate::profile::Profile;
-use crate::settings::{EngineKind, Settings, SettingsFile};
+use crate::settings::{AfterClose, EngineKind, Settings, SettingsFile};
 use crate::store::{Bookmark, CacheUsage, HistoryEntry, InstalledApp, SessionGroup, SessionTab, Store};
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::{BASELINE_SEED, ColorSource, Theme, ThemeMode, ThemeSpec};
@@ -349,6 +349,8 @@ struct Tab {
     hibernated: bool,
     /// Dernière fois que l'onglet était affiché.
     last_active: Instant,
+    /// Rang de son dernier affichage (0 : jamais affiché dans cette fenêtre).
+    shown_order: u64,
     crashed: Option<String>,
     /// Certificat refusé, accepté par l'utilisateur : page non sécurisée.
     certificate_accepted: bool,
@@ -394,6 +396,7 @@ impl Tab {
             in_engine: false,
             hibernated: false,
             last_active: Instant::now(),
+            shown_order: 0,
             crashed: None,
             certificate_accepted: false,
             frozen: Frozen::No,
@@ -556,7 +559,8 @@ pub struct Browser {
     mcp_settings: mcp_settings::McpSettings,
     page_data: PageData,
     confirm_clear_history: bool,
-    settings_category: usize,
+    settings_section: settings_page::Section,
+    settings_scroll: gpui::ScrollHandle,
     /// Sections « Avancé » dépliées dans les réglages.
     expanded: HashSet<&'static str>,
     import: ImportState,
@@ -998,7 +1002,8 @@ impl Browser {
             mcp_settings,
             page_data: PageData::default(),
             confirm_clear_history: false,
-            settings_category: 0,
+            settings_section: Default::default(),
+            settings_scroll: gpui::ScrollHandle::new(),
             expanded: HashSet::new(),
             import: ImportState::default(),
             content_rect: Rc::default(),
@@ -2265,6 +2270,7 @@ impl Browser {
             EngineMsg::Dialog { id, kind, message, default } => {
                 self.show_page_dialog(id, kind, message, default, window, cx);
             },
+            EngineMsg::Login { id, challenge } => self.on_login_challenge(id, challenge, window, cx),
             EngineMsg::FilePicker { multiple, directory, .. } => self.pick_files(multiple, directory, cx),
             EngineMsg::HideControl { .. } => {
                 // La page a retiré sa commande : on ferme sans répondre.
@@ -3334,7 +3340,8 @@ impl Browser {
             self.activate(beside, window, cx);
         }
         let active_id = self.tabs.get(self.active).map(|t| t.id);
-        let old_active = self.active;
+        // Place de l'onglet actif parmi ceux qui restent.
+        let place = self.tabs.iter().take(self.active).filter(|tab| !id_set.contains(&tab.id)).count();
         let mut remaining = Vec::with_capacity(self.tabs.len());
         for tab in std::mem::take(&mut self.tabs) {
             if id_set.contains(&tab.id) {
@@ -3370,7 +3377,7 @@ impl Browser {
             self.save_session(true);
             cx.notify();
         } else {
-            self.active = old_active.min(self.tabs.len() - 1);
+            self.active = self.tab_after_close(place);
             self.activate(self.active, window, cx);
             self.save_session(true);
         }
@@ -3464,6 +3471,7 @@ impl Browser {
         }
         self.active = index;
         self.tabs[index].last_active = Instant::now();
+        self.tabs[index].shown_order = self.tabs.iter().map(|tab| tab.shown_order).max().unwrap_or(0) + 1;
         self.confirm_clear_history = false;
         self.leave_passwords_page(cx);
         self.close_password_popup(cx);
@@ -3521,6 +3529,13 @@ impl Browser {
         }
     }
 
+    /// Onglet à afficher quand celui qui était à la place `index` vient de
+    /// partir (il n'est plus dans la liste, qui n'est pas vide).
+    fn tab_after_close(&self, index: usize) -> usize {
+        let shown: Vec<u64> = self.tabs.iter().map(|tab| tab.shown_order).collect();
+        after_close(self.settings().after_close, index, &shown)
+    }
+
     fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index >= self.tabs.len() {
             return;
@@ -3533,6 +3548,8 @@ impl Browser {
             window.remove_window();
             return;
         }
+        // Deux pages côte à côte : celle qui reste prend la main.
+        let beside = self.beside_index().filter(|_| index == self.active).map(|beside| self.tabs[beside].id);
         let tab = self.tabs.remove(index);
         self.drop_permission_prompts(tab.id);
         self.selected_tabs.remove(&tab.id);
@@ -3556,7 +3573,7 @@ impl Browser {
             self.active = 0;
             self.activate(0, window, cx);
         } else if index == self.active {
-            self.active = index.min(self.tabs.len() - 1);
+            self.active = beside.and_then(|id| self.index_of(id)).unwrap_or_else(|| self.tab_after_close(index));
             self.activate(self.active, window, cx);
         } else {
             if index < self.active {
@@ -3995,8 +4012,34 @@ impl Render for Browser {
     }
 }
 
+/// Voir [`Browser::tab_after_close`] ; `shown` : rang du dernier affichage de
+/// chaque onglet restant, 0 pour ceux jamais affichés.
+fn after_close(choice: AfterClose, index: usize, shown: &[u64]) -> usize {
+    let right = index.min(shown.len() - 1);
+    match choice {
+        AfterClose::Right => right,
+        AfterClose::Left => index.saturating_sub(1),
+        AfterClose::LastUsed => (0..shown.len()).max_by_key(|at| shown[*at]).filter(|at| shown[*at] > 0).unwrap_or(right),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn closing_a_tab_shows_the_chosen_one() {
+        use super::{AfterClose, after_close};
+        // Il reste quatre onglets ; celui fermé était entre le 2e et le 3e.
+        let shown = [3, 9, 0, 5];
+        assert_eq!(after_close(AfterClose::Right, 2, &shown), 2);
+        assert_eq!(after_close(AfterClose::Left, 2, &shown), 1);
+        assert_eq!(after_close(AfterClose::LastUsed, 2, &shown), 1);
+        // Aux deux bouts de la barre.
+        assert_eq!(after_close(AfterClose::Right, 4, &shown), 3);
+        assert_eq!(after_close(AfterClose::Left, 0, &shown), 0);
+        // Après un démarrage, rien n'a encore été regardé.
+        assert_eq!(after_close(AfterClose::LastUsed, 1, &[0, 0, 0]), 1);
+    }
+
     #[test]
     fn a_frozen_page_is_shown_then_waited_for() {
         use super::{FROZEN_REMINDER, Frozen, Instant};

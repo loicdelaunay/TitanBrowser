@@ -1,6 +1,6 @@
 // Essai des onglets d'une version de TitanFox, sous Windows.
 //
-//   node onglets.mjs <titanfox.exe> chargement|publicites|survol|cote-a-cote|lecture|traduction|mots-de-passe|formulaires|assistant|optimisation|telechargements|telechargements-classiques|actualiser|capture|reseau|outils [dossier des captures]
+//   node onglets.mjs <titanfox.exe> chargement|publicites|survol|cote-a-cote|lecture|traduction|mots-de-passe|formulaires|assistant|optimisation|telechargements|telechargements-classiques|actualiser|capture|reseau|outils|identifiants [dossier des captures]
 //
 // « chargement » : aucun onglet ne doit rester en « Chargement… ».
 // « publicites » : de vrais clics dans une page ; les onglets publicitaires
@@ -18,6 +18,8 @@
 // dans la page et dans le cadre d'un autre site (formulaires.mjs).
 // « outils » : moteurs de recherche, raccourcis, liste de lecture, voix,
 // enregistrement des pages (outils.mjs).
+// « identifiants » : sites protégés par mot de passe, et TitanFox qui s'en
+// souvient (identifiants.mjs).
 // « cote-a-cote » : deux pages affichées ensemble, un clic donne la main à l'autre.
 //
 // Le navigateur est piloté par son interface d'automatisation (MCP), avec un
@@ -206,6 +208,12 @@ async function closeOthers() {
 if (part === 'reseau') {
   const { network } = await import('./reseau.mjs');
   const failed = await network(exe, screenshot).catch((error) => { console.log(`ÉCHEC  ${error.stack}`); return 1; });
+  console.log(failed ? `${failed} ÉCHEC(S)` : 'Tout va bien.');
+  process.exit(failed ? 1 : 0);
+}
+if (part === 'identifiants') {
+  const { protectedSites } = await import('./identifiants.mjs');
+  const failed = await protectedSites(exe, screenshot).catch((error) => { console.log(`ÉCHEC  ${error.stack}`); return 1; });
   console.log(failed ? `${failed} ÉCHEC(S)` : 'Tout va bien.');
   process.exit(failed ? 1 : 0);
 }

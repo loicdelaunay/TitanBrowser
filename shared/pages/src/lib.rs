@@ -11,6 +11,7 @@ pub mod content_rules;
 pub mod dark;
 pub mod dnr;
 pub mod forms;
+pub mod http_login;
 pub mod geolocation;
 pub mod notifications;
 pub mod reader;

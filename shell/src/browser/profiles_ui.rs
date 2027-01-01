@@ -5,9 +5,8 @@ use gpui::{AnyElement, Anchor, ClickEvent, Context, Entity, SharedString, Subscr
 
 use super::Browser;
 use super::overlay::{MenuEntry, MenuItem, OverlayKind, Submenu};
-use super::settings_page::{Block, PROFILES_CATEGORY, Row};
+use super::settings_page::{Block, Row, Section};
 use crate::assets::Icon;
-use crate::omnibox::InternalPage;
 use crate::profiles::{self, COLORS, Entry};
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::{Theme, Typography, ic, shape, sp};
@@ -117,8 +116,7 @@ impl Browser {
     }
 
     pub(super) fn show_profiles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings_category = PROFILES_CATEGORY;
-        self.show_page(InternalPage::Settings, window, cx);
+        self.open_settings(Section::Profiles, window, cx);
     }
 
     fn open_profile(&mut self, id: &str, cx: &mut Context<Self>) {

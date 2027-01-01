@@ -391,8 +391,7 @@ impl Browser {
         }
         entries.push(
             MenuItem::new("Paramètres des autorisations…", |this, window, cx| {
-                this.settings_category = super::settings_page::PRIVACY_CATEGORY;
-                this.show_page(crate::omnibox::InternalPage::Settings, window, cx);
+                this.open_settings(super::settings_page::Section::Permissions, window, cx);
             })
             .icon(Icon::Settings)
             .into(),

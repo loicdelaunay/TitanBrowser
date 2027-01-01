@@ -282,6 +282,29 @@ def password_protected_site():
     wait("Espace privé ouvert")
 
 
+def remembered_login():
+    """Le moteur a tout oublié, pas TitanFox : sans https, il propose les identifiants ; un toucher suffit."""
+    adb("shell", "am", "force-stop", PACKAGE)
+    time.sleep(1)
+    open_url(f"{LOCAL}/prive?garder")
+    wait("Connexion à", 60)
+    fill("Identifiant", "renard")
+    fill("Mot de passe", "terrier")
+    tap("Se souvenir de ces identifiants")
+    shot("identifiants-case")
+    tap("Se connecter")
+    wait("Espace privé ouvert")
+    time.sleep(2)
+    adb("shell", "am", "force-stop", PACKAGE)
+    time.sleep(1)
+    open_url(f"{LOCAL}/prive?retour")
+    wait("Connexion à", 60)
+    wait("renard", 5)
+    shot("identifiants-proposes")
+    tap("Se connecter")
+    wait("Espace privé ouvert")
+
+
 def login_stays_with_its_tab():
     """Une page ouverte par une autre application n'est pas cachée par la question d'un autre onglet.
 
@@ -716,7 +739,7 @@ def main():
     if SYNC:
         sync_server = start_sync_server()
         optimize_steps = (sync_account, optimized_images, many_slow_images, without_the_server)
-    failures = run((declined, local_network, login_stays_with_its_tab, password_protected_site, back_after_a_link, back_after_a_link_with_result, insecure_site, accepted_site_opens_again, redirect_to_http, bad_certificate, unknown_site, page_after_an_error, addon_changes_the_page, user_script_installed, password_saved_then_filled, page_captured, site_notification, *optimize_steps))
+    failures = run((declined, local_network, login_stays_with_its_tab, password_protected_site, back_after_a_link, back_after_a_link_with_result, insecure_site, accepted_site_opens_again, redirect_to_http, bad_certificate, unknown_site, page_after_an_error, addon_changes_the_page, user_script_installed, password_saved_then_filled, page_captured, site_notification, remembered_login, *optimize_steps))
     # Application neuve : la proposition revient, acceptée cette fois.
     adb("uninstall", PACKAGE)
     adb("install", "-g", APK)

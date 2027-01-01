@@ -12,6 +12,7 @@ use titanfox_ipc::ShellMsg;
 
 use super::Browser;
 use super::overlay::OverlayKind;
+use super::settings_page::{Block, Row};
 use crate::assets::Icon;
 use crate::extensions::{self, ExtensionInfo};
 use crate::omnibox::InternalPage;
@@ -90,6 +91,75 @@ impl Browser {
         {
             hub.update(cx, |hub, cx| hub.schedule(cx));
         }
+    }
+
+    /// Réglages › Extensions et addons › Extensions.
+    pub(super) fn extensions_block(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Block {
+        let (on, system) = (self.settings().webview_extensions, self.settings().engine == EngineKind::System);
+        let folder = self.extensions_profile().join("extensions");
+        let mut list = div().w_full().flex().flex_col().gap(px(4.));
+        for (index, extension) in self.extensions.list.iter().enumerate() {
+            let (id, enabled) = (extension.id.clone(), extension.enabled);
+            let image = extension.icon_png.as_deref().and_then(crate::ui::png_image);
+            list = list.child(
+                div()
+                    .min_h(px(48.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(match image {
+                        Some(image) => img(image).size(px(24.)).flex_none().into_any_element(),
+                        None => icon(Icon::Extension, px(24.), theme.on_surface_variant).into_any_element(),
+                    })
+                    .child(div().flex_1().min_w_0().truncate().body_large().text_color(theme.on_surface).child(extension.name.clone()))
+                    .child(div().body_small().text_color(theme.on_surface_variant).child(extension.version.clone()))
+                    .child(switch(("extension-row", index), enabled, theme).on_click(cx.listener(
+                        move |this, _: &ClickEvent, window, cx| this.set_extension_enabled(&id, !enabled, window, cx),
+                    ))),
+            );
+        }
+        if self.extensions.list.is_empty() {
+            list = list.child(div().body_medium().text_color(theme.on_surface_variant).child("Aucune pour l'instant."));
+        }
+        let manage = text_button("manage-extensions", "Ajouter ou retirer…", theme.primary).on_click(cx.listener(
+            |this, _: &ClickEvent, window, cx| this.show_page(InternalPage::Extensions, window, cx),
+        ));
+        let shown = folder.display().to_string();
+        Block {
+            id: "extensions",
+            title: "Extensions",
+            rows: vec![
+                Row::new(
+                    "Extensions",
+                    if system {
+                        "Celles du Chrome Web Store : Bitwarden, uBlock Origin Lite… Changer ce réglage redémarre le moteur."
+                    } else {
+                        "Elles demandent le moteur « WebView du système » (Performance › Moteur de rendu)."
+                    },
+                )
+                .keywords("extension chrome edge ublock bitwarden module webstore")
+                .control(switch("webview-extensions", on, theme).on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.update_settings(cx, |s| s.webview_extensions = !s.webview_extensions);
+                    if this.settings().engine == EngineKind::System {
+                        this.restart_engine(window, cx);
+                    }
+                }))),
+                Row::new("Extensions installées", "").keywords("extension installer activer desactiver").wide(list.child(div().flex().child(manage))),
+            ],
+            advanced: vec![Row::new("Dossier des extensions", shown).control(
+                text_button("open-extensions", "Ouvrir", theme.primary).on_click(move |_, _, _| {
+                    let _ = std::fs::create_dir_all(&folder);
+                    crate::platform::open_folder(&folder);
+                }),
+            )],
+        }
+    }
+
+    fn set_extension_enabled(&mut self, id: &str, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(error) = extensions::set_enabled(&self.extensions_profile(), id, enabled) {
+            self.extensions.message = Some((false, format!("Modification impossible : {error:#}")));
+        }
+        self.extensions_changed(window, cx);
     }
 
     /// Relit les extensions installées.
@@ -303,7 +373,7 @@ impl Browser {
                     .bg(theme.secondary_container)
                     .text_color(theme.on_secondary_container)
                     .body_small()
-                    .child("Les extensions fonctionnent avec le WebView du système (Réglages › Moteur de rendu)."),
+                    .child("Les extensions fonctionnent avec le WebView du système (Réglages › Performance › Moteur de rendu)."),
             );
         }
 
@@ -668,12 +738,7 @@ impl Browser {
                         },
                     )))
                     .child(switch(("extension-enabled", index), enabled, &theme).on_click(cx.listener(
-                        move |this, _: &ClickEvent, window, cx| {
-                            if let Err(error) = extensions::set_enabled(&this.extensions_profile(), &toggle_id, !enabled) {
-                                this.extensions.message = Some((false, format!("Modification impossible : {error:#}")));
-                            }
-                            this.extensions_changed(window, cx);
-                        },
+                        move |this, _: &ClickEvent, window, cx| this.set_extension_enabled(&toggle_id, !enabled, window, cx),
                     ))),
             );
         }

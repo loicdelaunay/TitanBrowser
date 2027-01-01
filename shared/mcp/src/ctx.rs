@@ -206,7 +206,7 @@ impl Ctx<'_> {
     /// à écrire : réservé aux clés qui ont accès aux fichiers.
     pub fn file(&self, path: &str) -> Result<PathBuf, String> {
         if !self.access.files {
-            return Err("cette clé n'a pas accès aux fichiers de l'ordinateur (Réglages › Développeurs › Pilotage par MCP)".into());
+            return Err("cette clé n'a pas accès aux fichiers de l'ordinateur (Réglages › TitanFox › Développeurs › Pilotage par MCP)".into());
         }
         let path = PathBuf::from(path);
         if !path.is_absolute() {

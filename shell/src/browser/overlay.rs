@@ -34,6 +34,10 @@ pub(super) struct MenuItem {
     shortcut: Option<SharedString>,
     enabled: bool,
     checked: Option<bool>,
+    /// Interrupteur à droite, l'icône restant à gauche.
+    toggled: Option<bool>,
+    /// Reste visible sous la liste quand elle défile.
+    pinned: bool,
     /// Ouvre un sous-niveau (flèche à droite, le menu reste ouvert).
     submenu: bool,
     /// Le menu reste ouvert après un clic.
@@ -59,6 +63,8 @@ impl MenuItem {
             shortcut: None,
             enabled: true,
             checked: None,
+            toggled: None,
+            pinned: false,
             submenu: false,
             keep_open: false,
             action: Rc::new(action),
@@ -117,6 +123,11 @@ impl MenuItem {
         self
     }
 
+    pub fn toggled(mut self, on: bool) -> Self {
+        self.toggled = Some(on);
+        self
+    }
+
     pub fn submenu(mut self) -> Self {
         self.submenu = true;
         self.keep_open = true;
@@ -126,6 +137,7 @@ impl MenuItem {
     /// Ligne qui ramène au niveau précédent (le menu reste ouvert).
     pub fn back(mut self) -> Self {
         self.keep_open = true;
+        self.pinned = true;
         self
     }
 }
@@ -458,9 +470,10 @@ impl Browser {
     /// Menu Material 3 : lignes avec icône, libellé et raccourci.
     pub(super) fn render_menu(&self, entries: Vec<MenuEntry>, cx: &mut Context<Self>) -> Div {
         let theme = Theme::get(cx);
+        let mut pinned = None;
         let mut list = div().id("menu-list").flex().flex_col().py(sp(6.)).max_h(px(640.)).overflow_y_scroll();
         for (index, entry) in entries.into_iter().enumerate() {
-            list = list.child(match entry {
+            let element = match entry {
                 MenuEntry::Separator => {
                     div().my(sp(4.)).h(px(1.)).w_full().bg(theme.outline_variant).into_any_element()
                 },
@@ -473,14 +486,20 @@ impl Browser {
                     .child(text)
                     .into_any_element(),
                 MenuEntry::Custom(element) => element,
+                MenuEntry::Item(item) if item.pinned => {
+                    pinned = Some(self.render_menu_item(index, item, &theme, cx));
+                    continue;
+                },
                 MenuEntry::Item(item) => self.render_menu_item(index, item, &theme, cx).into_any_element(),
-            });
+            };
+            list = list.child(element);
         }
-        div().min_w(sp(232.)).max_w(px(420.)).child(list)
+        let pinned = pinned.map(|row| div().py(sp(6.)).border_t_1().border_color(theme.outline_variant).child(row));
+        div().min_w(sp(232.)).max_w(px(420.)).child(list).children(pinned)
     }
 
     fn render_menu_item(&self, index: usize, item: MenuItem, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
-        let MenuItem { label, icon: glyph, image, shortcut, enabled, checked, submenu, keep_open, action, background_action, slot, context_action } = item;
+        let MenuItem { label, icon: glyph, image, shortcut, enabled, checked, toggled, pinned: _, submenu, keep_open, action, background_action, slot, context_action } = item;
         let content = if enabled { theme.on_surface } else { theme.on_surface.opacity(0.38) };
         let muted = if enabled { theme.on_surface_variant } else { theme.on_surface.opacity(0.38) };
         let hover = theme.hover(theme.on_surface);
@@ -503,6 +522,15 @@ impl Browser {
             .child(lead.into_any_element())
             .child(div().flex_1().min_w_0().truncate().child(label))
             .children(shortcut.map(|s| div().pl(sp(16.)).body_small().text_color(muted).child(s)))
+            .children(toggled.map(|on| {
+                // Le petit frère de `ui::switch`, à la taille d'une ligne de menu.
+                let track = div().w(sp(30.)).h(sp(18.)).flex_none().flex().items_center().rounded_full().px(sp(3.));
+                if on {
+                    track.bg(theme.primary).justify_end().child(div().size(sp(12.)).rounded_full().bg(theme.on_primary))
+                } else {
+                    track.border_2().border_color(theme.outline).child(div().size(sp(8.)).rounded_full().bg(theme.outline))
+                }
+            }))
             .children(submenu.then(|| icon(Icon::ChevronRight, ic(18.), muted)));
         if let Some(context) = context_action {
             row = row.on_mouse_down(

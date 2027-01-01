@@ -760,10 +760,24 @@ pub enum DialogKind {
     Alert,
     Confirm,
     Prompt,
-    /// Identifiant et mot de passe demandés par le serveur (protection HTTP,
-    /// « htaccess »). `default` : le serveur, tel que le moteur le connaît ;
-    /// réponse : JSON `{ "user", "password" }`.
+    /// Dessiné par le shell pour [`EngineMsg::Login`].
     Login,
+}
+
+/// Serveur qui demande un identifiant et un mot de passe (protection HTTP,
+/// « htaccess », ou proxy du réseau).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct LoginChallenge {
+    /// « https://exemple.fr », avec le port s'il est particulier ; pour un
+    /// proxy, « hôte:port ».
+    pub server: String,
+    /// Nom que le serveur donne à ce qu'il protège ; peut être vide.
+    pub realm: String,
+    /// C'est le serveur de la page affichée, pas celui d'une image ou d'un cadre.
+    pub own: bool,
+    pub proxy: bool,
+    /// Il vient de refuser les identifiants donnés.
+    pub refused: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -938,6 +952,9 @@ pub enum EngineMsg {
     SelectPopup { id: TabId, rect: Rect, options: Vec<PageOption>, selected: Vec<usize>, multiple: bool },
     /// `alert()`, `confirm()` ou `prompt()`.
     Dialog { id: TabId, kind: DialogKind, message: String, default: String },
+    /// Un serveur demande des identifiants. Réponse : [`ShellMsg::DialogResult`],
+    /// avec le JSON `{ "user", "password" }`.
+    Login { id: TabId, challenge: LoginChallenge },
     /// Sélecteur de fichiers (`<input type=file>`).
     FilePicker { id: TabId, multiple: bool, directory: bool, filters: Vec<String> },
     /// La page a retiré la commande en cours (menu, liste, dialogue).

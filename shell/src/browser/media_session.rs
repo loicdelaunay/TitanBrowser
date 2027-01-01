@@ -233,7 +233,7 @@ impl Browser {
                                 div()
                                     .body_small()
                                     .text_color(theme.on_surface_variant)
-                                    .child("Quand YouTube l'exige, sans reposer la question. Se retire dans Réglages › Addons."),
+                                    .child("Quand YouTube l'exige, sans reposer la question. Se retire dans Réglages › Extensions et addons › Addons."),
                             ),
                     )
                     .child(switch("media-session-always", prompt.always, &theme).on_click(cx.listener(move |this, _, _, cx| toggle(this, cx)))),

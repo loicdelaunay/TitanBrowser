@@ -1061,7 +1061,7 @@ impl Browser {
                         div()
                             .body_small()
                             .text_color(theme.on_surface_variant)
-                            .child("Le panneau latéral web fonctionne avec le moteur « WebView du système » (Réglages › Moteur de rendu)."),
+                            .child("Le panneau latéral web fonctionne avec le moteur « WebView du système » (Réglages › Performance › Moteur de rendu)."),
                     ),
             );
         }

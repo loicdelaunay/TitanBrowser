@@ -32,7 +32,7 @@ use objc2_web_kit::{
     WKDownload, WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
     WKNavigationDelegate, WKNavigationResponse, WKNavigationType, WKPermissionDecision, WKSecurityOrigin, WKUIDelegate, WKWebExtensionTabChangedProperties, WKWebView,
 };
-use titanfox_ipc::{DialogKind, EngineMsg, LoadState, TabId};
+use titanfox_ipc::{DialogKind, EngineMsg, LoadState, LoginChallenge, TabId};
 
 use super::{Shared, later, page_url};
 
@@ -128,23 +128,25 @@ define_class!(
                 handler.call((NSURLSessionAuthChallengeDisposition::PerformDefaultHandling, std::ptr::null_mut()));
                 return;
             }
-            let mut lines = Vec::new();
-            if challenge.previousFailureCount() > 0 {
-                lines.push("Identifiant ou mot de passe refusé.".to_owned());
-            }
-            if space.isProxy() {
-                lines.push("Le serveur mandataire (proxy) de votre réseau demande vos identifiants.".into());
-            }
-            if let Some(realm) = space.realm().map(|realm| realm.to_string()).filter(|realm| !realm.trim().is_empty()) {
-                lines.push(format!("Le site indique : « {} »", realm.trim().chars().take(200).collect::<String>()));
-            }
-            if !space.receivesCredentialSecurely() && !matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1") {
-                lines.push("Connexion non chiffrée : le mot de passe peut être lu sur le réseau.".into());
-            }
             let port = space.port();
             PROTECTED.with_borrow_mut(|known| known.insert(format!("{host}:{port}")));
-            let server = if matches!(port, 0 | 80 | 443) { host } else { format!("{host}:{port}") };
-            open_dialog(&self.ivars().shared, self.ivars().id, DialogKind::Login, lines.join("\n"), server, Answer::Login(handler.copy()));
+            let named = if matches!(port, 0 | 80 | 443) { host.clone() } else { format!("{host}:{port}") };
+            let scheme = space.protocol().map_or_else(|| "https".to_owned(), |scheme| scheme.to_string());
+            let server = if space.isProxy() {
+                named
+            } else {
+                titanfox_pages::passwords::web_origin(&format!("{scheme}://{host}:{port}")).unwrap_or(named)
+            };
+            let challenge = LoginChallenge {
+                server,
+                realm: space.realm().map(|realm| realm.to_string()).unwrap_or_default(),
+                own: !space.isProxy(),
+                proxy: space.isProxy(),
+                refused: challenge.previousFailureCount() > 0,
+            };
+            let NavigationIvars { shared, id, .. } = self.ivars();
+            hold_dialog(shared, *id, Answer::Login(handler.copy()));
+            shared.emit(EngineMsg::Login { id: *id, challenge });
         }
 
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
@@ -580,9 +582,14 @@ impl Ui {
 /// Dialogue de la page confié au shell, qui n'en montre qu'un à la fois :
 /// le précédent, s'il attend encore, est annulé.
 fn open_dialog(shared: &Shared, id: TabId, kind: DialogKind, message: String, default: String, answer: Answer) {
+    hold_dialog(shared, id, answer);
+    shared.emit(EngineMsg::Dialog { id, kind, message, default });
+}
+
+/// Une question à la fois : la précédente, sans réponse, est annulée.
+fn hold_dialog(shared: &Shared, id: TabId, answer: Answer) {
     let previous = shared.dialog.replace(Some(PendingDialog { tab: id, answer: Some(answer) }));
     drop(previous);
-    shared.emit(EngineMsg::Dialog { id, kind, message, default });
 }
 
 /// Origine d'une demande, écrite comme le shell les retient (« https://site.fr »).

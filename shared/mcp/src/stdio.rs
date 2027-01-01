@@ -66,7 +66,7 @@ pub fn run(
                 Err(error) => fail(
                     &line,
                     &format!(
-                        "TitanFox ne répond pas sur le port {port} ({error}). Activez Réglages › Développeurs › Autoriser le contrôle par un assistant."
+                        "TitanFox ne répond pas sur le port {port} ({error}). Activez Réglages › TitanFox › Développeurs › Autoriser le contrôle par un assistant."
                     ),
                     write,
                 ),

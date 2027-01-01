@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.loicdelaunay.titanfox.AfterClose
 import io.github.loicdelaunay.titanfox.AppModel
 import io.github.loicdelaunay.titanfox.AppSettings
 import io.github.loicdelaunay.titanfox.Autoplay
@@ -38,14 +39,14 @@ import io.github.loicdelaunay.titanfox.SEARCH_ENGINES
 import io.github.loicdelaunay.titanfox.SEED_PRESETS
 import io.github.loicdelaunay.titanfox.Side
 import io.github.loicdelaunay.titanfox.TabletopStyle
+import io.github.loicdelaunay.titanfox.TabsLayout
 import io.github.loicdelaunay.titanfox.browser.NetworkOptimizer
+import io.github.loicdelaunay.titanfox.update.Updater
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.titanfox_core_ffi.OptimizeTrouble
-import io.github.loicdelaunay.titanfox.TabsLayout
-import io.github.loicdelaunay.titanfox.update.Updater
 
 /** Rubrique des réglages. */
 private data class Section(val id: String, val icon: Int, val title: String, val subtitle: String)
@@ -530,6 +531,13 @@ private val USER_AGENT_CHOICES = listOf(
 )
 
 /** Choix de la lecture automatique. */
+private val AFTER_CLOSE_CHOICES = listOf(
+    AfterClose.AUTO to "La page qui l'avait ouvert, sinon le suivant",
+    AfterClose.LAST_USED to "Le dernier utilisé",
+    AfterClose.LEFT to "Celui d'avant",
+    AfterClose.RIGHT to "Celui d'après",
+)
+
 private val AUTOPLAY_CHOICES = listOf(
     Autoplay.MUTED to "Sans son seulement (aperçus des vidéos, comme Chrome)",
     Autoplay.ALWAYS to "Toujours, même avec le son",
@@ -628,6 +636,7 @@ private fun PrivacySection(model: AppModel, s: AppSettings, update: ((AppSetting
         SwitchRow("Rouvrir les onglets au démarrage", checked = s.restoreSession) { v -> update { it.copy(restoreSession = v) } }
     }
     Group("Médias") {
+        ChoiceRow("Après la fermeture d'un onglet, afficher", AFTER_CLOSE_CHOICES, s.afterClose) { v -> update { it.copy(afterClose = v) } }
         ChoiceRow("Lecture automatique des vidéos", AUTOPLAY_CHOICES, s.autoplay) { v -> update { it.copy(autoplay = v) } }
     }
     Group("Paiements") {

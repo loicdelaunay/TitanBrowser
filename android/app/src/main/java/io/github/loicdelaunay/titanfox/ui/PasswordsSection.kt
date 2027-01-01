@@ -29,6 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.titanfox_core_ffi.CoreException
+import uniffi.titanfox_core_ffi.HttpLoginRecord
 import uniffi.titanfox_core_ffi.PasswordList
 import uniffi.titanfox_core_ffi.PasswordRecord
 import uniffi.titanfox_core_ffi.PasswordSecret
@@ -55,6 +56,8 @@ internal fun PasswordsSection(model: AppModel, s: AppSettings, update: ((AppSett
     var query by remember { mutableStateOf("") }
     var list by remember { mutableStateOf<Result<PasswordList>?>(null) }
     LaunchedEffect(query, passwords.revision) { list = withContext(Dispatchers.IO) { runCatching { passwords.core.list(query) } } }
+    var servers by remember { mutableStateOf<List<HttpLoginRecord>>(emptyList()) }
+    LaunchedEffect(passwords.revision) { servers = withContext(Dispatchers.IO) { runCatching { passwords.core.httpLogins() } }.getOrDefault(emptyList()) }
     var opened by remember { mutableStateOf<Opened?>(null) }
     var unlockedAt by remember { mutableLongStateOf(-UNLOCK_LIFE) }
 
@@ -132,6 +135,16 @@ internal fun PasswordsSection(model: AppModel, s: AppSettings, update: ((AppSett
                         }
                     }
                 }) { open(login) }
+            }
+        }
+        if (servers.isNotEmpty()) {
+            Group("Sites protégés par mot de passe") {
+                servers.forEach { login ->
+                    val detail = listOf(login.username, login.realm.trim()).filter { it.isNotEmpty() }.joinToString(" · ")
+                    ActionRow(login.server.removePrefix("https://"), "$detail. Toucher pour oublier", R.drawable.ic_lock) {
+                        change("Identifiants oubliés.") { passwords.core.removeHttpLogin(login.id) }
+                    }
+                }
             }
         }
         if (current.never.isNotEmpty()) {

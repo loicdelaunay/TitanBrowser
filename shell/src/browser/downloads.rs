@@ -739,11 +739,11 @@ impl Browser {
         let (segments, concurrent) = (self.settings().download_segments, self.settings().download_concurrent);
         let folder = folder.display();
         let footer = div().w_full().pb(px(16.)).body_small().text_color(theme.on_surface_variant).child(if classic {
-            format!("Dossier : {folder}. Réglages › Téléchargements pour le changer.")
+            format!("Dossier : {folder}. Réglages › Général › Téléchargements pour le changer.")
         } else {
             format!(
                 "Dossier : {folder} · {segments} connexions par fichier · {concurrent} téléchargements à la fois. \
-                 Réglages › Téléchargements pour les changer."
+                 Réglages › Général › Téléchargements pour les changer."
             )
         });
         div().size_full().child(

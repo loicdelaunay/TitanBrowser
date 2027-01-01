@@ -224,7 +224,7 @@ h1{{font-size:24px;margin:16px 0 8px}}p{{opacity:.75;line-height:1.5}}
 .icon{{font-size:48px}}button{{margin-top:16px;padding:10px 22px;border-radius:20px;border:0;font:inherit;background:#6750a4;color:#fff;cursor:pointer}}
 </style></head><body><main><div class="icon">🛡️</div><h1>{host} est bloqué</h1>
 <p>Ce site est dans vos filtres (« Bloquer ce site ») ou dans une liste de sites dangereux du bloqueur de TitanFox.
-Pour le débloquer : Réglages › Bloqueur de publicités › Mes filtres.</p>
+Pour le débloquer : Réglages › Confidentialité › Bloqueur de publicités.</p>
 <button onclick="history.length>1?history.back():window.close()">Retour</button></main></body></html>"#
     )
 }

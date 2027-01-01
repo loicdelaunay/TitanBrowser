@@ -8,7 +8,6 @@ use titanfox_ipc::{DarkModeMode, ShellMsg, SiteDarkMode, SiteDarkRule, TabId};
 use super::overlay::OverlayKind;
 use super::{Browser, host_of};
 use crate::assets::Icon;
-use crate::omnibox::InternalPage;
 use crate::settings::DarkModeSettings;
 use crate::theme::{Theme, Typography, ic, shape, sp};
 use crate::ui::{chip, divider, icon, icon_button, segmented, switch, text_button};
@@ -478,11 +477,10 @@ impl Browser {
                     .gap(sp(8.))
                     .child(div().body_small().text_color(theme.on_surface_variant).child(schedule_label))
                     .child(
-                        text_button("dm-open-features", "Réglages Features", theme.primary).on_click(cx.listener(
+                        text_button("dm-open-features", "Réglages", theme.primary).on_click(cx.listener(
                             |this, _, window, cx| {
                                 this.close_overlay(cx);
-                                this.settings_category = super::settings_page::FEATURES_CATEGORY;
-                                this.show_page(InternalPage::Settings, window, cx);
+                                this.open_settings(super::settings_page::Section::DarkMode, window, cx);
                             },
                         )),
                     ),

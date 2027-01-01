@@ -10,7 +10,7 @@ import path from 'node:path';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Un TitanFox dans le profil `dir`, piloté par son serveur MCP. */
-class Browser {
+export class Browser {
   constructor(exe, dir, port, args, home = dir) {
     this.dir = home;
     this.port = port;

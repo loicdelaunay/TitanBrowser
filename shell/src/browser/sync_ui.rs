@@ -840,8 +840,7 @@ impl Browser {
                 ))
                 .child(div().flex().child(filled_button("synced-sign-in", "Configurer la synchronisation", &theme).on_click(cx.listener(
                     |this, _: &ClickEvent, window, cx| {
-                        this.settings_category = super::settings_page::SYNC_CATEGORY;
-                        this.show_page(InternalPage::Settings, window, cx);
+                        this.open_settings(super::settings_page::Section::Sync, window, cx);
                     },
                 )))),
             );

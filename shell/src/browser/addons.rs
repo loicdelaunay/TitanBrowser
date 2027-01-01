@@ -14,7 +14,7 @@ use titanfox_addons::{Action, Addon, Context as AddonContext, Origin, Registry, 
 use titanfox_ipc::{SiteDarkMode, SiteDarkRule, ShellMsg, TabId};
 
 use super::overlay::{MenuEntry, MenuItem};
-use super::settings_page::{Block, Row};
+use super::settings_page::{Block, Row, Section};
 use super::{Browser, Mode};
 use crate::assets::Icon;
 use crate::settings::Settings;
@@ -306,6 +306,30 @@ impl Browser {
                     item = item.shortcut(shortcut.replace("Shift", "Maj"));
                 }
                 item.into()
+            })
+            .collect()
+    }
+
+    /// Addons installés, pour le menu ⋮ : les actifs d'abord.
+    pub(super) fn addon_entries(&self) -> Vec<MenuEntry> {
+        let states = &self.settings.settings.addons;
+        let mut addons: Vec<(bool, &Addon)> = self
+            .addons
+            .list
+            .iter()
+            .map(|addon| (addon.enabled(states) && addon.manifest.supports(std::env::consts::OS), addon))
+            .collect();
+        addons.sort_by_key(|(on, addon)| (!*on, addon.manifest.name.to_lowercase()));
+        addons
+            .into_iter()
+            .map(|(on, addon)| {
+                let id = addon.id().to_owned();
+                let item = MenuItem::new(addon.manifest.name.clone(), move |this: &mut Self, window, cx| {
+                    this.addons.expanded = Some(id.clone());
+                    this.open_settings(Section::Addons, window, cx);
+                })
+                .icon(Icon::Extension);
+                if on { item } else { item.shortcut("Désactivé") }.into()
             })
             .collect()
     }
