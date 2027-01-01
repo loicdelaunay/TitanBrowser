@@ -45,6 +45,7 @@ fn main() -> anyhow::Result<()> {
             },
             Action::OpenTab(url) => json!({ "action": "tab", "url": url }),
             Action::Toast(text) => json!({ "action": "toast", "text": text }),
+            Action::Status { addon, text, step } => json!({ "action": "status", "addon": addon, "text": text, "step": step }),
             // Fausses réponses : les vraies viennent de titanfox-downloads.
             Action::Media { ask, reply, .. } => {
                 // Refus joué par l'essai : `{ sans | avec : [raison, code] }`, sans ou avec la session.

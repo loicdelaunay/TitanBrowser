@@ -330,6 +330,7 @@ enum TabContent {
 #[derive(Clone, Debug)]
 struct Tab {
     id: TabId,
+    addon_status: Option<addons::ToolbarStatus>,
     content: TabContent,
     url: String,
     title: String,
@@ -379,6 +380,7 @@ impl Tab {
     fn page(id: TabId, page: InternalPage) -> Self {
         Self {
             id,
+            addon_status: None,
             content: TabContent::Page(page),
             url: page.url().into(),
             title: page.title().into(),
@@ -2046,6 +2048,7 @@ impl Browser {
                 let Some(index) = self.index_of(id) else { return };
                 if self.tabs[index].url != url {
                     self.tabs[index].title.clear();
+                    self.tabs[index].addon_status = None;
                 }
                 let host_changed = host_of(&self.tabs[index].url) != host_of(&url);
                 self.tabs[index].url = url.clone();
@@ -2105,6 +2108,7 @@ impl Browser {
                 if let Some(index) = self.index_of(id) {
                     self.tabs[index].loading = state != LoadState::Complete;
                     if state == LoadState::Started {
+                        self.tabs[index].addon_status = None;
                         self.tabs[index].blocked_hosts.clear();
                         self.tabs[index].blocked_windows.clear();
                     }
@@ -3592,6 +3596,7 @@ impl Browser {
                 tab.crashed = None;
                 tab.loading = true;
                 tab.title.clear();
+                tab.addon_status = None;
                 // Affichée tout de suite ; le moteur confirmera l'adresse
                 // réelle (redirections) par UrlChanged.
                 tab.url = url.clone();

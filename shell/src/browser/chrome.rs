@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    Anchor, AnyElement, App, Bounds, ClickEvent, Context, Div, DragMoveEvent,
+    Anchor, Animation, AnimationExt, AnyElement, App, Bounds, ClickEvent, Context, Div, DragMoveEvent,
     Hsla, Image, MouseButton, MouseDownEvent, PathBuilder, Pixels, ScrollEvent, SharedString, Stateful,
     Transformation, Window, WindowControlArea, canvas, div, img, point, prelude::*, px, rgb,
 };
@@ -1500,9 +1500,12 @@ impl Browser {
         let theme = Theme::get(cx);
         let vertical = self.settings().tab_layout == TabLayout::Vertical;
         let is_title_bar = merged.is_none() && vertical;
+        let width = merged.unwrap_or(window.viewport_size().width);
+        let status = self.render_addon_status(width, cx);
         let optional = merged.map_or(4, |width| {
             // Onglets sur le côté : deux boutons de plus, au début de la barre.
-            optional_buttons(width / sp(1.), self.settings().pinned_extensions.len() + if vertical { 2 } else { 0 }, if self.edge.shown { 290. } else { 230. })
+            let reserved = if status.is_none() { 0. } else if width >= sp(820.) { 296. } else { 66. };
+            optional_buttons(width / sp(1.) - reserved, self.settings().pinned_extensions.len() + if vertical { 2 } else { 0 }, if self.edge.shown { 290. } else { 230. })
         });
         let hidden = 4 - optional;
         self.toolbar_hidden.set(hidden);
@@ -1640,6 +1643,7 @@ impl Browser {
             .children((optional >= 2).then_some(home_btn))
             .children((optional >= 1).then_some(side_btn))
             .child(self.render_address_bar(window, cx))
+            .children(status)
             .children(self.is_private().then(|| {
                 div()
                     .id("private-chip")
@@ -1904,6 +1908,39 @@ impl Browser {
             );
         }
         div().flex_1().min_w_0().flex().items_center().justify_center().px(sp(4.)).child(bar)
+    }
+
+    /// État envoyé par un addon. Un clic revient à l'onglet qui le fournit.
+    fn render_addon_status(&self, width: Pixels, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let (id, status) = self.tabs.iter()
+            .filter(|tab| tab.is_web() && !tab.hibernated && tab.crashed.is_none())
+            .filter_map(|tab| Some((tab.id, tab.addon_status.as_ref()?)))
+            .max_by_key(|(_, status)| status.updated)?;
+        let name = self.addons.registry()?.name(&status.addon)?;
+        let theme = Theme::get(cx);
+        let label = format!("{name} · {}", status.text);
+        let mut chip = div().id("addon-status").occlude().cursor_pointer()
+            .h(sp(30.)).px(sp(10.)).min_w_0().overflow_hidden()
+            .flex().items_center().gap(sp(4.)).rounded_full()
+            .bg(theme.primary_container).text_color(theme.on_primary_container).label_medium()
+            .tooltip(crate::ui::tooltip(format!("{label} — Voir l’onglet")))
+            .on_click(cx.listener(move |this, _, window, cx| this.activate_id(id, window, cx)));
+        for i in 1..=4 {
+            let segment = div().w(sp(8.)).h(sp(5.)).rounded_full().bg(theme.on_primary_container);
+            if i == status.step && i < 4 {
+                chip = chip.child(segment.with_animation(
+                    "addon-pulse",
+                    Animation::new(Duration::from_millis(1400)).repeat().with_max_fps(12.),
+                    |bar, t| bar.opacity(0.65 - 0.35 * (std::f32::consts::TAU * t).cos()),
+                ));
+            } else {
+                chip = chip.child(segment.opacity(if i <= status.step { 1. } else { 0.22 }));
+            }
+        }
+        if width >= sp(820.) {
+            chip = chip.child(div().ml(sp(4.)).max_w(sp(220.)).truncate().child(label));
+        }
+        Some(chip)
     }
 
     /// Puce « Mise à jour » : nouvelle version disponible, en téléchargement

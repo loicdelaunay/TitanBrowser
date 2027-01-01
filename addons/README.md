@@ -68,8 +68,37 @@ site peut voir ce qu'il fait.
 | [Twitch](twitch/README.md) | Points récupérés, meilleure qualité, emotes 7TV, BTTV et FFZ, chat réglable, son des pubs coupé | catalogue |
 | [YouTube](youtube/README.md) | Téléchargement en MP3 et MP4, sans Shorts, SponsorBlock, qualité et vitesse par défaut, mode concentration | catalogue |
 | [GitHub](github/README.md) | État des compilations dans l'onglet, gros fichiers repliés, pages larges | catalogue |
+| [Uber Eats](uber-eats/README.md) | Suivi animé de la commande à droite de l’adresse | catalogue, ordinateur dès 0.5.36 |
 
 ## Écrire son premier addon
+
+### Générer et tester un brouillon
+
+À la racine du dépôt, avec Rust et Node.js, lancez ces commandes en adaptant
+le domaine et le nom de votre addon.
+
+```sh
+cargo run -p titanfox-addons --example atelier -- new mon-addon example.org "Mon addon"
+cargo run -p titanfox-addons --example atelier -- check .scratch/addons/mon-addon
+cargo run -p titanfox-addons --example atelier -- zip .scratch/addons/mon-addon mon-addon.zip
+```
+
+Le dossier créé dans `.scratch/addons/` reste local, hors du catalogue et
+ignoré par Git. Sauvegardez-le avant de changer de machine. Le modèle
+souligne les titres du domaine HTTPS indiqué. Essayez le réglage dans le
+menu ⋮. Les commandes vérifient le manifeste, les fichiers déclarés et la
+syntaxe JavaScript. Le ZIP contient aussi les autres fichiers visibles du
+dossier. Vérifiez son contenu avant de le partager.
+
+Pour préparer le catalogue, déplacez le dossier testé dans `addons/<id>/`,
+mettez à jour le tableau ci-dessus et lancez
+`cargo run -p titanfox-addons --example catalogue`. Vérifiez l’index et
+l’archive produite avant publication. Augmentez la version pour chaque
+modification d’un addon déjà publié. Le catalogue est distribué depuis
+`main`. Pour un addon utilisant une nouvelle API, publiez d’abord le
+navigateur compatible et indiquez sa version dans `min_titanfox`.
+
+### Créer les fichiers à la main
 
 Créez un dossier `mon-addon` avec trois fichiers.
 

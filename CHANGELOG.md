@@ -3,6 +3,15 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.36 — 2027-01-01
+
+Suivez votre commande Uber Eats à droite de la barre d’adresse pendant que vous consultez d’autres onglets. Un clic sur le suivi vous ramène à la commande.
+
+### Addons
+- Installez **Uber Eats** dans Réglages › Addons, puis gardez la page de suivi ouverte dans la même fenêtre. L’addon reconnaît les étapes affichées en français et en anglais.
+- Quatre segments indiquent la progression. Celui de l’étape en cours pulse. Dans une barre étroite, survolez les segments pour lire le détail.
+- Les créateurs d’addons peuvent afficher un état temporaire dans la barre d’outils sur ordinateur avec `titan.browser.status`.
+
 ## 0.5.35 — 2026-12-30
 
 Des profils séparés pour le travail et le personnel, la capture des pages, le DNS sécurisé, les vidéos dans une fenêtre flottante ; sur Mac, les notifications des sites et les certificats de votre box ou de votre NAS.

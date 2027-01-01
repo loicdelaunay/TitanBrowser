@@ -67,6 +67,19 @@ règle ne partagent pas leurs variables.
 Quand un réglage `when` passe à faux, le CSS est retiré tout de suite ; le JS déjà
 lancé continue (écoute `titan.settings.onChange`).
 
+### Suivi dans la barre d’adresse
+
+Dans un onglet sur ordinateur à partir de TitanFox 0.5.36, appelez
+`titan.browser.status?.("En route", 3)`. Le nom de l’addon précède le
+texte (32 caractères au plus). Le nombre entier de 0 à 4 indique les
+segments remplis. Les étapes 1 à 3 pulsent. Un clic revient à l’onglet
+source. Le dernier état reçu dans la fenêtre est visible.
+
+Appelez `titan.browser.status?.()` pour effacer votre état. Renouvelez un
+suivi actif toutes les 30 secondes, car il expire après environ deux minutes
+sans réponse. Une navigation changeant l’adresse l’efface aussi. Utilisez
+des libellés fixes sans données personnelles. Voir [Uber Eats](uber-eats/page.js).
+
 ### `settings[]`
 
 | Clé | Rôle |
@@ -160,6 +173,7 @@ titan.media.download(url, { title?, output, session? }): Promise<number>   // re
 
 titan.browser.openTab(url): void                // http(s) seulement
 titan.browser.toast(text): void                 // message du navigateur, 200 caractères
+titan.browser.status(text = "", step = 0): void // état temporaire dans la barre d’outils sur ordinateur
 titan.browser.setColor("#rrggbb" | ""): void    // onglet et barre de titre ; "" : couleur du site
 titan.ui.openSettings(): void                   // réglages de l'addon, par-dessus la page
 ```

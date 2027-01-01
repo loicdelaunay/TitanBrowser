@@ -32,6 +32,8 @@ pub enum Action {
     SaveSetting { addon: String, key: String, value: Value },
     OpenTab(String),
     Toast(String),
+    /// État temporaire dans la barre d'outils. Texte vide pour le retirer.
+    Status { addon: String, text: String, step: u8 },
     /// Vidéos des sites (`titan.media`) : le navigateur répond avec [`Reply::script`].
     /// `addon` : celui qui demande.
     Media { addon: String, ask: MediaAsk, reply: Reply },
@@ -144,6 +146,13 @@ impl Registry {
             })),
             "tab" if message.url.starts_with("https://") || message.url.starts_with("http://") => Action::OpenTab(message.url),
             "toast" => Action::Toast(message.text.chars().take(200).collect()),
+            "status" if !self.context.app && self.context.platform != "android" => {
+                let Some(step @ 0..=4) = message.value.as_u64() else { return Action::Ignore };
+                let text: String = message.text.chars()
+                    .filter(|c| c.is_alphanumeric() || " .,:’'-–".contains(*c))
+                    .take(32).collect();
+                Action::Status { addon: message.a, text: text.trim().to_owned(), step: step as u8 }
+            },
             "media_status" | "media_info" | "media_download" => {
                 if !manifest.permissions.contains(&Permission::Media) {
                     return reply(Err(anyhow::anyhow!("« permissions » de addon.json ne contient pas « media »")));
@@ -334,6 +343,17 @@ mod tests {
         storage.clear("essai");
         assert_eq!(Storage::new(&dir).get("essai", "k"), Value::Null);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn toolbar_status_is_scoped_and_bounded() {
+        let (registry, storage, _) = setup(false);
+        let body = message(&registry, json!({"m":"status","text":"En\nroute 🚲","value":2}));
+        assert!(matches!(registry.handle("https://a.fr/", &body, &storage),
+            Action::Status { addon, text, step: 2 } if addon == "essai" && text == "Enroute"));
+        assert!(matches!(registry.handle("https://b.fr/", &body, &storage), Action::Ignore));
+        let invalid = message(&registry, json!({"m":"status","text":"test","value":5}));
+        assert!(matches!(registry.handle("https://a.fr/", &invalid, &storage), Action::Ignore));
     }
 
     #[test]

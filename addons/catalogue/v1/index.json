@@ -22,6 +22,20 @@
     },
     {
       "author": "TitanFox",
+      "description": "Suivez votre livraison depuis la barre d’adresse. Un clic ramène à la commande.",
+      "file": "uber-eats/1.0.zip",
+      "id": "uber-eats",
+      "min_titanfox": "0.5.36",
+      "name": "Uber Eats",
+      "platforms": [
+        "windows",
+        "macos"
+      ],
+      "sha256": "5bf0f34b0ac35017ff5ff990f5c8aaa9c8e0036d7baf888fff4236d37085ea5d",
+      "version": "1.0"
+    },
+    {
+      "author": "TitanFox",
       "description": "Téléchargement en MP3 et MP4, sans Shorts, séquences sponsorisées passées, qualité et vitesse par défaut, pages allégées.",
       "file": "youtube/1.2.zip",
       "id": "youtube",

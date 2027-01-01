@@ -173,7 +173,11 @@ jobs:
         with:
           key: addons
       - name: Pont
-        run: cargo build -p titanfox-addons --example pont
+        run: |
+          cargo test -p titanfox-addons --lib --example atelier
+          cargo build -p titanfox-addons --example pont
+          cargo run -p titanfox-addons --example catalogue
+          test -z "$(git status --porcelain -- addons/catalogue)"
       - name: Essai
         run: |
           npm install --no-save --no-package-lock playwright
