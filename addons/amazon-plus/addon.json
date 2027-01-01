@@ -3,8 +3,9 @@
   "name": "Amazon+",
   "description": "Historique des prix observés, seuil, comparaison, vérification des prix barrés et masquage des offres sponsorisées.",
   "author": "TitanFox",
-  "version": "1.0",
-  "min_titanfox": "0.5.37",
+  "version": "1.1",
+  "min_titanfox": "0.5.38",
+  "follow": "page.js",
   "tools": true,
   "pages": [
     {

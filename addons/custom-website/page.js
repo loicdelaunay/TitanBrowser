@@ -15,6 +15,9 @@ function apply() {
     applied.set(node, Object.keys(changes).map(p => [p, node.style.getPropertyValue(p), node.style.getPropertyPriority(p)]));
     for (const [p,v] of Object.entries(changes)) node.style.setProperty(p, v, 'important');
   }
+  const hidden = [...applied.values()].filter(styles=>styles[0][0]==='display').length;
+  titan.tools.show(applied.size ? 'Page personnalisée' : '',{kind:'editor',color:'73dec5',
+    subtitle:'Masqués · '+hidden+'   Déplacés · '+(applied.size-hidden),badge:applied.size});
 }
 async function load() {
   const id = ++generation;

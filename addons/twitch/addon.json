@@ -1,8 +1,9 @@
 {
   "id": "twitch",
   "name": "Twitch",
-  "version": "2.0",
-  "min_titanfox": "0.5.37",
+  "version": "2.1",
+  "min_titanfox": "0.5.38",
+  "follow": "direct.js",
   "tools": true,
   "description": "Multistream, mini-lecteur, suivi des drops, alertes de direct, points automatiques, qualité, emotes et chat réglable.",
   "author": "TitanFox",

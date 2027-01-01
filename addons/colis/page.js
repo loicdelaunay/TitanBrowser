@@ -11,6 +11,11 @@ const carriers = { laposte:'Colissimo', colissimo:'Colissimo', chronopost:'Chron
 const carrier = carriers[location.hostname.split('.').at(-2)] || 'Colis';
 const labels = '[data-testid*="tracking-status"],[data-testid*="shipment-status"],.tracking-status,.tracking-event.current,.statut-colis,.parcel-status,.ups-track-status,#primaryStatus,#tracking-status,.delivery-box__primary-text,[role="status"],h1,h2';
 let path, key, last, generation = 0;
+if (titan.initial) {
+  ({path,last} = titan.initial.follow);
+  key = 'background';
+  return titan.tools.observe(read);
+}
 async function load() {
   const id = ++generation;
   key = path = last = null;
@@ -22,17 +27,23 @@ async function load() {
   last = saved?.last;
   read();
 }
-function read() {
+function read(doc = document) {
   if (!key || path === false) return;
   if (!path && !/track|suivi|colis|shipment|progress|livraison|expedition/i.test(location.pathname + location.search + location.hash)) return;
-  for (const node of document.querySelectorAll(path || labels)) {
-    if (!node.getClientRects().length) continue;
+  for (const node of doc.querySelectorAll(path || labels)) {
+    if (doc===document && !node.getClientRects().length) continue;
     const value = node.textContent.normalize('NFD').replace(/\p{M}/gu,'').trim().toLowerCase().replace(/\s+/g,' ');
     if (value.length > 200) continue;
     const state = states.find(([pattern]) => pattern.test(value));
     if (!state) continue;
     const [, label, step] = state;
-    status(carrier + ' - ' + label, step);
+    const alerts = titan.initial ? titan.settings.alerts : titan.settings.get('alerts');
+    titan.tools.show(carrier + ' - ' + label,{title:carrier,subtitle:label,kind:'parcel',color:step?'ffbe51':'ff7272',
+      step,alert:alerts && last && last!==label,follow:label==='Livré'?null:{path,last:label}});
+    if (titan.initial) {
+      last = label;
+      return label === 'Livré' ? 'done' : undefined;
+    }
     if (last !== label) {
       if (last && titan.settings.get('alerts')) titan.browser.toast(carrier + ' · ' + label);
       last = label;
@@ -40,7 +51,8 @@ function read() {
     }
     return;
   }
-  status(path ? 'Statut non reconnu' : '', 0);
+  if (titan.initial) return false;
+  titan.tools.show(path ? 'Statut non reconnu' : '',{kind:'parcel'});
 }
 titan.commands.on('choose', async () => {
   const node = await pick('Cliquez sur le statut actuel de la livraison');

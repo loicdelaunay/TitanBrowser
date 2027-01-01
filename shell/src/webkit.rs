@@ -38,6 +38,8 @@ mod proxy;
 mod popups;
 mod rules;
 mod translator;
+#[path = "../../shared/background_view.rs"]
+mod background_view;
 mod watchdog;
 
 use std::cell::{Cell, OnceCell, RefCell};
@@ -409,6 +411,7 @@ struct State {
     addon_scripts: Vec<String>,
     /// Page invisible du traducteur (voir `translator`).
     translator: Option<WebView>,
+    workers: HashMap<String, WebView>,
     /// Script du gestionnaire de mots de passe (vide : désactivé).
     password_script: String,
     /// Script des adresses et des cartes (voir `forms`).
@@ -499,6 +502,7 @@ impl WebKitEngine {
             beside: None,
             addon_scripts: Vec::new(),
             translator: None,
+            workers: HashMap::new(),
             password_script: String::new(),
             form_script: String::new(),
             shortcut_script: shortcut_script(&titanfox_ipc::shortcuts::keymap(&Default::default(), true)),
@@ -818,6 +822,7 @@ impl State {
                 self.update_scripts();
             },
             ShellMsg::SetAddons { scripts, live } => self.set_addons(scripts, &live),
+            ShellMsg::SetAddonWorkers { jobs } => self.set_workers(jobs),
             ShellMsg::SetPasswordManager { enabled, capture } => self.set_password_manager(enabled, capture),
             ShellMsg::SetFormFiller { addresses, cards, capture } => self.set_form_filler(addresses, cards, capture),
             ShellMsg::FillForm { id, page, origin, frame, field, values } => self.fill_form(id, &page, &origin, frame, field, &values),

@@ -480,6 +480,8 @@ pub enum ShellMsg {
     /// Addons de TitanFox : `scripts` au début de chaque document à venir ;
     /// `live` tout de suite dans les pages ouvertes (réglages changés).
     SetAddons { scripts: Vec<String>, live: String },
+    /// Documents de fond autorisés : identifiant, adresse HTTPS, script initial.
+    SetAddonWorkers { jobs: Vec<(String, String, String)> },
     /// Fenêtres que les pages peuvent ouvrir ; `allowed` : sites (noms
     /// d'hôte) qui peuvent toutes les ouvrir, sauf celles des listes.
     SetPopupPolicy { level: PopupLevel, allowed: Vec<String> },
@@ -1047,6 +1049,8 @@ pub enum EngineMsg {
     TranslateMessage { id: TabId, body: String },
     /// Message (JSON) de la page du traducteur.
     TranslatorReply { body: String },
+    /// Cartes natives uniquement, jamais de commande d'onglet depuis une tâche.
+    AddonCard { worker: String, body: String },
     /// Message du script des mots de passe (sans son préfixe), écrit par une
     /// page : hostile jusqu'à preuve du contraire. `source` : adresse de la
     /// page qui l'envoie, donnée par le moteur et non par la page.

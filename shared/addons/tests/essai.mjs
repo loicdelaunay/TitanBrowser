@@ -22,10 +22,12 @@ let failures = 0;
 const check = (what, ok, detail = '') => { console.log(`${ok ? 'ok    ' : 'ÉCHEC '} ${what}${ok ? '' : ' : ' + JSON.stringify(detail)}`); if (!ok) failures++; };
 
 // --- Le navigateur, côté Rust ---
-async function bridge(folder, app, profile = 'data') {
-  const child = spawn(PONT, [path.join(temp, profile), ...(folder ? [folder] : [])], { stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, ...(app ? { TITANFOX_APP: '1' } : {}) } });
+async function bridge(folder, app, profile = 'data', states = {}, follow = null) {
+  const env = { ...process.env, TITANFOX_TEST_STATES:JSON.stringify(states), ...(app ? { TITANFOX_APP: '1' } : {}) };
+  if (follow) env.TITANFOX_TEST_FOLLOW = JSON.stringify(follow);
+  const child = spawn(PONT, [path.join(temp, profile), ...(folder ? [folder] : [])], { stdio: ['pipe', 'pipe', 'inherit'], env });
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
-  const { scripts } = JSON.parse((await lines.next()).value);
+  const { scripts, workers } = JSON.parse((await lines.next()).value);
   let queue = Promise.resolve();
   const actions = [];
   const send = (page, body, extra, refus) => (queue = queue.then(async () => {
@@ -34,7 +36,7 @@ async function bridge(folder, app, profile = 'data') {
     actions.push(action);
     return action;
   }));
-  return { scripts, send, actions, close: () => child.kill() };
+  return { scripts, workers, send, actions, close: () => child.kill() };
 }
 
 async function open(browser, host, url, routes, options = {}) {
@@ -113,10 +115,11 @@ async function uberEats() {
     check('Uber Eats : aucun suivi sur une fiche restaurant', host.actions.length === 0);
     await page.evaluate(() => history.pushState({}, '', '/fr/orders/test'));
     const expect = async (label, step) => {
-      for (let i = 0; i < 50 && host.actions.at(-1)?.text !== label; i++) await page.waitForTimeout(50);
+      for (let i = 0; i < 50 && (host.actions.at(-1)?.text ?? '') !== label; i++) await page.waitForTimeout(50);
       const last = host.actions.at(-1);
-      check('Uber Eats : ' + (label || 'suivi masqué'), last?.action === 'status' && last.addon === 'uber-eats'
-        && last.text === label && last.step === step, last);
+      check('Uber Eats : ' + (label || 'suivi masqué'), last?.addon === 'uber-eats' && (label
+        ? last.action==='live' && last.text===label && last.card.graph.filter(r=>r[5]==='53db99').length===step
+        : !last.text && !last.card), last);
     };
     await expect('En préparation', 2);
     for (const [heading, text, step] of [
@@ -222,6 +225,8 @@ async function youtube() {
   await page.waitForTimeout(400);
   const seek = async (t) => { await page.evaluate((t) => new Promise((done) => { const v = document.querySelector('video'); v.pause(); v.addEventListener('seeked', done, { once: true }); v.currentTime = t; }), t); await page.waitForTimeout(900); };
   await seek(10.6);
+  // Mesurer le lecteur à la fin de son animation même sur un runner chargé.
+  await page.waitForFunction(() => Math.round(document.querySelector('#tf-player')?.getBoundingClientRect().bottom) === 728, null, {timeout:4000}).catch(()=>{});
   const now = () => page.evaluate(() => ({ open: document.documentElement.hasAttribute('data-tf-open'), line: document.querySelector('.tf-active')?.textContent, words: [...document.querySelectorAll('.tf-active span')].map((s) => parseInt(s.style.getPropertyValue('--p'))), bottom: Math.round(document.querySelector('#tf-player').getBoundingClientRect().bottom) }));
   let state = await now();
   check('YouTube Music : grand lecteur ouvert, au-dessus de la barre', state.open && state.bottom === 728, state);
@@ -541,15 +546,20 @@ async function catalogue() {
   const { testCatalogue } = await import('./catalogue.mjs');
   await testCatalogue({ bridge, browser, check, html, open, source });
 }
-const tests = [runtime, userscripts, youtube, youtubeDownload, youtubeSession, twitch, youtubeVideos, github, uberEats, catalogue];
+async function background() {
+  const { testBackground } = await import('./background.mjs');
+  await testBackground({bridge,browser,source,check});
+}
+const tests = [runtime, userscripts, youtube, youtubeDownload, youtubeSession, twitch, youtubeVideos, github, uberEats, catalogue, background];
 try {
   if (process.env.ADDON_TEST) {
     const test = tests.find(fn => fn.name === process.env.ADDON_TEST);
     if (!test) throw new Error('Tests disponibles : ' + tests.map(fn => fn.name).join(', '));
     await test();
   } else {
-    await Promise.all(tests.filter(test => test !== catalogue).map(test => test()));
+    await Promise.all(tests.filter(test => test !== catalogue && test !== background).map(test => test()));
     await catalogue();
+    await background();
   }
 } catch (error) { check('essai mené au bout', false, error.stack); }
 await browser.close();

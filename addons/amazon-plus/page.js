@@ -1,3 +1,4 @@
+if (titan.initial) return titan.tools.followPrice();
 const { amount, priceBook, watch, status } = titan.tools;
 const sheet = titan.css('');
 let last;
@@ -22,7 +23,7 @@ async function read(open = false) {
   const current = key + ':' + price.value + price.unit;
   if (!open && current === last) return;
   const offer = amount(root?.querySelector('.a-text-price .a-offscreen')?.textContent || '');
-  await priceBook(key, price, open ? title : '', offer?.unit === price.unit ? offer.value : null);
+  await priceBook(key, price, open ? title : '', offer?.unit === price.unit ? offer.value : null,titan.tools.selector(label));
   last = current;
 }
 titan.commands.on('history', () => read(true));

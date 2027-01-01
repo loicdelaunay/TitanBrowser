@@ -33,13 +33,15 @@ export async function testCatalogue({ bridge, browser, check, html, open, source
   }
   const shop = 'https://exemple.test/produit';
   const price = '<title>Casque</title><p id="prix">1 249,90 €</p>';
-  await test('price-tracker',shop,price, async ({page,command,wait}) => {
+  await test('price-tracker',shop,price, async ({page,command,wait,actions}) => {
     await command('track');
     await page.click('#prix');
     await page.getByText('Historique local').waitFor();
     await page.getByRole('button',{name:'Fermer'}).click();
     await page.locator('#prix').evaluate(n => n.textContent = '950 €');
     await wait('toast','Baisse');
+    await wait('live','950');
+    assert.equal(actions.findLast(a=>a.action==='live').card.graph.length,2);
     await command('stop');
   });
   await test('site-watcher',shop,price,async ({page,command,wait,send}) => {
@@ -81,24 +83,25 @@ export async function testCatalogue({ bridge, browser, check, html, open, source
     await command('start');
     await page.locator('input').fill('Casque dispo');
     await page.getByText('Démarrer').click();
-    await wait('status','Recherche');
+    await wait('live','Recherche');
     assert(!String(await page.evaluate(()=>sessionStorage.getItem('titanfox:auto-refresh'))).includes('casque'));
     await page.waitForEvent('load',{timeout:20000});
     await page.waitForFunction(()=>performance.getEntriesByType('navigation')[0]?.type==='reload');
     await page.locator('#prix').evaluate(n=>n.textContent='Casque disponible');
-    await wait('status','Texte trouvé');
+    await wait('live','Texte trouvé');
     assert.equal(await page.evaluate(()=>sessionStorage.getItem('titanfox:auto-refresh')),null);
   });
   await test('amazon-plus','https://www.amazon.fr/dp/0123456789',
     '<h1 id="productTitle">Livre</h1><div id="corePrice_feature_div"><span class="a-price"><span class="a-offscreen">23,45 €</span></span></div><div class="AdHolder">Pub</div>',
-    async ({page,command,wait}) => {
-      await wait('status','23,45');
+    async ({page,command,wait,actions}) => {
+      await wait('live','23,45');
+      assert.equal(actions.find(a => a.action==='live').card.graph.length,0);
       assert.equal(await page.locator('.AdHolder').isVisible(),false);
       await command('history');
       await page.getByText('Historique local').waitFor();
     });
   await test('colis','https://www.laposte.fr/outils/suivre-vos-envois?suivi=demo','<h1>En cours de livraison</h1>',async ({page,wait}) => {
-    await wait('status','En livraison');
+    await wait('live','En livraison');
     await page.locator('h1').evaluate(n=>n.textContent='Colis livré');
     await wait('toast','Livré');
   });
@@ -106,7 +109,7 @@ export async function testCatalogue({ bridge, browser, check, html, open, source
     '<article><a href="/ad/test/120">Vélo</a><p data-test-id="price">50 €</p></article>',async ({page,command,wait}) => {
       await page.waitForTimeout(400);
       await command('toggle');
-      await wait('status','Recherche suivie');
+      await wait('live','Recherche suivie');
       await page.locator('p').evaluate(p=>p.textContent='40 €');
       await wait('toast','1 baisse');
     });
@@ -127,13 +130,13 @@ export async function testCatalogue({ bridge, browser, check, html, open, source
     },()=>({metas:[{id:'tt1234',name:'Film',imdbRating:'8.4'}]}));
   await test('anime-plus','https://www.crunchyroll.com/fr/watch/abc','<title>Épisode spécial</title>',async ({page,command,wait}) => {
     await command('done');
-    await wait('status','Épisode vu');
+    await wait('live','Épisode vu');
     await command('library');
     await page.getByRole('link',{name:'Épisode spécial'}).waitFor();
     await page.getByText('Oublier').click();
   });
   await test('twitch','https://www.twitch.tv/drops/inventory','<div role="progressbar" aria-valuenow="48"></div>',async ({page,command,wait}) => {
-    await wait('status','48');
+    await wait('live','48');
     await command('multi');
     await page.locator('input').fill('alpha, beta');
     await page.getByText('Ouvrir la mosaïque').click();

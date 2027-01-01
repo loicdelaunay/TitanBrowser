@@ -420,6 +420,9 @@ function titanfoxAddon(D, code, makeTools) {
     browser: Object.freeze({
       openTab: (address) => { send({ m: 'tab', url: absolute(address) }); },
       toast: (text) => { send({ m: 'toast', text: String(text) }); },
+      live: (card = null) => {
+        if (top && !D.app && !D.private && D.platform !== 'android') send({ m: 'live', value: card });
+      },
       status: (text = '', step = 0) => {
         if (top && !D.app && D.platform !== 'android') send({ m: 'status', text: String(text), value: step });
       },

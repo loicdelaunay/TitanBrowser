@@ -1,6 +1,22 @@
 const { pick, selector, pageKey, watch, status, digest } = titan.tools;
 const { storage, browser, settings } = titan;
 let rule, next = 0, generation = 0;
+function summary(label, data, alert=false) {
+  titan.tools.show(label,{kind:'search',color:alert?'4addac':'8ebcff',title:location.hostname,
+    subtitle:label,alert,follow:{path:data.path,last:data.last}});
+}
+if (titan.initial) {
+  const data = titan.initial.follow;
+  return titan.tools.observe(async doc=>{
+    const node = doc.querySelector(data.path);
+    if (!node) return false;
+    const last = await signature(node);
+    if (last!==data.last) {
+      data.last = last;
+      summary('Zone modifiée',data,true);
+    }
+  },settings.interval);
+}
 async function signature(node) {
   const sources = [...node.querySelectorAll('img,a')];
   if (node.matches('img,a')) sources.unshift(node);
@@ -14,7 +30,7 @@ async function load() {
   const saved = await storage.get(key);
   if (id === generation && saved) {
     rule = { ...saved, key };
-    status('Zone surveillée', 1);
+    summary('Zone surveillée',rule);
   }
 }
 titan.commands.on('select', async () => {
@@ -27,7 +43,7 @@ titan.commands.on('select', async () => {
   if (id !== generation) return;
   rule = { ...saved, key };
   next = 0;
-  status('Zone surveillée', 1);
+  summary('Zone surveillée',rule);
   browser.toast('Surveillance activée');
 });
 titan.commands.on('stop', async () => {
@@ -47,17 +63,17 @@ watch(async () => {
       const response = await fetch(location.href, { cache: 'no-store', mode: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(10000) });
       if (!response.ok || !response.headers.get('content-type')?.includes('text/html')) throw Error();
       doc = new DOMParser().parseFromString(await response.text(), 'text/html');
-    } catch { if (current === rule) status('Lecture impossible', 0); return; }
+    } catch { if (current === rule) summary('Lecture impossible',rule); return; }
   }
   if (current !== rule) return;
   const node = doc.querySelector(current.path);
-  if (!node) return status('Zone introuvable', 0);
+  if (!node) return summary('Zone introuvable',rule);
   const last = await signature(node);
   if (current !== rule) return;
-  if (last === current.last) return status('Zone surveillée', 1);
+  if (last === current.last) return summary('Zone surveillée',rule);
   current.last = last;
   browser.toast('Changement détecté sur ' + location.hostname);
-  status('Zone modifiée', 4);
+  summary('Zone modifiée',rule,true);
   await storage.set(current.key, { path: current.path, last });
 }, 1000);
 titan.onNavigate(load);

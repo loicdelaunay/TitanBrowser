@@ -7,7 +7,7 @@ inconnue dans `addon.json` fait refuser l'addon.
 ## À retenir
 
 - Un addon = un dossier (ou un `.zip`) avec `addon.json` et des fichiers `.js` / `.css`.
-- Ce n'est **pas** une extension Chrome : pas de `chrome.*`, pas de script de fond, pas de `import`, pas d'étape de compilation.
+- Les fichiers utilisent l’API `titan`, sans `chrome.*`, sans `import` et sans compilation.
 - Le code s'exécute **dans le monde de la page** : il partage `window` avec le site (il peut lire et remplacer ses fonctions, et le site peut faire de même).
 - Mêmes fichiers sur Windows (WebView2, Chromium), macOS (WebKit, comme Safari) et Android (WebView, Chromium). N'utilise que des API présentes dans Chromium **et** Safari.
 - Il agit dans les onglets et dans les applications web installées (`titan.app` vaut `true` dans ces dernières).
@@ -84,6 +84,79 @@ Appelez `titan.browser.status?.()` pour effacer votre état. Renouvelez un
 suivi actif toutes les 30 secondes, car il expire après environ deux minutes
 sans réponse. Une navigation changeant l’adresse l’efface aussi. Utilisez
 des libellés fixes sans données personnelles. Voir [Uber Eats](uber-eats/page.js).
+
+### Tâches de fond et cartes graphiques (0.5.38)
+
+Avec `"tools": true`, `titan.tools.show(label, options)` dessine une carte
+dans un onglet. Une chaîne vide la retire. Options disponibles dans
+[`island.js`](../shared/addons/assets/island.js) : `title`, `subtitle`, `body`,
+`badge`, `kind` (par exemple `truck` ou `music`), `color` (RVB hexadécimal),
+`progress` de 0 à 1, `step` de 0 à 4 ou `graph` personnalisé, et `alert`.
+`titan.tools.playback(getTitle, color)` suit un lecteur vidéo ou audio.
+
+Pour qu’un utilisateur puisse poursuivre ce suivi après avoir fermé l’onglet,
+déclarez `"follow": "page.js"` et passez un objet `follow` à `show` (8 Kio
+maximum, uniquement l’état nécessaire). Le bouton du navigateur lance
+ce script sur la même adresse HTTPS. Traitez `if (titan.initial)` en premier
+et quittez avant les commandes propres aux onglets. La carte initiale contient
+`titan.initial.follow`. Les réglages sont dans `titan.settings` directement.
+`return titan.tools.observe(doc => { … }, 60)` vérifie le document puis
+relit son HTML toutes les 60 secondes. Retournez `false` si la donnée manque
+pour essayer le document vivant, ou `'done'` pour conserver le dernier état
+sans refaire de requête. Voir [Uber Eats](uber-eats/page.js). Un suivi lancé
+ainsi dure au plus jusqu’à la fermeture de la fenêtre.
+
+Déclarez `"min_titanfox": "0.5.38"`. Pour une tâche indépendante des onglets,
+ajoutez ces champs au manifeste. L’adresse HTTPS doit correspondre aux règles
+des pages. Chaque URL est unique, avec cinq tâches maximum par addon.
+
+```json
+{
+  "pages": [{"matches":["https://exemple.fr/*"]}],
+  "background": [{"url":"https://exemple.fr/suivi","js":"suivi.js","when":"suivre"}],
+  "settings": [{"key":"suivre","type":"toggle","label":"Suivre sans onglet","default":false}]
+}
+```
+
+Le moteur système sur Windows et macOS charge un document invisible par tâche,
+dans la session du profil. Le script démarre à DOMContentLoaded, partage la page
+avec le site et reçoit seulement `titan.url`, `titan.settings` (objet des valeurs),
+`titan.fetch` (fetch de cette page, soumis à CORS et CSP) et `titan.browser.live`.
+Un changement des réglages recrée le document. Le bouton `when` et les interrupteurs
+`"native_only": true` sont réservés aux réglages natifs. Aucun suivi de fond en
+fenêtre privée ou PWA. N’envoyez aucun secret à un autre site.
+
+```js
+async function lire() {
+  try {
+    const r = await titan.fetch('/api/etat', {cache:'no-store', signal:AbortSignal.timeout(10000)});
+    if (!r.ok) throw Error();
+    const {pourcent} = await r.json();
+    const n = Math.round(Math.max(0, Math.min(100, Number(pourcent) || 0)));
+    titan.browser.live({
+      label: n + ' %', title: 'Progression', url:titan.url, badge:String(n),
+      icon:[[0,0,100,100,50,'197acc']],
+      graph:[[0,18,300,12,6,'334155'], ...(n ? [[0,18,3*n,12,6,'60a5fa']] : [])]
+    });
+  } catch { titan.browser.live(); }
+  setTimeout(lire, 60000);
+}
+lire();
+```
+
+Une carte par tâche, ou par addon et onglet pour le script de page. Envoyez
+`live()` pour la retirer. Renouvelez-la chaque minute même si rien ne change,
+y compris avec `live()` pour une tâche sans résultat. À partir de trois minutes
+sans réponse, TitanFox relance les tâches. Dans un onglet, `titan.tools.live(carte)`
+assure le renouvellement et le nettoyage si `tools` est actif.
+
+Seul `label` est requis. La carte accepte aussi `title`, `subtitle`, `account`,
+`body`, `badge` et `alert: true` pour ouvrir un aperçu de six secondes à la
+réception d’un changement. Un clic rejoint l’onglet ou, pour une tâche, son
+champ `url` (HTTPS de même origine). Texte brut uniquement. Les dessins
+`icon` (100 × 100) et `graph` (300 × 48) acceptent ensemble 96 rectangles
+superposés `[x,y,largeur,hauteur,rayon,"RRGGBB"]`, coordonnées entières
+positives ou nulles, rayon de 0 à 50. Voir [Gmail+](gmail-plus/inbox.js).
 
 ### Outils communs
 

@@ -3,8 +3,8 @@
   "name": "Anti-spoiler",
   "description": "Floutez les publications, titres et images correspondant à vos mots. Cliquez pour révéler.",
   "author": "TitanFox",
-  "version": "1.0",
-  "min_titanfox": "0.5.37",
+  "version": "1.1",
+  "min_titanfox": "0.5.38",
   "tools": true,
   "pages": [
     {

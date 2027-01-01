@@ -25,12 +25,22 @@ fn main() -> anyhow::Result<()> {
         None => titanfox_addons::load(data).0,
     };
     let app = std::env::var_os("TITANFOX_APP").is_some();
-    let mut states = States::new();
+    let mut states = match std::env::var("TITANFOX_TEST_STATES") {
+        Ok(json) => serde_json::from_str::<States>(&json)?,
+        Err(_) => States::new(),
+    };
     let context = || Context { platform: "windows".into(), app, private: false };
     let mut registry = Registry::new(&addons, &states, context(), None);
     let storage = Storage::new(data);
     let mut out = std::io::stdout().lock();
-    writeln!(out, "{}", json!({ "scripts": registry.scripts() }))?;
+    let mut workers = registry.workers();
+    if let Ok(data) = std::env::var("TITANFOX_TEST_FOLLOW") {
+        let value: Value = serde_json::from_str(&data)?;
+        let url = value["url"].as_str().unwrap();
+        let card = titanfox_addons::live::parse(value["card"].clone(), url)?.unwrap();
+        workers.extend(registry.follow(addons[0].id(), url, &card));
+    }
+    writeln!(out, "{}", json!({ "scripts": registry.scripts(), "workers":workers }))?;
     for line in std::io::stdin().lock().lines() {
         let message: Value = serde_json::from_str(&line?)?;
         let body = message["body"].as_str().unwrap_or_default();
@@ -45,6 +55,7 @@ fn main() -> anyhow::Result<()> {
             },
             Action::OpenTab(url) => json!({ "action": "tab", "url": url }),
             Action::Toast(text) => json!({ "action": "toast", "text": text }),
+            Action::Live { addon, card } => json!({ "action":"live", "addon":addon, "card":card, "text":card.as_ref().map(|c|&c.label) }),
             Action::Status { addon, text, step } => json!({ "action": "status", "addon": addon, "text": text, "step": step }),
             // Fausses réponses : les vraies viennent de titanfox-downloads.
             Action::Media { ask, reply, .. } => {

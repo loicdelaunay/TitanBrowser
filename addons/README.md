@@ -71,7 +71,7 @@ site peut voir ce qu'il fait.
 | [Amazon+](amazon-plus/README.md) | Historique, alertes et contrôle des remises | catalogue |
 | [Anime+](anime-plus/README.md) | Reprise de lecture, épisodes vus et calendrier | catalogue |
 | [Suivi de colis](colis/README.md) | Étapes de livraison dans la capsule | catalogue |
-| [Gmail+](gmail-plus/README.md) | Non-lus, alertes filtrées et aperçu | catalogue |
+| [Gmail+ 2](gmail-plus/README.md) | Non-lus, alertes filtrées et aperçu de plusieurs comptes sans onglet | catalogue |
 | [Leboncoin+](leboncoin-plus/README.md) | Recherches suivies, nouveaux résultats et baisses | catalogue |
 | [Netflix+](netflix-plus/README.md) | Génériques, vitesse, raccourcis et notes IMDb | catalogue |
 | [Anti-spoiler](anti-spoiler/README.md) | Floutage des publications et des images | tous les sites |
@@ -87,7 +87,17 @@ Depuis la version 0.5.37, la barre d’outils présente la dernière activité
 modifiée et le nombre total de suivis. Survolez la capsule ou cliquez
 dessus pour voir les activités de la fenêtre. Chaque ligne ramène à son
 onglet. Quand un seul suivi est actif, un clic y revient directement.
-Les suivis fonctionnent tant que leurs onglets restent ouverts.
+
+Depuis la 0.5.38, les cartes affichent aussi des dessins et des graphiques.
+Le suivi de fond utilise le moteur système hors navigation privée. Chaque
+suivi charge une page invisible avec la session du profil et consomme de la
+mémoire. Les résultats dépendent de ce que le site permet de relire.
+
+| Addons | Fonctionnement |
+|---|---|
+| Gmail+ | Activez les boîtes dans les réglages de l’addon. Les suivis reprennent au lancement de TitanFox. |
+| Uber Eats, Suivi de colis, GitHub Actions, Drops Twitch, Amazon+, Leboncoin+, Price Tracker, Site Watcher, Auto Refresh | Sur une page HTTPS, survolez la capsule, choisissez **Suivre sans onglet**, puis fermez l’onglet initial. Jusqu’à cinq pages par fenêtre. **Arrêter le suivi de fond** ou fermer la fenêtre libère la vue et ses relevés temporaires. |
+| YouTube, YouTube Music, Netflix+, Anime+, Anti-spoiler, Custom Website | La carte indique la progression de la lecture ou les changements apportés à la page ouverte. |
 
 Les commandes des addons se trouvent dans le menu ⋮ de la page concernée.
 Les outils universels agissent sur les pages HTTP et HTTPS, dans le document

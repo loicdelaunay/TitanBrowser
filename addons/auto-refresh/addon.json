@@ -3,8 +3,9 @@
   "name": "Auto Refresh intelligent",
   "description": "Actualise cet onglet jusqu’à l’apparition du texte recherché. Pause pendant la saisie et limite d’essais.",
   "author": "TitanFox",
-  "version": "1.0",
-  "min_titanfox": "0.5.37",
+  "version": "1.1",
+  "min_titanfox": "0.5.38",
+  "follow": "page.js",
   "tools": true,
   "keep_active": true,
   "pages": [

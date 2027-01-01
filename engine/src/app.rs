@@ -611,6 +611,7 @@ impl Engine {
             | ShellMsg::PickElement { .. }
             | ShellMsg::SetPopupPolicy { .. }
             | ShellMsg::SetAddons { .. }
+            | ShellMsg::SetAddonWorkers { .. }
             | ShellMsg::CaptureTabPreview { .. }
             | ShellMsg::RequestTabStats
             | ShellMsg::SetBeside { .. }

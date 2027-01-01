@@ -1,7 +1,9 @@
 {
   "id": "youtube-music",
   "name": "YouTube Music",
-  "version": "1.0",
+  "version": "1.1",
+  "min_titanfox": "0.5.38",
+  "tools": true,
   "description": "Sans publicité, avec un grand lecteur : pochette, paroles synchronisées et fond aux couleurs du morceau.",
   "author": "TitanFox",
   "homepage": "https://github.com/loicdelaunay/TitanBrowser/tree/main/addons/youtube-music",

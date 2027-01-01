@@ -327,6 +327,7 @@ impl Browser {
             self.popup_notice_rect.get(),
             self.page_capture.rect.get(),
             self.toast.rect.get(),
+            self.addons.live.rect.get(),
             self.aloud.rect.get(),
             self.edge.prompt_rect.get(),
             self.split_gap(),

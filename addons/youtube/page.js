@@ -2,6 +2,7 @@
 // TitanFox ; ici : Shorts, SponsorBlock, qualité, vitesse et pages allégées.
 
 const { settings, dom } = titan;
+titan.tools.playback(()=>navigator.mediaSession?.metadata?.title || document.title,'ff6974');
 const el = dom.create;
 const option = (key) => settings.get(key);
 const player = () => document.getElementById('movie_player');
