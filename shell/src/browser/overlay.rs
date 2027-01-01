@@ -184,6 +184,7 @@ pub(super) enum OverlayKind {
     Reload { confirm: bool },
     /// Derniers téléchargements.
     Downloads,
+    Activities,
     /// Panneau des extensions installées (ouverture et épinglage).
     Extensions,
     /// Menu contextuel d'une extension épinglée dans la barre d'outils.
@@ -208,6 +209,7 @@ pub(super) enum OverlayKind {
 /// Famille de panneau : un second clic sur le bouton qui l'a ouvert le ferme.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Tag {
+    Activities,
     AppMenu,
     Adblock,
     DarkMode,
@@ -227,6 +229,7 @@ impl OverlayKind {
             Self::Adblock => Tag::Adblock,
             Self::DarkMode => Tag::DarkMode,
             Self::Downloads => Tag::Downloads,
+            Self::Activities => Tag::Activities,
             Self::Extensions => Tag::Extensions,
             Self::Windows => Tag::Windows,
             Self::Translate => Tag::Translate,
@@ -389,6 +392,7 @@ impl Browser {
             OverlayKind::Adblock => self.render_adblock_panel(window, cx),
             OverlayKind::DarkMode => self.render_dark_mode_panel(window, cx),
             OverlayKind::Downloads => self.render_downloads_panel(cx),
+            OverlayKind::Activities => self.render_activities(window, cx),
             OverlayKind::Extensions => self.render_extensions_panel(cx),
             OverlayKind::GroupEditor(gid) => self.render_group_editor(*gid, cx),
             OverlayKind::Select(_) => self.render_select_popup(window, cx),
@@ -442,6 +446,7 @@ impl Browser {
             | OverlayKind::DarkMode
             | OverlayKind::Select(_)
             | OverlayKind::Downloads
+            | OverlayKind::Activities
             | OverlayKind::Extensions
             | OverlayKind::GroupEditor(_)
             | OverlayKind::Translate

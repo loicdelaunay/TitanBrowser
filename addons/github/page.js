@@ -40,12 +40,23 @@ function elapsed() {
 
 async function watchRun() {
   const match = RUN.exec(location.pathname);
-  if (!match) { run = null; return; }
+  if (!match) { run = null; titan.tools.status(); return; }
   if (!run || run.id !== match[2]) run = { id: match[2], repo: match[1], running: false, readAt: Date.now() };
   const mine = run;
   const { status, duration } = await refreshStats();
   if (run !== mine || !status) return;
   const mark = DONE[status];
+  if (option('activity') && !mark) {
+    const jobs = [...document.querySelectorAll('a[href*="/job/"]')];
+    const known = new Map(jobs.map(a => [a.pathname, a]));
+    const done = [...known.values()].filter(a => a.querySelector('.octicon-check-circle,.octicon-x-circle,.octicon-skip')).length;
+    const step = known.size ? Math.min(3, 1 + Math.floor(3 * done / known.size)) : 1;
+    const progress = known.size ? done + '/' + known.size + ' · ' : '';
+    titan.tools.status(mine.repo.split('/')[1].slice(0,12) + ' ' + progress + elapsed(), step);
+  } else if (option('activity') && mine.running) {
+    titan.tools.status(status === 'success' ? 'Compilation réussie' : 'Compilation arrêtée', status === 'success' ? 4 : 0);
+    setTimeout(() => { if (mine === run && !mine.running) titan.tools.status(); }, 30000);
+  } else if (!option('activity')) titan.tools.status();
   const title = plainTitle();
   if (option('run_title')) document.title = `${mark ? `${mark} ${duration}`.trim() : `⏳ ${elapsed()}`} · ${title}`;
   if (!mark) mine.running = true;
@@ -108,6 +119,7 @@ function exactDate(time, exact) {
 }
 
 function applySettings() {
+  document.documentElement.toggleAttribute('data-tfg-amoled', option('amoled'));
   document.documentElement.toggleAttribute('data-tfg-wide', option('wide'));
   readPatterns();
 }

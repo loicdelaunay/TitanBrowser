@@ -3,6 +3,16 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.37 — 2027-01-01
+
+Sur ordinateur, la capsule à droite de la barre d’adresse regroupe les activités des onglets ouverts dans la fenêtre. Survolez-la pour les voir, puis cliquez sur une activité pour retrouver son onglet.
+
+### Addons
+- **GitHub 2** ajoute les favoris, le tableau de bord, l’explorateur de fichiers et le téléchargement de dossiers publics. **Twitch 2** ajoute la mosaïque, le mini-lecteur, les alertes de direct et le suivi des drops.
+- Retrouvez **Suivi de colis**, **Amazon+**, **Leboncoin+**, **Gmail+**, **Netflix+** et **Anime+** dans Réglages › Addons.
+- Sur les autres sites aussi, surveillez une zone avec **Site Watcher**, un montant avec **Price Tracker** ou attendez un texte avec **Auto Refresh intelligent**. Gardez les onglets ouverts pendant la surveillance.
+- **Anti-spoiler** floute les publications associées aux mots choisis. **Custom Website** mémorise les éléments que vous déplacez ou masquez.
+
 ## 0.5.36 — 2027-01-01
 
 Suivez votre commande Uber Eats à droite de la barre d’adresse pendant que vous consultez d’autres onglets. Un clic sur le suivi vous ramène à la commande.

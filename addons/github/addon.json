@@ -1,17 +1,29 @@
 {
   "id": "github",
   "name": "GitHub",
-  "version": "1.0",
-  "min_titanfox": "0.5.17",
-  "description": "État des compilations dans l'onglet, message quand elles finissent, gros fichiers repliés, pages larges.",
+  "version": "2.0",
+  "min_titanfox": "0.5.37",
+  "tools": true,
+  "hosts": ["api.github.com"],
+  "description": "Favoris, publications, progression des Actions, explorateur, aperçu et téléchargement de dossiers publics, thème AMOLED.",
   "author": "TitanFox",
   "homepage": "https://github.com/loicdelaunay/TitanBrowser/tree/main/addons/github",
   "pages": [
-    { "matches": ["https://github.com/*"], "js": ["page.js"], "css": ["style.css"], "run_at": "ready" }
+    { "matches": ["https://github.com/*"], "js": ["page.js","workspace.js","folder.js"], "css": ["style.css"], "run_at": "ready" }
   ],
   "sites": [{ "matches": ["https://github.com/*/*/actions/runs/*"], "keep_awake": true }],
-  "commands": [{ "id": "fold", "title": "Replier ou déplier tous les fichiers", "shortcut": "Alt+G" }],
+  "commands": [
+    { "id": "dashboard", "title": "Tableau de bord GitHub" },
+    { "id": "favorite", "title": "Ajouter ou retirer ce dépôt des favoris" },
+    { "id": "explorer", "title": "Explorateur de fichiers", "shortcut": "Alt+E" },
+    { "id": "folder", "title": "Télécharger ce dossier public en ZIP" },
+    { "id": "fold", "title": "Replier ou déplier tous les fichiers", "shortcut": "Alt+G" }
+  ],
   "settings": [
+    { "key": "pinned", "type": "toggle", "label": "Ouvrir l’explorateur sur chaque page de dépôt (API publique)", "default": false },
+    { "key": "amoled", "type": "toggle", "label": "Noir AMOLED", "default": false },
+    { "key": "releases", "type": "toggle", "label": "Alerter des publications des favoris publics (API GitHub)", "default": false },
+    { "key": "activity", "type": "toggle", "label": "Afficher les compilations dans la capsule", "default": true },
     { "key": "run_title", "type": "toggle", "group": "Compilations", "label": "État dans le titre de l'onglet", "description": "En cours avec sa durée, réussie ou en échec.", "default": true },
     { "key": "run_toast", "type": "toggle", "group": "Compilations", "label": "Prévenir à la fin", "description": "Un message de TitanFox, même depuis un autre onglet.", "default": true },
     { "key": "fold_files", "type": "text", "group": "Comparaisons", "label": "Fichiers à replier", "description": "Séparés par des virgules ; * remplace n'importe quoi.", "default": "*.lock, *-lock.json, *-lock.yaml, *.min.js, *.min.css, *.snap, *.map" },

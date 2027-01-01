@@ -149,7 +149,7 @@ impl Registry {
             "status" if !self.context.app && self.context.platform != "android" => {
                 let Some(step @ 0..=4) = message.value.as_u64() else { return Action::Ignore };
                 let text: String = message.text.chars()
-                    .filter(|c| c.is_alphanumeric() || " .,:’'-–".contains(*c))
+                    .filter(|c| c.is_alphanumeric() || " .,:’'-–·/%€£$".contains(*c))
                     .take(32).collect();
                 Action::Status { addon: message.a, text: text.trim().to_owned(), step: step as u8 }
             },

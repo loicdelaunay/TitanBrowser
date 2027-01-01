@@ -1,0 +1,58 @@
+{
+  "id": "anime-plus",
+  "name": "Anime+",
+  "description": "Suivez les épisodes vus sur Crunchyroll et ADN, reprenez la lecture et retrouvez le calendrier des sorties.",
+  "author": "TitanFox",
+  "version": "1.0",
+  "min_titanfox": "0.5.37",
+  "tools": true,
+  "pages": [
+    {
+      "matches": [
+        "https://*.crunchyroll.com/*",
+        "https://*.animationdigitalnetwork.com/*",
+        "https://*.animedigitalnetwork.fr/*"
+      ],
+      "run_at": "ready",
+      "js": [
+        "page.js"
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "id": "library",
+      "title": "Mes épisodes et calendrier"
+    },
+    {
+      "id": "intro",
+      "title": "Passer le générique"
+    },
+    {
+      "id": "done",
+      "title": "Marquer cet épisode comme vu"
+    }
+  ],
+  "settings": [
+    {
+      "key": "resume",
+      "label": "Reprendre les épisodes en cours",
+      "type": "toggle",
+      "default": true
+    },
+    {
+      "key": "skip",
+      "label": "Passer les introductions détectées",
+      "type": "toggle",
+      "default": true
+    },
+    {
+      "key": "duration",
+      "label": "Durée du saut manuel en secondes",
+      "type": "number",
+      "default": 90,
+      "min": 5,
+      "max": 240
+    }
+  ]
+}

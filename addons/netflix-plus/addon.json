@@ -1,0 +1,67 @@
+{
+  "id": "netflix-plus",
+  "name": "Netflix+",
+  "description": "Passez les génériques, ajustez la lecture et consultez les notes IMDb à la demande.",
+  "author": "TitanFox",
+  "version": "1.0",
+  "min_titanfox": "0.5.37",
+  "tools": true,
+  "pages": [
+    {
+      "matches": [
+        "https://www.netflix.com/*"
+      ],
+      "run_at": "ready",
+      "js": [
+        "page.js"
+      ]
+    }
+  ],
+  "hosts": [
+    "v3-cinemeta.strem.io"
+  ],
+  "commands": [
+    {
+      "id": "player",
+      "title": "Réglages du lecteur"
+    },
+    {
+      "id": "rating",
+      "title": "Chercher la note IMDb"
+    },
+    {
+      "id": "skip",
+      "title": "Passer le générique"
+    }
+  ],
+  "settings": [
+    {
+      "key": "intro",
+      "label": "Passer les introductions proposées",
+      "type": "toggle",
+      "default": true
+    },
+    {
+      "key": "recap",
+      "label": "Passer les résumés proposés",
+      "type": "toggle",
+      "default": false
+    },
+    {
+      "key": "seconds",
+      "label": "Saut avec Alt + flèche (secondes)",
+      "type": "number",
+      "default": 15,
+      "min": 5,
+      "max": 120
+    },
+    {
+      "key": "rate",
+      "label": "Vitesse de lecture (%)",
+      "type": "number",
+      "default": 100,
+      "min": 50,
+      "max": 200
+    }
+  ]
+}

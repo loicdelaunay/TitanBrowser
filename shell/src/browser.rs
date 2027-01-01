@@ -42,6 +42,7 @@ mod optimize;
 mod split;
 mod user_filters;
 mod windows_menu;
+mod activities;
 mod addons;
 mod blocked_windows;
 mod web_apps;
@@ -330,7 +331,7 @@ enum TabContent {
 #[derive(Clone, Debug)]
 struct Tab {
     id: TabId,
-    addon_status: Option<addons::ToolbarStatus>,
+    activities: Vec<activities::Activity>,
     content: TabContent,
     url: String,
     title: String,
@@ -380,7 +381,7 @@ impl Tab {
     fn page(id: TabId, page: InternalPage) -> Self {
         Self {
             id,
-            addon_status: None,
+            activities: Vec::new(),
             content: TabContent::Page(page),
             url: page.url().into(),
             title: page.title().into(),
@@ -2048,10 +2049,11 @@ impl Browser {
                 let Some(index) = self.index_of(id) else { return };
                 if self.tabs[index].url != url {
                     self.tabs[index].title.clear();
-                    self.tabs[index].addon_status = None;
+                    self.tabs[index].activities.clear();
                 }
                 let host_changed = host_of(&self.tabs[index].url) != host_of(&url);
                 self.tabs[index].url = url.clone();
+                self.send_keep_awake(index);
                 if host_changed {
                     self.tabs[index].pwa_theme_color = None;
                     self.tabs[index].favicon_color = None;
@@ -2062,8 +2064,6 @@ impl Browser {
                     if cfg!(target_os = "macos") {
                         self.tabs[index].favicon = self.favicon_for(&url);
                     }
-                    // Site qu'un addon veut toujours éveillé (musique).
-                    self.send_keep_awake(index);
                     // Les demandes de l'ancien site n'ont plus lieu d'être.
                     self.drop_permission_prompts(id);
                     // Chaque site retrouve son zoom.
@@ -2108,7 +2108,8 @@ impl Browser {
                 if let Some(index) = self.index_of(id) {
                     self.tabs[index].loading = state != LoadState::Complete;
                     if state == LoadState::Started {
-                        self.tabs[index].addon_status = None;
+                        self.tabs[index].activities.clear();
+                        self.send_keep_awake(index);
                         self.tabs[index].blocked_hosts.clear();
                         self.tabs[index].blocked_windows.clear();
                     }
@@ -3596,7 +3597,7 @@ impl Browser {
                 tab.crashed = None;
                 tab.loading = true;
                 tab.title.clear();
-                tab.addon_status = None;
+                tab.activities.clear();
                 // Affichée tout de suite ; le moteur confirmera l'adresse
                 // réelle (redirections) par UrlChanged.
                 tab.url = url.clone();
@@ -3604,6 +3605,7 @@ impl Browser {
                     let id = tab.id;
                     // L'adresse est déjà à jour : UrlChanged ne verra pas le
                     // changement de site, le zoom du site est appliqué ici.
+                    self.send_keep_awake(index);
                     let zoom = self.zoom_for_url(&url);
                     self.apply_zoom(index, zoom, false);
                     self.send(ShellMsg::Navigate { id, url });

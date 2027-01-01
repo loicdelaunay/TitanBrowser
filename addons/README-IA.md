@@ -25,6 +25,8 @@ JSON strict (ni commentaires, ni virgule finale).
 | `min_titanfox` | texte | non | Version de TitanFox nécessaire, par exemple `"0.6.0"` : le catalogue ne propose pas l'addon aux versions plus anciennes |
 | `platforms` | liste | non | Parmi `windows`, `macos`, `android`, `linux`. Absente : toutes |
 | `private` | booléen | non | Agit aussi en navigation privée. Défaut `false` |
+| `tools` | booléen | non | Expose `titan.tools` sur TitanFox 0.5.37 et suivants |
+| `keep_active` | booléen | non | Garde l’onglet éveillé pendant un suivi actif sur ordinateur, à partir de 0.5.37 |
 | `pages` | liste | non | Code et styles par adresse (voir plus bas) |
 | `settings` | liste | non | Réglages de l'utilisateur |
 | `commands` | liste | non | Entrées du menu ⋮ et raccourcis |
@@ -73,12 +75,33 @@ Dans un onglet sur ordinateur à partir de TitanFox 0.5.36, appelez
 `titan.browser.status?.("En route", 3)`. Le nom de l’addon précède le
 texte (32 caractères au plus). Le nombre entier de 0 à 4 indique les
 segments remplis. Les étapes 1 à 3 pulsent. Un clic revient à l’onglet
-source. Le dernier état reçu dans la fenêtre est visible.
+source. Depuis 0.5.37, un suivi indépendant est conservé par addon et par
+onglet. La capsule présente le dernier état modifié et le nombre d’activités.
+Le survol affiche la liste. Une mise à jour identique prolonge le suivi sans
+changer sa position. Une chaîne vide retire uniquement votre suivi.
 
 Appelez `titan.browser.status?.()` pour effacer votre état. Renouvelez un
 suivi actif toutes les 30 secondes, car il expire après environ deux minutes
 sans réponse. Une navigation changeant l’adresse l’efface aussi. Utilisez
 des libellés fixes sans données personnelles. Voir [Uber Eats](uber-eats/page.js).
+
+### Outils communs
+
+Avec `"tools": true` et `"min_titanfox": "0.5.37"`, utilisez `titan.tools`.
+
+- `status(texte, étape)` renouvelle l’activité toutes les 30 secondes et l’efface
+  à la navigation. `status()` l'arrête. Réservez `keep_active` aux suivis utiles
+  en arrière-plan.
+- `watch(fn, intervalleMs)` lance une lecture tout de suite, à chaque navigation
+  puis périodiquement, sans chevauchement. La fonction renvoyée arrête le suivi.
+- `panel(titre, latéral = false)` rend le conteneur du panneau. Ajoutez-y des
+  éléments avec `el` (alias de `titan.dom.create`), `link(texte, url)` et
+  `button(texte, fn)`. `close()` ferme le panneau.
+- `await pick(message)` rend l’élément choisi ou `null` après Échap.
+  `selector(élément)` fournit un chemin CSS et `await pageKey()` un identifiant
+  de la page pour le stockage local.
+- `amount(texte)` reconnaît un montant unique. `await priceBook(clé, montant,
+  titre, prixBarré)` l’enregistre et ouvre l’historique si le titre est fourni.
 
 ### `settings[]`
 

@@ -22,6 +22,136 @@
     },
     {
       "author": "TitanFox",
+      "description": "Historique des prix observés, seuil, comparaison, vérification des prix barrés et masquage des offres sponsorisées.",
+      "file": "amazon-plus/1.0.zip",
+      "id": "amazon-plus",
+      "min_titanfox": "0.5.37",
+      "name": "Amazon+",
+      "sha256": "0abbe5134b09fe020d6d9447e0c14478576947de50cd236003d05b9feda17599",
+      "version": "1.0"
+    },
+    {
+      "author": "TitanFox",
+      "description": "Suivez les épisodes vus sur Crunchyroll et ADN, reprenez la lecture et retrouvez le calendrier des sorties.",
+      "file": "anime-plus/1.0.zip",
+      "id": "anime-plus",
+      "min_titanfox": "0.5.37",
+      "name": "Anime+",
+      "sha256": "cbb97861f402ae102c6a2823cbbe3cdbde39a03ccf76499ff0ab0edfccd63fa0",
+      "version": "1.0"
+    },
+    {
+      "author": "TitanFox",
+      "description": "Floutez les publications, titres et images correspondant à vos mots. Cliquez pour révéler.",
+      "file": "anti-spoiler/1.0.zip",
+      "id": "anti-spoiler",
+      "min_titanfox": "0.5.37",
+      "name": "Anti-spoiler",
+      "sha256": "3a21c115ddb55a9803b244be17e81ab5c53c0d04d60227193830cececf4dea46",
+      "version": "1.0"
+    },
+    {
+      "author": "TitanFox",
+      "description": "Actualise cet onglet jusqu’à l’apparition du texte recherché. Pause pendant la saisie et limite d’essais.",
+      "file": "auto-refresh/1.0.zip",
+      "id": "auto-refresh",
+      "min_titanfox": "0.5.37",
+      "name": "Auto Refresh intelligent",
+      "sha256": "a3056e9bf68818aa3ad019a09771d2b1e1da0e206cdc7e06e73979e5ec177ec7",
+      "version": "1.0"
+    },
+    {
+      "author": "TitanFox",
+      "description": "Suivez les étapes affichées par La Poste, Colissimo, Chronopost, Mondial Relay, UPS et Amazon.",
+      "file": "colis/1.0.zip",
+      "id": "colis",
+      "min_titanfox": "0.5.37",
+      "name": "Suivi de colis",
+      "sha256": "45dfd773930c992910c752ba1c10145b99dd0a40aab433b117e4071cb0300f4e",
+      "version": "1.0"
+    },
+    {
+      "author": "TitanFox",
+      "description": "Masquez et déplacez des éléments à la souris. Mémorisation locale et annulation par page.",
+      "file": "custom-website/1.0.zip",
+      "id": "custom-website",
+      "min_titanfox": "0.5.37",
+      "name": "Custom Website",
+      "sha256": "ef8024d3a5e8dcc0ffe5ba18676b655f417922c6b8322e2f14137ac029496dae",
+      "version": "1.0"
+    },
+    {
+      "author": "TitanFox",
+      "description": "Favoris, publications, progression des Actions, explorateur, aperçu et téléchargement de dossiers publics, thème AMOLED.",
+      "file": "github/2.0.zip",
+      "id": "github",
+      "min_titanfox": "0.5.37",
+      "name": "GitHub",
+      "sha256": "f4a5d824b97056d324d38803ad8f059609904cd1dee45bbb27542c88f37ecf5f",
+      "version": "2.0"
+    },
+    {
+      "author": "TitanFox",
+      "description": "Compteur de non-lus et aperçu des messages visibles. Alertes filtrées sans enregistrer le contenu des mails.",
+      "file": "gmail-plus/1.0.zip",
+      "id": "gmail-plus",
+      "min_titanfox": "0.5.37",
+      "name": "Gmail+",
+      "sha256": "570691991c9d84b16eecf9f7d2f7b1d4c91edaa79b5219dbc8929028045974b2",
+      "version": "1.0"
+    },
+    {
+      "author": "TitanFox",
+      "description": "Suivez une recherche ouverte, repérez les nouvelles annonces et les baisses de prix.",
+      "file": "leboncoin-plus/1.0.zip",
+      "id": "leboncoin-plus",
+      "min_titanfox": "0.5.37",
+      "name": "Leboncoin+",
+      "sha256": "627e007ee095879b06303594c766c634dd1775aae355ce42723816d5ea45cf3f",
+      "version": "1.0"
+    },
+    {
+      "author": "TitanFox",
+      "description": "Passez les génériques, ajustez la lecture et consultez les notes IMDb à la demande.",
+      "file": "netflix-plus/1.0.zip",
+      "id": "netflix-plus",
+      "min_titanfox": "0.5.37",
+      "name": "Netflix+",
+      "sha256": "bb347cae92e87453146d2e491dc77b228e79b88391a3fe1b5f85766f1751bbed",
+      "version": "1.0"
+    },
+    {
+      "author": "TitanFox",
+      "description": "Pointez le prix d’un produit pour suivre son évolution, comparer et définir un seuil d’alerte.",
+      "file": "price-tracker/1.0.zip",
+      "id": "price-tracker",
+      "min_titanfox": "0.5.37",
+      "name": "Price Tracker",
+      "sha256": "7e1e959d1c633ef9761ff70ce48a7c2c72d9d17b1a51f9861ad0e57cb7610d7a",
+      "version": "1.0"
+    },
+    {
+      "author": "TitanFox",
+      "description": "Sélectionnez une zone et recevez une alerte quand son texte, ses liens ou ses images changent.",
+      "file": "site-watcher/1.0.zip",
+      "id": "site-watcher",
+      "min_titanfox": "0.5.37",
+      "name": "Site Watcher",
+      "sha256": "9655561087b63ba85d996709e09dd3f7021e1e512b902cdd2153dc3ce753ea33",
+      "version": "1.0"
+    },
+    {
+      "author": "TitanFox",
+      "description": "Multistream, mini-lecteur, suivi des drops, alertes de direct, points automatiques, qualité, emotes et chat réglable.",
+      "file": "twitch/2.0.zip",
+      "id": "twitch",
+      "min_titanfox": "0.5.37",
+      "name": "Twitch",
+      "sha256": "e147f9a60123fee2da18cb7e2978cf02fdf15542a823a4d2cbd4396fd1ca3e28",
+      "version": "2.0"
+    },
+    {
+      "author": "TitanFox",
       "description": "Suivez votre livraison depuis la barre d’adresse. Un clic ramène à la commande.",
       "file": "uber-eats/1.0.zip",
       "id": "uber-eats",
