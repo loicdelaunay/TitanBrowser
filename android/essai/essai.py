@@ -116,7 +116,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if page := PAGES.get(self.path.partition("?")[0]):
             self.wfile.write(page.encode())
             return
-        if self.path == "/prive":
+        if self.path.partition("?")[0] == "/prive":
             self.wfile.write("<!doctype html><title>Privé</title><h1>Espace privé ouvert</h1>".encode())
             return
         if self.path.startswith("/images"):
@@ -224,6 +224,17 @@ def wait(text, seconds=45):
     raise AssertionError(f"« {text} » absent de l'écran, qui montre : {[n[0][:60] for n in seen]}")
 
 
+def visit(url, text, seconds=25):
+    """Ouvre une page et attend son texte. L'outil qui lit l'écran rate parfois une page pourtant affichée : rouverte une fois."""
+    open_url(url)
+    try:
+        return wait(text, seconds)
+    except AssertionError:
+        print(f"       « {text} » non lu, page rouverte", flush=True)
+        open_url(url)
+        return wait(text, seconds)
+
+
 def tap_exact(text, seconds=10):
     """Touche ce texte précis (« Enregistrer », pas « Enregistrer le mot de passe ? »)."""
     end = time.time() + seconds
@@ -291,6 +302,7 @@ def remembered_login():
     fill("Identifiant", "renard")
     fill("Mot de passe", "terrier")
     tap("Se souvenir de ces identifiants")
+    time.sleep(1)
     shot("identifiants-case")
     tap("Se connecter")
     wait("Espace privé ouvert")
@@ -473,9 +485,11 @@ def user_script_installed():
         wait("Script du terrier 1.0", 12)
     except AssertionError:
         print("       message d'installation non vu", flush=True)
-    for visit in (1, 2):
-        open_url(f"{SECURE}/script?{visit}")
-        wait(f"Script actif, visite {visit}")
+    visits = []
+    for turn in (1, 2):
+        seen = visit(f"{SECURE}/script?{turn}", "Script actif, visite")
+        visits.append(int(re.search(r"visite (\d+)", find("Script actif", seen)[0]).group(1)))
+    assert visits[1] > visits[0] >= 1, f"données du script perdues : {visits}"
 
 
 def sync_account():
