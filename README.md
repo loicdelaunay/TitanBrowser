@@ -155,7 +155,7 @@ De petits modules propres à TitanFox, à installer depuis *Réglages › Extens
 |---|---|
 | [**YouTube**](addons/youtube/README.md) | Téléchargement en MP4 (compression au choix, ou taille précise) et en MP3 ; Shorts masqués ; passages sponsorisés sautés ; qualité et vitesse par défaut |
 | [**YouTube Music**](addons/youtube-music/README.md) | Grand lecteur, paroles synchronisées, fenêtre aux couleurs du morceau |
-| [**Twitch**](addons/twitch/README.md) | Points de chaîne récupérés, emotes 7TV, BTTV et FFZ, chat réglable, son des publicités coupé |
+| [**Twitch**](addons/twitch/README.md) | Direct affiché au survol d'une chaîne, points de chaîne récupérés, emotes 7TV, BTTV et FFZ, chat réglable, son des publicités coupé |
 | [**GitHub**](addons/github/README.md) | État des compilations dans l'onglet, gros fichiers repliés, pages larges |
 
 Écrire le sien prend quelques lignes : [guide](addons/README.md), et [référence à donner à une IA](addons/README-IA.md). Les **extensions du Chrome Web Store** s'installent aussi (Bitwarden, uBlock Origin Lite…), sous Windows et sur Mac ; les **scripts utilisateur** de Greasemonkey et Tampermonkey, partout.
