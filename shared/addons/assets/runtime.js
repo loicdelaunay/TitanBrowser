@@ -420,6 +420,9 @@ function titanfoxAddon(D, code) {
     browser: Object.freeze({
       openTab: (address) => { send({ m: 'tab', url: absolute(address) }); },
       toast: (text) => { send({ m: 'toast', text: String(text) }); },
+      status: (text = '', step = 0) => {
+        if (top && !D.app && D.platform !== 'android') send({ m: 'status', text: String(text), value: step });
+      },
       /** Couleur de l'onglet et de la barre de titre (`#rrggbb`, vide : celle du site). */
       setColor: (hex) => {
         const color = /^#[0-9a-f]{6}$/i.test(hex || '') ? hex.slice(1) : '';

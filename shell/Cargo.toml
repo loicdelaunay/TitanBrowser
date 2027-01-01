@@ -1,6 +1,6 @@
 [package]
 name = "titanfox"
-version = "0.5.35"
+version = "0.5.36"
 edition = "2024"
 license = "MPL-2.0"
 description = "TitanFox : navigateur web léger, interface Material Design 3 (GPUI) et moteur Servo."
