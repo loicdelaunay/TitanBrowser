@@ -12,7 +12,7 @@ comme dans les applications web installées (PWA).
 
 ## Se servir des addons
 
-- **Ordinateur** : *Réglages › Addons*. On y active, règle, installe et retire les addons.
+- **Ordinateur** : *Réglages › Extensions et addons › Addons*. On y active, règle, installe et retire les addons.
 - **Android** : *Réglages › Addons*.
 - Sur un site où un addon agit, le menu **⋮** montre ses commandes et ses réglages.
 
@@ -65,11 +65,75 @@ site peut voir ce qu'il fait.
 | Addon | Ce qu'il fait | |
 |---|---|---|
 | [YouTube Music](youtube-music/README.md) | Sans publicité, grand lecteur, paroles synchronisées, couleurs de la pochette | livré avec TitanFox |
-| [Twitch](twitch/README.md) | Points récupérés, meilleure qualité, emotes 7TV, BTTV et FFZ, chat réglable, son des pubs coupé | catalogue |
+| [Twitch V2](twitch/README.md) | Multistream, mini-lecteur, drops, alertes, qualité, emotes et chat | catalogue |
 | [YouTube](youtube/README.md) | Téléchargement en MP3 et MP4, sans Shorts, SponsorBlock, qualité et vitesse par défaut, mode concentration | catalogue |
-| [GitHub](github/README.md) | État des compilations dans l'onglet, gros fichiers repliés, pages larges | catalogue |
+| [GitHub V2](github/README.md) | Actions, favoris, explorateur et téléchargement de dossiers publics | catalogue |
+| [Amazon+](amazon-plus/README.md) | Historique, alertes et contrôle des remises | catalogue |
+| [Anime+](anime-plus/README.md) | Reprise de lecture, épisodes vus et calendrier | catalogue |
+| [Suivi de colis](colis/README.md) | Étapes de livraison dans la capsule | catalogue |
+| [Gmail+ 2](gmail-plus/README.md) | Non-lus, alertes filtrées et aperçu de plusieurs comptes sans onglet | catalogue |
+| [Leboncoin+](leboncoin-plus/README.md) | Recherches suivies, nouveaux résultats et baisses | catalogue |
+| [Netflix+](netflix-plus/README.md) | Génériques, vitesse, raccourcis et notes IMDb | catalogue |
+| [Anti-spoiler](anti-spoiler/README.md) | Floutage des publications et des images | tous les sites |
+| [Auto Refresh intelligent](auto-refresh/README.md) | Actualisation limitée jusqu’au texte recherché | tous les sites |
+| [Custom Website](custom-website/README.md) | Masquage et déplacement à la souris | tous les sites |
+| [Price Tracker](price-tracker/README.md) | Surveillance d’un montant choisi sur un site | tous les sites |
+| [Site Watcher](site-watcher/README.md) | Alerte de changement sur une zone | tous les sites |
+| [Uber Eats](uber-eats/README.md) | Suivi animé de la commande à droite de l’adresse | catalogue, ordinateur dès 0.5.36 |
+
+### Capsule d’activités sur ordinateur
+
+Depuis la version 0.5.37, la barre d’outils présente la dernière activité
+modifiée et le nombre total de suivis. Survolez la capsule ou cliquez
+dessus pour voir les activités de la fenêtre. Chaque ligne ramène à son
+onglet. Quand un seul suivi est actif, un clic y revient directement.
+
+Depuis la 0.5.38, les cartes affichent aussi des dessins et des graphiques.
+Le suivi de fond utilise le moteur système hors navigation privée. Chaque
+suivi charge une page invisible avec la session du profil et consomme de la
+mémoire. Les résultats dépendent de ce que le site permet de relire.
+
+| Addons | Fonctionnement |
+|---|---|
+| Gmail+ | Activez les boîtes dans les réglages de l’addon. Les suivis reprennent au lancement de TitanFox. |
+| Uber Eats, Suivi de colis, GitHub Actions, Drops Twitch, Amazon+, Leboncoin+, Price Tracker, Site Watcher, Auto Refresh | Sur une page HTTPS, survolez la capsule, choisissez **Suivre sans onglet**, puis fermez l’onglet initial. Jusqu’à cinq pages par fenêtre. **Arrêter le suivi de fond** ou fermer la fenêtre libère la vue et ses relevés temporaires. |
+| YouTube, YouTube Music, Netflix+, Anime+, Anti-spoiler, Custom Website | La carte indique la progression de la lecture ou les changements apportés à la page ouverte. |
+
+Les commandes des addons se trouvent dans le menu ⋮ de la page concernée.
+Les outils universels agissent sur les pages HTTP et HTTPS, dans le document
+principal. Les sélecteurs peuvent changer si le site évolue. Les cinq outils
+universels sont installables séparément. Évitez de sélectionner des données
+sensibles et de configurer un rechargement sur une page de transaction.
 
 ## Écrire son premier addon
+
+### Générer et tester un brouillon
+
+À la racine du dépôt, avec Rust et Node.js, lancez ces commandes en adaptant
+le domaine et le nom de votre addon.
+
+```sh
+cargo run -p titanfox-addons --example atelier -- new mon-addon example.org "Mon addon"
+cargo run -p titanfox-addons --example atelier -- check .scratch/addons/mon-addon
+cargo run -p titanfox-addons --example atelier -- zip .scratch/addons/mon-addon mon-addon.zip
+```
+
+Le dossier créé dans `.scratch/addons/` reste local, hors du catalogue et
+ignoré par Git. Sauvegardez-le avant de changer de machine. Le modèle
+souligne les titres du domaine HTTPS indiqué. Essayez le réglage dans le
+menu ⋮. Les commandes vérifient le manifeste, les fichiers déclarés et la
+syntaxe JavaScript. Le ZIP contient aussi les autres fichiers visibles du
+dossier. Vérifiez son contenu avant de le partager.
+
+Pour préparer le catalogue, déplacez le dossier testé dans `addons/<id>/`,
+mettez à jour le tableau ci-dessus et lancez
+`cargo run -p titanfox-addons --example catalogue`. Vérifiez l’index et
+l’archive produite avant publication. Augmentez la version pour chaque
+modification d’un addon déjà publié. Le catalogue est distribué depuis
+`main`. Pour un addon utilisant une nouvelle API, publiez d’abord le
+navigateur compatible et indiquez sa version dans `min_titanfox`.
+
+### Créer les fichiers à la main
 
 Créez un dossier `mon-addon` avec trois fichiers.
 

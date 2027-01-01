@@ -94,11 +94,26 @@ impl Catalogue {
         Ok(catalogue)
     }
 
-    fn usable<'a>(&'a self, platform: &'a str, titanfox: &'a str) -> impl Iterator<Item = &'a Entry> {
-        self.addons.iter().filter(move |entry| {
-            (entry.platforms.is_empty() || entry.platforms.iter().any(|name| name == platform))
-                && !is_newer(&entry.min_titanfox, titanfox)
-        })
+    fn usable<'a>(
+        &'a self,
+        platform: &'a str,
+        titanfox: &'a str,
+    ) -> impl Iterator<Item = &'a Entry> {
+        let mut selected = std::collections::BTreeMap::<&str, &Entry>::new();
+        for entry in &self.addons {
+            if (!entry.platforms.is_empty() && !entry.platforms.iter().any(|name| name == platform))
+                || is_newer(&entry.min_titanfox, titanfox)
+            {
+                continue;
+            }
+            if selected
+                .get(entry.id.as_str())
+                .is_none_or(|old| is_newer(&entry.version, &old.version))
+            {
+                selected.insert(&entry.id, entry);
+            }
+        }
+        selected.into_values()
     }
 
     /// Addons qui ne sont pas encore là.
@@ -201,6 +216,20 @@ mod tests {
     }
 
     #[test]
+    fn newest_compatible_version_is_offered_once() {
+        let index = catalogue(&[
+            ("test", "1.0", "0.5.17"),
+            ("test", "2.0", "0.5.37"),
+            ("test", "1.1", "0.5.36"),
+        ]);
+        for (browser, expected) in [("0.5.35", "1.0"), ("0.5.36", "1.1"), ("0.5.37", "2.0")] {
+            let entries = index.available(&[], "windows", browser);
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].version, expected);
+        }
+    }
+
+    #[test]
     fn versions_are_compared_by_number() {
         for (newer, older) in [("1.10", "1.9"), ("1.0.1", "1.0"), ("2", "1.99"), ("v0.5.17", "0.5.16")] {
             assert!(is_newer(newer, older) && !is_newer(older, newer), "{newer} {older}");
@@ -281,6 +310,13 @@ mod tests {
         for entry in &index.addons {
             let bytes = fs::read(folder.join(&entry.file)).unwrap();
             assert_eq!(digest(&bytes), entry.sha256, "{}", entry.file);
+            if index
+                .addons
+                .iter()
+                .any(|other| other.id == entry.id && is_newer(&other.version, &entry.version))
+            {
+                continue;
+            }
             // Git peut changer les fins de ligne sous Windows.
             let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace("\r\n", "\n");
             for (name, content) in crate::install::read_zip(&bytes).unwrap() {
@@ -289,7 +325,7 @@ mod tests {
             }
         }
         for addon in crate::builtin::all() {
-            let entry = index.addons.iter().find(|entry| entry.id == addon.id()).expect("addon livré absent du catalogue");
+            let entry = index.usable("windows", "999.0").find(|entry| entry.id == addon.id()).expect("addon livré absent du catalogue");
             assert_eq!(entry.version, addon.manifest.version);
         }
     }

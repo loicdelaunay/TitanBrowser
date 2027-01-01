@@ -25,6 +25,7 @@ use super::site::{self, Fit};
 use super::{Secret, now_ms};
 
 /// Adresses et cartes bancaires, dans le même coffre.
+pub mod http;
 pub mod wallet;
 
 const FILE: &str = "passwords.db";

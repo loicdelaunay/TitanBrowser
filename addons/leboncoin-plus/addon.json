@@ -1,0 +1,50 @@
+{
+  "id": "leboncoin-plus",
+  "name": "Leboncoin+",
+  "description": "Suivez une recherche ouverte, repérez les nouvelles annonces et les baisses de prix.",
+  "author": "TitanFox",
+  "version": "1.1",
+  "min_titanfox": "0.5.38",
+  "follow": "page.js",
+  "tools": true,
+  "keep_active": true,
+  "pages": [
+    {
+      "matches": [
+        "https://www.leboncoin.fr/*"
+      ],
+      "run_at": "ready",
+      "js": [
+        "page.js"
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "id": "toggle",
+      "title": "Suivre ou arrêter cette recherche"
+    },
+    {
+      "id": "history",
+      "title": "Voir les prix de cette annonce"
+    }
+  ],
+  "settings": [
+    {
+      "key": "interval",
+      "label": "Actualisation de la recherche en secondes (0 pour désactiver)",
+      "type": "number",
+      "default": 0,
+      "min": 0,
+      "max": 3600
+    },
+    {
+      "key": "ceiling",
+      "label": "Prix maximal pour les alertes en euros (0 pour tous)",
+      "type": "number",
+      "default": 0,
+      "min": 0,
+      "max": 10000000
+    }
+  ]
+}

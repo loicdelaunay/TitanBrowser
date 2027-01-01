@@ -134,7 +134,7 @@ impl Browser {
         let Some(host) = self.index_of(id).and_then(|index| host_of(&self.tabs[index].url)) else { return };
         if self.add_user_filter(&format!("{host}##{selector}"), cx) {
             self.notice = Some(format!(
-                "Élément masqué sur {host}. Pour l'afficher de nouveau : Réglages › Bloqueur de publicités › Mes filtres."
+                "Élément masqué sur {host}. Pour l'afficher de nouveau : Réglages › Confidentialité › Bloqueur de publicités › Mes filtres."
             ));
         }
         cx.notify();

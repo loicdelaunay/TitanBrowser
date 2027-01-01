@@ -81,6 +81,15 @@ class PasswordTest {
         assertNotNull(passwords.fillScript(popup, popup.entries.single().id, page, false))
         // L'origine que donne la WebView décide, pas la page.
         assertEquals(PasswordEvent.Nothing, passwords.onMessage(1uL, "https://exemple.fr.pirate.test", page, focus, true, true))
+        // Site protégé (« htaccess ») : gardé à part, pour ce serveur et ce domaine seulement.
+        passwords.rememberHttpLogin(page, "Terrier", "renard", "secret", true)
+        assertEquals("renard", passwords.httpLogin("https://exemple.fr/autre", "Terrier")!!.username)
+        assertEquals(null, passwords.httpLogin(page, "Archives"))
+        assertEquals(null, passwords.httpLogin("http://exemple.fr/", "Terrier"))
+        assertEquals(listOf("https://exemple.fr"), passwords.httpLogins().map { it.server })
+        assertEquals(1, passwords.list("").logins.size)
+        passwords.rememberHttpLogin(page, "Terrier", "renard", "secret", false)
+        assertTrue(passwords.httpLogins().isEmpty())
         val lost = runCatching { Passwords(dir, LostGuard).list("") }.exceptionOrNull()
         assertTrue("$lost", (lost as CoreException.Failed).detail.contains("clé"))
     }

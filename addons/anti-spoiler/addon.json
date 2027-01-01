@@ -1,0 +1,40 @@
+{
+  "id": "anti-spoiler",
+  "name": "Anti-spoiler",
+  "description": "Floutez les publications, titres et images correspondant à vos mots. Cliquez pour révéler.",
+  "author": "TitanFox",
+  "version": "1.1",
+  "min_titanfox": "0.5.38",
+  "tools": true,
+  "pages": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "run_at": "ready",
+      "js": [
+        "page.js"
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "id": "pause",
+      "title": "Suspendre ou réactiver sur cet onglet"
+    }
+  ],
+  "settings": [
+    {
+      "key": "words",
+      "label": "Séries, jeux ou mots, séparés par des virgules",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "key": "images",
+      "label": "Inclure les légendes et textes alternatifs",
+      "type": "toggle",
+      "default": true
+    }
+  ]
+}

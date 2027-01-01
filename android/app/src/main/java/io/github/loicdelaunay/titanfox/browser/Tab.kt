@@ -56,6 +56,8 @@ class Tab internal constructor(
     /** Groupe d'onglets ([TabGroup.id]) ; null : hors groupe. */
     var groupId by mutableStateOf<Long?>(null)
     var lastActive: Long = System.currentTimeMillis()
+    /** Rang de son dernier affichage ; 0 : jamais affiché. */
+    var shownOrder = 0L
 
     /** Publicités et traqueurs bloqués sur la page affichée. */
     var blocked by mutableIntStateOf(0)

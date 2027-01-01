@@ -151,6 +151,22 @@ struct TabState {
     suggestion: Option<(String, u32, Secret)>,
 }
 
+/// Identifiants gardés pour un serveur protégé (« htaccess »).
+#[derive(Clone, uniffi::Record)]
+pub struct HttpLoginSecret {
+    pub username: String,
+    pub password: String,
+}
+
+/// Le même, pour la page de gestion : sans le mot de passe.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct HttpLoginRecord {
+    pub id: String,
+    pub server: String,
+    pub realm: String,
+    pub username: String,
+}
+
 /// Le gestionnaire : coffre du profil et connexions en cours, par onglet.
 #[derive(uniffi::Object)]
 pub struct Passwords {
@@ -320,6 +336,38 @@ impl Passwords {
 
     pub fn remove(&self, id: String) -> Result<()> {
         Ok(self.existing()?.context("coffre absent")?.remove(&id, now_ms())?)
+    }
+
+    /// Identifiants gardés pour le serveur de la page `url` et ce qu'il protège.
+    pub fn http_login(&self, url: String, realm: String) -> Result<Option<HttpLoginSecret>> {
+        let (Some(vault), Some(server)) = (self.existing()?, site::origin_of(&url)) else { return Ok(None) };
+        let login = vault.http_login(&server, &realm)?;
+        Ok(login.map(|login| HttpLoginSecret { username: login.username, password: login.password.expose().to_owned() }))
+    }
+
+    /// `remember` : garde ces identifiants ; sinon, oublie ceux d'avant.
+    pub fn remember_http_login(&self, url: String, realm: String, username: String, password: String, remember: bool) -> Result<()> {
+        let server = site::origin_of(&url).context("serveur inconnu")?;
+        let password = Secret::from(password);
+        if remember {
+            let vault = self.open(true)?.context("coffre absent")?;
+            vault.save_http_login(&server, &realm, &username, &password, now_ms())?;
+        } else if let Some(vault) = self.existing()?
+            && let Some(known) = vault.http_login(&server, &realm)?
+        {
+            vault.remove_http_login(&known.id)?;
+        }
+        Ok(())
+    }
+
+    pub fn http_logins(&self) -> Result<Vec<HttpLoginRecord>> {
+        let Some(vault) = self.existing()? else { return Ok(Vec::new()) };
+        let logins = vault.http_logins()?.into_iter();
+        Ok(logins.map(|login| HttpLoginRecord { id: login.id, server: login.server, realm: login.realm, username: login.username }).collect())
+    }
+
+    pub fn remove_http_login(&self, id: String) -> Result<()> {
+        Ok(self.existing()?.context("coffre absent")?.remove_http_login(&id)?)
     }
 
     /// Le site pourra de nouveau proposer d'enregistrer.

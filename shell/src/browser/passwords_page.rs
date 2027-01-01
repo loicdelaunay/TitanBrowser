@@ -36,6 +36,8 @@ const REVEAL_LIFE: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub(super) struct PageState {
+    /// Serveurs protégés : enregistrement, adresse, ce qu'ils protègent, identifiant.
+    servers: Vec<(String, String, String, String)>,
     inputs: Option<Inputs>,
     rows: Vec<Line>,
     never: Vec<String>,
@@ -146,7 +148,9 @@ impl Browser {
             return;
         }
         let result = read();
+        let servers = passwords::existing(&self.profile.data_dir).ok().flatten().and_then(|vault| vault.http_logins().ok());
         let page = &mut self.passwords.page;
+        page.servers = servers.unwrap_or_default().into_iter().map(|login| (login.id, login.server, login.realm, login.username)).collect();
         page.error = None;
         match result {
             Ok((logins, never, damaged)) => {
@@ -552,6 +556,7 @@ impl Browser {
             }
             body = body.child(list);
         }
+        body = body.children(self.render_protected_servers(&theme, cx));
         body = body.child(self.render_password_files(&theme, total, cx)).children(self.render_never_sites(&theme, cx));
         Self::passwords_layout(header, body)
     }
@@ -567,6 +572,47 @@ impl Browser {
                 .child(header)
                 .child(div().id("passwords-scroll").flex_1().min_h_0().overflow_y_scroll().child(body)),
         )
+    }
+
+    /// Sites protégés (« htaccess ») dont on se souvient.
+    fn render_protected_servers(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let servers = &self.passwords.page.servers;
+        if servers.is_empty() {
+            return None;
+        }
+        let mut list = card(theme).p(px(16.)).gap(px(8.)).child(div().title_small().text_color(theme.on_surface).child("Sites protégés par mot de passe")).child(
+            div()
+                .body_small()
+                .text_color(theme.on_surface_variant)
+                .child("Demandés par le serveur avant d'ouvrir la page (« htaccess »). En https, TitanFox s'y connecte seul. Propres à cet ordinateur."),
+        );
+        for (index, (id, server, realm, username)) in servers.iter().enumerate() {
+            let id = id.clone();
+            let detail = if realm.trim().is_empty() { username.clone() } else { format!("{username} · {realm}") };
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(icon(Icon::Lock, px(20.), theme.on_surface_variant))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().body_large().text_color(theme.on_surface).child(shown_site(server)))
+                            .child(div().truncate().body_medium().text_color(theme.on_surface_variant).child(detail)),
+                    )
+                    .child(text_button(("server-forget", index), "Oublier", theme.error).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if let Some(vault) = this.open_vault(cx) {
+                            match vault.remove_http_login(&id) {
+                                Ok(()) => this.passwords_changed(cx),
+                                Err(error) => this.password_message(true, format!("Non supprimé : {error:#}."), cx),
+                            }
+                        }
+                    }))),
+            );
+        }
+        Some(list)
     }
 
     fn render_vault_error(&self, theme: &Theme, error: String, cx: &mut Context<Self>) -> Div {

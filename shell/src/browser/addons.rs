@@ -14,7 +14,7 @@ use titanfox_addons::{Action, Addon, Context as AddonContext, Origin, Registry, 
 use titanfox_ipc::{SiteDarkMode, SiteDarkRule, ShellMsg, TabId};
 
 use super::overlay::{MenuEntry, MenuItem};
-use super::settings_page::{Block, Row};
+use super::settings_page::{Block, Row, Section};
 use super::{Browser, Mode};
 use crate::assets::Icon;
 use crate::settings::Settings;
@@ -56,6 +56,8 @@ const ADDON_REQUEST: u64 = u64::MAX;
 
 #[derive(Default)]
 pub(super) struct AddonsState {
+    pub live: super::live::Live,
+    pub hover: Option<gpui::Task<()>>,
     list: Vec<Addon>,
     /// Dossiers illisibles et la raison.
     errors: Vec<(String, String)>,
@@ -70,6 +72,7 @@ pub(super) struct AddonsState {
     /// Lecture du catalogue ou installation en cours.
     busy: bool,
     _poll: Option<gpui::Task<()>>,
+    status_expiry: Option<gpui::Task<()>>,
 }
 
 impl AddonsState {
@@ -138,6 +141,9 @@ impl Browser {
             private: self.is_private(),
         };
         let registry = Registry::new(&self.addons.list, &self.settings.settings.addons, context, self.addons.registry.as_deref());
+        for tab in &mut self.tabs {
+            tab.activities.retain(|s| registry.name(&s.addon).is_some());
+        }
         self.addons.registry = Some(Arc::new(registry));
         self.refresh_effective_settings();
     }
@@ -153,6 +159,10 @@ impl Browser {
         let filters = self.addon_filters();
         self.rebuild_addons();
         self.send_addons();
+        self.watch_workers(cx);
+        for index in 0..self.tabs.len() {
+            self.send_keep_awake(index);
+        }
         if filters != self.addon_filters() {
             self.send_adblock_settings();
         }
@@ -161,7 +171,7 @@ impl Browser {
         cx.notify();
     }
 
-    pub(super) fn send_addons(&self) {
+    pub(super) fn send_addons(&mut self) {
         let (mut scripts, live) = match &self.addons.registry {
             Some(registry) => (registry.scripts(), registry.live_script()),
             None => Default::default(),
@@ -170,6 +180,7 @@ impl Browser {
             scripts.insert(0, super::dev_log::page_script());
         }
         self.send(ShellMsg::SetAddons { scripts, live });
+        self.sync_workers();
     }
 
     /// Règles de blocage des addons actifs.
@@ -212,6 +223,29 @@ impl Browser {
             },
             Action::SaveSetting { addon, key, value } => self.set_addon_setting(addon, key, value, window, cx),
             Action::OpenTab(url) => self.open_url_in_new_tab(url, window, cx),
+            Action::Live { addon, card } => {
+                let alert = card.as_ref().is_some_and(|c| c.alert);
+                let text = card.as_ref().map(|c| c.label.clone()).unwrap_or_default();
+                if self.tabs[index].set_activity(addon, text, 0, card) {
+                    self.send_keep_awake(index);
+                    if alert && let Some(item) = self.tabs[index].activities.last() {
+                        self.flash_activity(item.changed, window, cx);
+                    }
+                    cx.notify();
+                }
+                if !self.tabs[index].activities.is_empty() && self.addons.status_expiry.is_none() {
+                    self.expire_addon_statuses(cx);
+                }
+            }
+            Action::Status { addon, text, step } => {
+                if self.tabs[index].update_activity(addon, text, step) {
+                    self.send_keep_awake(index);
+                    cx.notify();
+                }
+                if !self.tabs[index].activities.is_empty() && self.addons.status_expiry.is_none() {
+                    self.expire_addon_statuses(cx);
+                }
+            },
             Action::Toast(text) => {
                 self.notice = Some(text);
                 cx.notify();
@@ -219,6 +253,31 @@ impl Browser {
             Action::Media { addon, ask, reply } => self.on_addon_media(id, addon, ask, reply, window, cx),
             Action::Ignore => {},
         }
+    }
+
+    /// Si le script d'une page cesse de répondre, ne pas garder son état à l'écran.
+    fn expire_addon_statuses(&mut self, cx: &mut Context<Self>) {
+        self.addons.status_expiry = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(30)).await;
+                let keep = this.update(cx, |this, cx| {
+                    for index in 0..this.tabs.len() {
+                        if this.tabs[index].expire_activities() {
+                            this.send_keep_awake(index);
+                            cx.notify();
+                        }
+                    }
+                    if this.tabs.iter().any(|tab| !tab.activities.is_empty()) {
+                        return true;
+                    }
+                    this.addons.status_expiry = None;
+                    false
+                });
+                if !matches!(keep, Ok(true)) {
+                    break;
+                }
+            }
+        }));
     }
 
     pub(super) fn set_addon_setting(&mut self, addon: String, key: String, value: Value, window: &mut Window, cx: &mut Context<Self>) {
@@ -247,6 +306,30 @@ impl Browser {
                     item = item.shortcut(shortcut.replace("Shift", "Maj"));
                 }
                 item.into()
+            })
+            .collect()
+    }
+
+    /// Addons installés, pour le menu ⋮ : les actifs d'abord.
+    pub(super) fn addon_entries(&self) -> Vec<MenuEntry> {
+        let states = &self.settings.settings.addons;
+        let mut addons: Vec<(bool, &Addon)> = self
+            .addons
+            .list
+            .iter()
+            .map(|addon| (addon.enabled(states) && addon.manifest.supports(std::env::consts::OS), addon))
+            .collect();
+        addons.sort_by_key(|(on, addon)| (!*on, addon.manifest.name.to_lowercase()));
+        addons
+            .into_iter()
+            .map(|(on, addon)| {
+                let id = addon.id().to_owned();
+                let item = MenuItem::new(addon.manifest.name.clone(), move |this: &mut Self, window, cx| {
+                    this.addons.expanded = Some(id.clone());
+                    this.open_settings(Section::Addons, window, cx);
+                })
+                .icon(Icon::Extension);
+                if on { item } else { item.shortcut("Désactivé") }.into()
             })
             .collect()
     }

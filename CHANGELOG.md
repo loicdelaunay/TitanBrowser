@@ -3,6 +3,50 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.39 — 2027-01-02
+
+Les sites protégés par mot de passe (« htaccess ») ne vous redemandent plus rien, les réglages de l'ordinateur tiennent en dix entrées, et vous choisissez l'onglet affiché quand un autre se ferme.
+
+### Nouveautés
+- **Sites protégés par mot de passe** : cochez « Se souvenir de ces identifiants » et TitanFox s'y connecte seul la fois suivante. Sans https, il remplit la fenêtre et attend votre clic. Les identifiants sont chiffrés sur l'appareil, jamais gardés en navigation privée, et s'oublient depuis ⋮ › Mots de passe (Android : Réglages › Mots de passe). Sous Windows, la fenêtre de TitanFox remplace celle d'Edge.
+- **Après la fermeture d'un onglet** (Réglages › Onglets) : revenez au dernier onglet utilisé, à celui d'avant ou à celui d'après. Sur Android, le choix est dans Réglages.
+- **Réglages plus clairs** sur ordinateur : dix entrées au lieu de vingt, chacune avec ses pages. La recherche indique où se trouve chaque réglage.
+- **Menu ⋮ › Extensions et addons** : toutes vos extensions et tous vos addons y sont. Un clic ouvre l'extension, ou les réglages de l'addon.
+
+### Corrections
+- L'optimisation réseau a son icône et un interrupteur dans le menu ⋮, comme la barre de favoris.
+- Windows : les fichiers d'un site protégé par mot de passe se téléchargent.
+- Deux pages côte à côte : fermer celle qui est active donne la main à l'autre.
+
+## 0.5.38 — 2027-01-01
+
+Sur ordinateur, Gmail+ peut suivre plusieurs boîtes même après la fermeture des onglets Gmail. Une carte apparaît brièvement à l’arrivée d’un message. Survolez la capsule pour retrouver l’aperçu.
+
+### Addons
+- Dans **Réglages › Addons › Gmail+**, activez les comptes à suivre avec le moteur système. Masquez le contenu des messages si vous partagez votre écran.
+- Survolez la capsule et choisissez **Suivre sans onglet** pour une livraison, un prix, une recherche Leboncoin, une exécution GitHub Actions, des Drops Twitch ou une page surveillée. Vous pouvez fermer l’onglet. Le suivi s’arrête à la fermeture de la fenêtre.
+- Les 16 addons proposent des cartes adaptées à leur activité, avec notamment les courbes de prix, l’avancement des livraisons et la position de lecture.
+- Les créateurs d’addons peuvent déclarer des tâches de fond facultatives et dessiner des icônes et graphiques dans les cartes.
+
+## 0.5.37 — 2027-01-01
+
+Sur ordinateur, la capsule à droite de la barre d’adresse regroupe les activités des onglets ouverts dans la fenêtre. Survolez-la pour les voir, puis cliquez sur une activité pour retrouver son onglet.
+
+### Addons
+- **GitHub 2** ajoute les favoris, le tableau de bord, l’explorateur de fichiers et le téléchargement de dossiers publics. **Twitch 2** ajoute la mosaïque, le mini-lecteur, les alertes de direct et le suivi des drops.
+- Retrouvez **Suivi de colis**, **Amazon+**, **Leboncoin+**, **Gmail+**, **Netflix+** et **Anime+** dans Réglages › Addons.
+- Sur les autres sites aussi, surveillez une zone avec **Site Watcher**, un montant avec **Price Tracker** ou attendez un texte avec **Auto Refresh intelligent**. Gardez les onglets ouverts pendant la surveillance.
+- **Anti-spoiler** floute les publications associées aux mots choisis. **Custom Website** mémorise les éléments que vous déplacez ou masquez.
+
+## 0.5.36 — 2027-01-01
+
+Suivez votre commande Uber Eats à droite de la barre d’adresse pendant que vous consultez d’autres onglets. Un clic sur le suivi vous ramène à la commande.
+
+### Addons
+- Installez **Uber Eats** dans Réglages › Addons, puis gardez la page de suivi ouverte dans la même fenêtre. L’addon reconnaît les étapes affichées en français et en anglais.
+- Quatre segments indiquent la progression. Celui de l’étape en cours pulse. Dans une barre étroite, survolez les segments pour lire le détail.
+- Les créateurs d’addons peuvent afficher un état temporaire dans la barre d’outils sur ordinateur avec `titan.browser.status`.
+
 ## 0.5.35 — 2026-12-30
 
 Des profils séparés pour le travail et le personnel, la capture des pages, le DNS sécurisé, les vidéos dans une fenêtre flottante ; sur Mac, les notifications des sites et les certificats de votre box ou de votre NAS.

@@ -42,6 +42,8 @@ mod optimize;
 mod split;
 mod user_filters;
 mod windows_menu;
+mod activities;
+mod live;
 mod addons;
 mod blocked_windows;
 mod web_apps;
@@ -76,7 +78,7 @@ use crate::import;
 use crate::omnibox::{self, Destination, InternalPage};
 use crate::platform::{self, GpuPreference};
 use crate::profile::Profile;
-use crate::settings::{EngineKind, Settings, SettingsFile};
+use crate::settings::{AfterClose, EngineKind, Settings, SettingsFile};
 use crate::store::{Bookmark, CacheUsage, HistoryEntry, InstalledApp, SessionGroup, SessionTab, Store};
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::{BASELINE_SEED, ColorSource, Theme, ThemeMode, ThemeSpec};
@@ -330,6 +332,7 @@ enum TabContent {
 #[derive(Clone, Debug)]
 struct Tab {
     id: TabId,
+    activities: Vec<activities::Activity>,
     content: TabContent,
     url: String,
     title: String,
@@ -346,6 +349,8 @@ struct Tab {
     hibernated: bool,
     /// Dernière fois que l'onglet était affiché.
     last_active: Instant,
+    /// Rang de son dernier affichage (0 : jamais affiché dans cette fenêtre).
+    shown_order: u64,
     crashed: Option<String>,
     /// Certificat refusé, accepté par l'utilisateur : page non sécurisée.
     certificate_accepted: bool,
@@ -379,6 +384,7 @@ impl Tab {
     fn page(id: TabId, page: InternalPage) -> Self {
         Self {
             id,
+            activities: Vec::new(),
             content: TabContent::Page(page),
             url: page.url().into(),
             title: page.title().into(),
@@ -390,6 +396,7 @@ impl Tab {
             in_engine: false,
             hibernated: false,
             last_active: Instant::now(),
+            shown_order: 0,
             crashed: None,
             certificate_accepted: false,
             frozen: Frozen::No,
@@ -552,7 +559,8 @@ pub struct Browser {
     mcp_settings: mcp_settings::McpSettings,
     page_data: PageData,
     confirm_clear_history: bool,
-    settings_category: usize,
+    settings_section: settings_page::Section,
+    settings_scroll: gpui::ScrollHandle,
     /// Sections « Avancé » dépliées dans les réglages.
     expanded: HashSet<&'static str>,
     import: ImportState,
@@ -994,7 +1002,8 @@ impl Browser {
             mcp_settings,
             page_data: PageData::default(),
             confirm_clear_history: false,
-            settings_category: 0,
+            settings_section: Default::default(),
+            settings_scroll: gpui::ScrollHandle::new(),
             expanded: HashSet::new(),
             import: ImportState::default(),
             content_rect: Rc::default(),
@@ -1504,7 +1513,7 @@ impl Browser {
             // Une autre fenêtre devient la fenêtre principale.
             let next = others[0];
             cx.defer(move |cx| {
-                let _ = next.update(cx, |browser, _, _| browser.promote_to_main());
+                let _ = next.update(cx, |browser, _, cx| browser.promote_to_main(cx));
             });
         }
         true
@@ -1986,6 +1995,7 @@ impl Browser {
                 return;
             },
             EngineEvent::Exited(reason) => {
+                self.addons.live.jobs.clear();
                 log::error!("moteur arrêté : {reason}");
                 self.engine = None;
                 self.engine_task = None;
@@ -2026,6 +2036,7 @@ impl Browser {
                 }
                 self.send(ShellMsg::SetColorScheme { dark: Theme::get(cx).dark });
                 self.send_engine_options();
+                self.watch_workers(cx);
                 self.send_adblock_settings();
                 self.sent_notice_decisions = None;
                 self.send_notice_decisions();
@@ -2046,9 +2057,11 @@ impl Browser {
                 let Some(index) = self.index_of(id) else { return };
                 if self.tabs[index].url != url {
                     self.tabs[index].title.clear();
+                    self.tabs[index].activities.clear();
                 }
                 let host_changed = host_of(&self.tabs[index].url) != host_of(&url);
                 self.tabs[index].url = url.clone();
+                self.send_keep_awake(index);
                 if host_changed {
                     self.tabs[index].pwa_theme_color = None;
                     self.tabs[index].favicon_color = None;
@@ -2059,8 +2072,6 @@ impl Browser {
                     if cfg!(target_os = "macos") {
                         self.tabs[index].favicon = self.favicon_for(&url);
                     }
-                    // Site qu'un addon veut toujours éveillé (musique).
-                    self.send_keep_awake(index);
                     // Les demandes de l'ancien site n'ont plus lieu d'être.
                     self.drop_permission_prompts(id);
                     // Chaque site retrouve son zoom.
@@ -2105,6 +2116,8 @@ impl Browser {
                 if let Some(index) = self.index_of(id) {
                     self.tabs[index].loading = state != LoadState::Complete;
                     if state == LoadState::Started {
+                        self.tabs[index].activities.clear();
+                        self.send_keep_awake(index);
                         self.tabs[index].blocked_hosts.clear();
                         self.tabs[index].blocked_windows.clear();
                     }
@@ -2190,6 +2203,7 @@ impl Browser {
             EngineMsg::AddonMessage { id, body } => self.on_addon_message(id, &body, window, cx),
             EngineMsg::TranslateMessage { id, body } => return self.on_translate_message(id, &body, cx),
             EngineMsg::TranslatorReply { body } => return self.on_translator_reply(&body, cx),
+            EngineMsg::AddonCard { worker, body } => return self.worker_card(&worker, &body, window, cx),
             EngineMsg::WindowBlocked { id, url, .. } => self.on_window_blocked(id, url, cx),
             EngineMsg::AdblockStatus { enabled, rules } => {
                 self.adblock_rules = enabled.then_some(rules);
@@ -2256,6 +2270,7 @@ impl Browser {
             EngineMsg::Dialog { id, kind, message, default } => {
                 self.show_page_dialog(id, kind, message, default, window, cx);
             },
+            EngineMsg::Login { id, challenge } => self.on_login_challenge(id, challenge, window, cx),
             EngineMsg::FilePicker { multiple, directory, .. } => self.pick_files(multiple, directory, cx),
             EngineMsg::HideControl { .. } => {
                 // La page a retiré sa commande : on ferme sans répondre.
@@ -3111,9 +3126,11 @@ impl Browser {
 
     /// Promeut une fenêtre secondaire en fenêtre principale quand l'ancienne principale
     /// se ferme après transfert de son dernier onglet.
-    pub(super) fn promote_to_main(&mut self) {
+    pub(super) fn promote_to_main(&mut self, cx: &mut Context<Self>) {
         if self.mode == Mode::Window {
             self.mode = Mode::Main;
+            self.sync_workers();
+            self.watch_workers(cx);
             self.save_session(true);
         }
     }
@@ -3169,7 +3186,7 @@ impl Browser {
                 let drop = Some(target.compute_external_drop(local_px, target_window.scale_factor()));
                 target.accept_transfer(transfer, drop, target_window, cx);
                 if emptying && was_main {
-                    target.promote_to_main();
+                    target.promote_to_main(cx);
                 }
             });
             if emptying {
@@ -3323,7 +3340,8 @@ impl Browser {
             self.activate(beside, window, cx);
         }
         let active_id = self.tabs.get(self.active).map(|t| t.id);
-        let old_active = self.active;
+        // Place de l'onglet actif parmi ceux qui restent.
+        let place = self.tabs.iter().take(self.active).filter(|tab| !id_set.contains(&tab.id)).count();
         let mut remaining = Vec::with_capacity(self.tabs.len());
         for tab in std::mem::take(&mut self.tabs) {
             if id_set.contains(&tab.id) {
@@ -3359,7 +3377,7 @@ impl Browser {
             self.save_session(true);
             cx.notify();
         } else {
-            self.active = old_active.min(self.tabs.len() - 1);
+            self.active = self.tab_after_close(place);
             self.activate(self.active, window, cx);
             self.save_session(true);
         }
@@ -3453,6 +3471,7 @@ impl Browser {
         }
         self.active = index;
         self.tabs[index].last_active = Instant::now();
+        self.tabs[index].shown_order = self.tabs.iter().map(|tab| tab.shown_order).max().unwrap_or(0) + 1;
         self.confirm_clear_history = false;
         self.leave_passwords_page(cx);
         self.close_password_popup(cx);
@@ -3510,6 +3529,13 @@ impl Browser {
         }
     }
 
+    /// Onglet à afficher quand celui qui était à la place `index` vient de
+    /// partir (il n'est plus dans la liste, qui n'est pas vide).
+    fn tab_after_close(&self, index: usize) -> usize {
+        let shown: Vec<u64> = self.tabs.iter().map(|tab| tab.shown_order).collect();
+        after_close(self.settings().after_close, index, &shown)
+    }
+
     fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index >= self.tabs.len() {
             return;
@@ -3522,6 +3548,8 @@ impl Browser {
             window.remove_window();
             return;
         }
+        // Deux pages côte à côte : celle qui reste prend la main.
+        let beside = self.beside_index().filter(|_| index == self.active).map(|beside| self.tabs[beside].id);
         let tab = self.tabs.remove(index);
         self.drop_permission_prompts(tab.id);
         self.selected_tabs.remove(&tab.id);
@@ -3545,7 +3573,7 @@ impl Browser {
             self.active = 0;
             self.activate(0, window, cx);
         } else if index == self.active {
-            self.active = index.min(self.tabs.len() - 1);
+            self.active = beside.and_then(|id| self.index_of(id)).unwrap_or_else(|| self.tab_after_close(index));
             self.activate(self.active, window, cx);
         } else {
             if index < self.active {
@@ -3592,6 +3620,7 @@ impl Browser {
                 tab.crashed = None;
                 tab.loading = true;
                 tab.title.clear();
+                tab.activities.clear();
                 // Affichée tout de suite ; le moteur confirmera l'adresse
                 // réelle (redirections) par UrlChanged.
                 tab.url = url.clone();
@@ -3599,6 +3628,7 @@ impl Browser {
                     let id = tab.id;
                     // L'adresse est déjà à jour : UrlChanged ne verra pas le
                     // changement de site, le zoom du site est appliqué ici.
+                    self.send_keep_awake(index);
                     let zoom = self.zoom_for_url(&url);
                     self.apply_zoom(index, zoom, false);
                     self.send(ShellMsg::Navigate { id, url });
@@ -3982,8 +4012,34 @@ impl Render for Browser {
     }
 }
 
+/// Voir [`Browser::tab_after_close`] ; `shown` : rang du dernier affichage de
+/// chaque onglet restant, 0 pour ceux jamais affichés.
+fn after_close(choice: AfterClose, index: usize, shown: &[u64]) -> usize {
+    let right = index.min(shown.len() - 1);
+    match choice {
+        AfterClose::Right => right,
+        AfterClose::Left => index.saturating_sub(1),
+        AfterClose::LastUsed => (0..shown.len()).max_by_key(|at| shown[*at]).filter(|at| shown[*at] > 0).unwrap_or(right),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn closing_a_tab_shows_the_chosen_one() {
+        use super::{AfterClose, after_close};
+        // Il reste quatre onglets ; celui fermé était entre le 2e et le 3e.
+        let shown = [3, 9, 0, 5];
+        assert_eq!(after_close(AfterClose::Right, 2, &shown), 2);
+        assert_eq!(after_close(AfterClose::Left, 2, &shown), 1);
+        assert_eq!(after_close(AfterClose::LastUsed, 2, &shown), 1);
+        // Aux deux bouts de la barre.
+        assert_eq!(after_close(AfterClose::Right, 4, &shown), 3);
+        assert_eq!(after_close(AfterClose::Left, 0, &shown), 0);
+        // Après un démarrage, rien n'a encore été regardé.
+        assert_eq!(after_close(AfterClose::LastUsed, 1, &[0, 0, 0]), 1);
+    }
+
     #[test]
     fn a_frozen_page_is_shown_then_waited_for() {
         use super::{FROZEN_REMINDER, Frozen, Instant};

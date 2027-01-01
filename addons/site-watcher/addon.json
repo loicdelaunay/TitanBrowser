@@ -1,0 +1,48 @@
+{
+  "id": "site-watcher",
+  "name": "Site Watcher",
+  "description": "Sélectionnez une zone et recevez une alerte quand son texte, ses liens ou ses images changent.",
+  "author": "TitanFox",
+  "version": "1.1",
+  "min_titanfox": "0.5.38",
+  "follow": "page.js",
+  "tools": true,
+  "keep_active": true,
+  "pages": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "run_at": "ready",
+      "js": [
+        "page.js"
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "id": "select",
+      "title": "Surveiller une zone"
+    },
+    {
+      "id": "stop",
+      "title": "Arrêter le suivi de cette page"
+    }
+  ],
+  "settings": [
+    {
+      "key": "interval",
+      "label": "Intervalle de vérification (secondes)",
+      "type": "number",
+      "default": 30,
+      "min": 10,
+      "max": 3600
+    },
+    {
+      "key": "remote",
+      "label": "Relire la page sur le serveur (HTML statique)",
+      "type": "toggle",
+      "default": false
+    }
+  ]
+}

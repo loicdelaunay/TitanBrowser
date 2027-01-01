@@ -1,0 +1,36 @@
+{
+  "id": "price-tracker",
+  "name": "Price Tracker",
+  "description": "Pointez le prix d’un produit pour suivre son évolution, comparer et définir un seuil d’alerte.",
+  "author": "TitanFox",
+  "version": "1.1",
+  "min_titanfox": "0.5.38",
+  "follow": "page.js",
+  "tools": true,
+  "keep_active": true,
+  "pages": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "run_at": "ready",
+      "js": [
+        "page.js"
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "id": "track",
+      "title": "Sélectionner un prix"
+    },
+    {
+      "id": "history",
+      "title": "Prix et historique"
+    },
+    {
+      "id": "stop",
+      "title": "Arrêter le suivi du prix"
+    }
+  ]
+}

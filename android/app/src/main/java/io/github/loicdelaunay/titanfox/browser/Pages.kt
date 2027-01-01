@@ -1,5 +1,6 @@
 package io.github.loicdelaunay.titanfox.browser
 
+import uniffi.titanfox_core_ffi.HttpLoginSecret
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.DownloadManager
@@ -586,17 +587,33 @@ internal class PageClient(private val tab: Tab, private val browser: Browser) : 
             handler.cancel()
             return
         }
-        browser.askLogin(
-            LoginPrompt(
-                tab = tab.id,
-                server = address.authority?.substringAfterLast('@') ?: host,
-                realm = realm.orEmpty().trim().take(200),
-                refused = !handler.useHttpAuthUsernamePassword(),
-                secure = address.scheme == "https",
-                onResult = { user, password -> handler.proceed(user, password) },
-                onCancel = { handler.cancel() },
-            ),
-        )
+        val (asked, name) = page to realm.orEmpty()
+        val refused = !handler.useHttpAuthUsernamePassword()
+        val secure = address.scheme == "https"
+        val manager = browser.passwords
+        fun ask(saved: HttpLoginSecret?) {
+            // Le temps de lire le coffre, l'onglet a pu partir ailleurs.
+            if (tab.webView !== view || page != asked) return handler.cancel()
+            // Seul sans clic : en https, et jamais en navigation privée.
+            if (saved != null && !refused && secure && !tab.incognito) return handler.proceed(saved.username, saved.password)
+            browser.askLogin(
+                LoginPrompt(
+                    tab = tab.id,
+                    server = address.authority?.substringAfterLast('@') ?: host,
+                    realm = name.trim().take(200),
+                    refused = refused,
+                    secure = secure,
+                    saved = saved,
+                    canRemember = manager != null && !tab.incognito,
+                    onResult = { user, password, remember ->
+                        if (!tab.incognito) manager?.rememberServer(asked, name, user, password, remember, known = saved != null)
+                        handler.proceed(user, password)
+                    },
+                    onCancel = { handler.cancel() },
+                ),
+            )
+        }
+        if (manager == null) ask(null) else manager.serverLogin(asked, name, ::ask)
     }
 
     override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {

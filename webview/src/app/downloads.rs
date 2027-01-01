@@ -132,7 +132,7 @@ impl Shared {
         let ticket = self.downloads.next_ticket.get() + 1;
         self.downloads.next_ticket.set(ticket);
         let size = total(&operation);
-        let engine_only = self.downloads.engine_only(&url);
+        let engine_only = self.downloads.engine_only(&url) || self.logins.is_protected(&url);
         self.downloads.waiting.borrow_mut().insert(ticket, Waiting { args: args.clone(), deferral, operation });
         let filename = Path::new(&path).file_name().map(|name| name.to_string_lossy().into_owned());
         let (shared, address) = (self.clone(), url.clone());

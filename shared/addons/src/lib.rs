@@ -11,6 +11,7 @@ mod builtin;
 pub mod catalogue;
 mod host;
 mod install;
+pub mod live;
 pub mod manifest;
 mod pattern;
 pub mod userscript;
@@ -69,7 +70,8 @@ impl Addon {
     fn new(manifest: &str, origin: Origin, folder: Option<PathBuf>, read: impl Fn(&str) -> Result<String>) -> Result<Self> {
         let manifest = Manifest::parse(manifest)?;
         let mut files = HashMap::new();
-        for name in manifest.pages.iter().flat_map(|page| page.js.iter().chain(&page.css)) {
+        for name in manifest.pages.iter().flat_map(|page| page.js.iter().chain(&page.css))
+            .chain(manifest.background.iter().map(|job| &job.js)).chain(manifest.follow.iter()) {
             if !files.contains_key(name) {
                 files.insert(name.clone(), read(name).with_context(|| format!("fichier {name}"))?);
             }
@@ -276,6 +278,7 @@ impl Registry {
         let settings: Vec<Value> = manifest
             .settings
             .iter()
+            .filter(|s| !s.native_only && !manifest.background.iter().any(|job| job.when == s.key))
             .map(|setting| {
                 json!({
                     "key": setting.key, "type": setting.kind.name(), "label": setting.label, "description": setting.description,
@@ -299,7 +302,10 @@ impl Registry {
             .map(|page| page.js.iter().map(|name| enclose(&active.label, text(name))).collect::<Vec<_>>().join(",\n"))
             .map(|functions| format!("[{functions}]"))
             .collect();
-        format!("(() => {{\n{RUNTIME}\ntitanfoxAddon({}, [{}]);\n}})();", js(&data), code.join(",\n"))
+        let tools = if manifest.tools {
+            include_str!("../assets/tools.js").replace("/* ISLAND */",include_str!("../assets/island.js"))
+        } else { "null".to_owned() };
+        format!("(() => {{\n{RUNTIME}\ntitanfoxAddon({}, [{}], {tools});\n}})();", js(&data), code.join(",\n"))
     }
 
     /// Script qui transmet les réglages aux pages déjà ouvertes.
@@ -366,6 +372,10 @@ impl Registry {
         self.site_options().any(|site| site.keep_awake && site.matches.iter().any(|text| pattern::matches(text, url)))
     }
 
+    pub fn keeps_active(&self, id: &str) -> bool {
+        self.find(id).is_some_and(|active| active.addon.manifest.keep_active)
+    }
+
     /// Domaines où les addons décident du mode sombre de TitanFox.
     pub fn dark_mode_sites(&self) -> Vec<(String, bool)> {
         self.site_options()
@@ -424,6 +434,26 @@ mod tests {
         assert!(Registry::new(&addons, &States::new(), context(true), None).filters().is_empty());
         let android = Context { platform: "android".into(), ..Context::default() };
         assert!(Registry::new(&addons, &States::new(), android, None).scripts().is_empty());
+    }
+
+    #[test]
+    fn tools_and_activity_sleep_protection_are_opt_in() {
+        let addons = [
+            addon(json!({ "id":"veille", "name":"Test", "version":"1", "tools":true, "keep_active":true,
+                "pages":[{ "matches":["<all_urls>"] }] }), &[]),
+            addon(json!({ "id":"simple", "name":"Test", "version":"1",
+                "pages":[{ "matches":["<all_urls>"] }] }), &[]),
+        ];
+        let registry = Registry::new(&addons, &States::new(), context(false), None);
+        assert!(registry.keeps_active("veille"));
+        assert!(!registry.keeps_active("simple"));
+        assert!(!registry.keeps_active("absent"));
+        let scripts = registry.scripts();
+        assert!(scripts[0].contains("function tools(titan)"));
+        assert!(!scripts[1].contains("function tools(titan)"));
+        let private = Registry::new(&addons, &States::new(), context(true), None);
+        assert!(private.scripts().is_empty());
+        assert!(!private.keeps_active("veille"));
     }
 
     #[test]

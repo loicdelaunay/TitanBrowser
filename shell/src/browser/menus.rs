@@ -7,10 +7,11 @@ use titanfox_ipc::{PageAction, PageMenuEntry, ShellMsg, Shortcut, TabId};
 use super::bookmarks_bar::{BarItem, Slot};
 use super::page_capture::Shot;
 use super::overlay::{MenuEntry, MenuItem, OverlayKind, Submenu};
+use super::settings_page::Section;
 use super::{Browser, Mode, TabContent, UpdateStatus, host_of, is_web_url};
 use crate::assets::Icon;
 use crate::omnibox::InternalPage;
-use crate::settings::BarVisibility;
+use crate::settings::{BarVisibility, EngineKind};
 use crate::theme::{Theme, ThemeMode, Typography, ic, shape, sp};
 use crate::ui::{icon, icon_button, switch, text_button};
 
@@ -60,7 +61,7 @@ impl Browser {
             Submenu::View => self.view_submenu(),
             Submenu::Profiles => self.profiles_submenu(),
         };
-        entries.push(MenuEntry::Separator);
+        // Détachée de la liste : toujours visible, même si elle défile.
         entries.push(
             MenuItem::new(submenu_title(submenu), |this, _, cx| this.show_submenu(None, cx)).icon(Icon::ArrowBack).back().into(),
         );
@@ -202,7 +203,8 @@ impl Browser {
                 .keys(self.key_label(Shortcut::ShowBookmarks))
                 .into(),
             MenuItem::new("Barre de favoris", |this, _, cx| this.toggle_bookmarks_bar(cx))
-                .checked(bar_shown)
+                .icon(Icon::StarFill)
+                .toggled(bar_shown)
                 .keys(self.key_label(Shortcut::ToggleBookmarksBar))
                 .into(),
             MenuItem::new("Importer des marque-pages…", |this, window, cx| {
@@ -226,18 +228,48 @@ impl Browser {
         ]
     }
 
+    /// Extensions et addons installés : un clic ouvre l'extension, ou les
+    /// réglages de l'addon.
     fn extensions_submenu(&self) -> Vec<MenuEntry> {
-        let mut entries: Vec<MenuEntry> = vec![
-            MenuItem::new("Toutes les extensions", |this, window, cx| this.show_page(InternalPage::Extensions, window, cx))
-                .icon(Icon::Extension)
-                .into(),
-        ];
+        let mut entries: Vec<MenuEntry> = Vec::new();
         // Commandes des addons sur la page affichée.
-        let addons = self.addon_menu();
-        if !addons.is_empty() {
+        let commands = self.addon_menu();
+        if !commands.is_empty() {
+            entries.push(MenuEntry::Header("Sur cette page".into()));
+            entries.extend(commands);
             entries.push(MenuEntry::Separator);
-            entries.extend(addons);
         }
+        entries.push(MenuEntry::Header("Extensions".into()));
+        let usable = self.settings().webview_extensions && self.settings().engine == EngineKind::System;
+        for extension in &self.extensions.list {
+            let (id, on) = (extension.id.clone(), extension.enabled && usable);
+            let image = extension.icon_png.as_deref().and_then(crate::ui::png_image);
+            let item = MenuItem::new(extension.name.clone(), move |this, window, cx| {
+                if on {
+                    let right = window.viewport_size().width - sp(8.);
+                    this.trigger_extension(&id, right, false, window, cx);
+                } else {
+                    this.show_page(InternalPage::Extensions, window, cx);
+                }
+            })
+            .icon(Icon::Extension)
+            .image(image);
+            entries.push(if on { item } else { item.shortcut("Désactivée") }.into());
+        }
+        if self.extensions.list.is_empty() {
+            entries.push(MenuItem::new("Aucune extension installée", |_, _, _| {}).enabled(false).into());
+        }
+        entries.push(
+            MenuItem::new("Gérer les extensions", |this, window, cx| this.show_page(InternalPage::Extensions, window, cx))
+                .icon(Icon::Settings)
+                .into(),
+        );
+        entries.push(MenuEntry::Separator);
+        entries.push(MenuEntry::Header("Addons".into()));
+        entries.extend(self.addon_entries());
+        entries.push(
+            MenuItem::new("Gérer les addons", |this, window, cx| this.open_settings(Section::Addons, window, cx)).icon(Icon::Settings).into(),
+        );
         entries
     }
 
@@ -277,7 +309,7 @@ impl Browser {
         ];
         if super::edge::supported() && !self.is_app() {
             entries.push(
-                MenuItem::new("Bord à bord", |this, _, cx| this.toggle_edge(cx)).checked(self.edge_wanted()).keys(self.key_label(Shortcut::EdgeToEdge)).into(),
+                MenuItem::new("Bord à bord", |this, _, cx| this.toggle_edge(cx)).icon(Icon::SelectWindow).toggled(self.edge_wanted()).keys(self.key_label(Shortcut::EdgeToEdge)).into(),
             );
         }
         entries.push(
@@ -687,8 +719,7 @@ impl Browser {
                 .into(),
             MenuEntry::Separator,
             MenuItem::new("Réglages de la barre", |this, window, cx| {
-                this.settings_category = super::settings_page::BOOKMARKS_CATEGORY;
-                this.show_page(InternalPage::Settings, window, cx);
+                this.open_settings(Section::Bookmarks, window, cx);
             })
             .icon(Icon::Settings)
             .into(),
@@ -1186,8 +1217,7 @@ impl Browser {
                 .child(div().body_small().text_color(theme.on_surface_variant).child(lists_label))
                 .child(text_button("adblock-panel-settings", "Réglages", theme.primary).on_click(cx.listener(|this, _, window, cx| {
                     this.close_overlay(cx);
-                    this.settings_category = super::settings_page::PRIVACY_CATEGORY;
-                    this.show_page(InternalPage::Settings, window, cx);
+                    this.open_settings(Section::Blocker, window, cx);
                 }))),
         )
     }

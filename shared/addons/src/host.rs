@@ -32,6 +32,9 @@ pub enum Action {
     SaveSetting { addon: String, key: String, value: Value },
     OpenTab(String),
     Toast(String),
+    /// État temporaire dans la barre d'outils. Texte vide pour le retirer.
+    Status { addon: String, text: String, step: u8 },
+    Live { addon: String, card: Option<Box<crate::live::Card>> },
     /// Vidéos des sites (`titan.media`) : le navigateur répond avec [`Reply::script`].
     /// `addon` : celui qui demande.
     Media { addon: String, ask: MediaAsk, reply: Reply },
@@ -125,7 +128,9 @@ impl Registry {
             "set" => reply(storage.set(&message.a, &message.key, message.value).map(|()| Value::Null)),
             "setting" => {
                 let known = manifest.settings.iter().find(|setting| setting.key == message.key);
-                if message.key == SESSION_ALWAYS && message.value != Value::Bool(false) {
+                if manifest.background.iter().any(|job| job.when == message.key)
+                    || known.is_some_and(|s| s.native_only)
+                    || (message.key == SESSION_ALWAYS && message.value != Value::Bool(false)) {
                     return Action::Ignore;
                 }
                 match known.and_then(|setting| setting.accept(&message.value)) {
@@ -144,6 +149,17 @@ impl Registry {
             })),
             "tab" if message.url.starts_with("https://") || message.url.starts_with("http://") => Action::OpenTab(message.url),
             "toast" => Action::Toast(message.text.chars().take(200).collect()),
+            "live" if !self.context.app && self.context.platform != "android" && !self.context.private => {
+                let Ok(card) = crate::live::parse(message.value, page_url) else { return Action::Ignore };
+                Action::Live { addon: message.a, card }
+            }
+            "status" if !self.context.app && self.context.platform != "android" => {
+                let Some(step @ 0..=4) = message.value.as_u64() else { return Action::Ignore };
+                let text: String = message.text.chars()
+                    .filter(|c| c.is_alphanumeric() || " .,:’'-–·/%€£$".contains(*c))
+                    .take(32).collect();
+                Action::Status { addon: message.a, text: text.trim().to_owned(), step: step as u8 }
+            },
             "media_status" | "media_info" | "media_download" => {
                 if !manifest.permissions.contains(&Permission::Media) {
                     return reply(Err(anyhow::anyhow!("« permissions » de addon.json ne contient pas « media »")));
@@ -334,6 +350,28 @@ mod tests {
         storage.clear("essai");
         assert_eq!(Storage::new(&dir).get("essai", "k"), Value::Null);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_page_cannot_grant_background_or_reveal_messages() {
+        let addon = Addon::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../addons/gmail-plus")).unwrap();
+        let registry = Registry::new(&[addon], &States::new(), Context { platform:"windows".into(), app:false, private:false }, None);
+        let storage = Storage::new(&std::env::temp_dir());
+        for key in ["account0","account1","account2","details"] {
+            let body = message(&registry, json!({"a":"gmail-plus","m":"setting","key":key,"value":true}));
+            assert!(matches!(registry.handle("https://mail.google.com/", &body, &storage), Action::Ignore));
+        }
+    }
+
+    #[test]
+    fn toolbar_status_is_scoped_and_bounded() {
+        let (registry, storage, _) = setup(false);
+        let body = message(&registry, json!({"m":"status","text":"En\nroute 🚲","value":2}));
+        assert!(matches!(registry.handle("https://a.fr/", &body, &storage),
+            Action::Status { addon, text, step: 2 } if addon == "essai" && text == "Enroute"));
+        assert!(matches!(registry.handle("https://b.fr/", &body, &storage), Action::Ignore));
+        let invalid = message(&registry, json!({"m":"status","text":"test","value":5}));
+        assert!(matches!(registry.handle("https://a.fr/", &invalid, &storage), Action::Ignore));
     }
 
     #[test]

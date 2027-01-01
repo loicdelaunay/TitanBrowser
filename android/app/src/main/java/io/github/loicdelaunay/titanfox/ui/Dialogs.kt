@@ -5,15 +5,21 @@ import android.content.ClipboardManager
 import android.content.Intent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
+import androidx.compose.material3.Checkbox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -131,9 +137,11 @@ fun Dialogs(model: AppModel, ui: UiState) {
 
 /** Identifiant et mot de passe demandés par un site protégé (« htaccess »). */
 @Composable
-fun LoginDialog(prompt: LoginPrompt, onAnswer: (String, String) -> Unit, onCancel: () -> Unit) {
-    var user by remember(prompt) { mutableStateOf("") }
-    var password by remember(prompt) { mutableStateOf("") }
+fun LoginDialog(prompt: LoginPrompt, onAnswer: (String, String, Boolean) -> Unit, onCancel: () -> Unit) {
+    var user by remember(prompt) { mutableStateOf(prompt.saved?.username.orEmpty()) }
+    // Refusé : le mot de passe est à retaper.
+    var password by remember(prompt) { mutableStateOf(prompt.saved?.password?.takeIf { !prompt.refused }.orEmpty()) }
+    var keep by remember(prompt) { mutableStateOf(prompt.saved != null) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(prompt) { focus.requestFocus() }
     AlertDialog(
@@ -152,11 +160,17 @@ fun LoginDialog(prompt: LoginPrompt, onAnswer: (String, String) -> Unit, onCance
                     password, { password = it }, Modifier.fillMaxWidth(), label = { Text("Mot de passe") }, singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Go),
-                    keyboardActions = KeyboardActions(onGo = { onAnswer(user, password) }),
+                    keyboardActions = KeyboardActions(onGo = { onAnswer(user, password, keep) }),
                 )
+                if (prompt.canRemember) {
+                    Row(Modifier.fillMaxWidth().toggleable(keep, role = Role.Checkbox) { keep = it }, verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(keep, onCheckedChange = null, Modifier.padding(vertical = 12.dp).padding(end = 12.dp))
+                        Text("Se souvenir de ces identifiants")
+                    }
+                }
             }
         },
-        confirmButton = { TextButton(onClick = { onAnswer(user, password) }) { Text("Se connecter") } },
+        confirmButton = { TextButton(onClick = { onAnswer(user, password, keep) }) { Text("Se connecter") } },
         dismissButton = { TextButton(onClick = onCancel) { Text("Annuler") } },
     )
 }

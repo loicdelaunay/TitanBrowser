@@ -120,6 +120,21 @@ class TabGroupSessionTest {
     }
 
     @Test
+    fun closing_a_tab_shows_the_chosen_one() {
+        fun shown(choice: AfterClose): String? {
+            val browser = io.github.loicdelaunay.titanfox.browser.Browser({ AppSettings(afterClose = choice) }, NoStorage)
+            val (a, _, c, d) = listOf("a", "b", "c", "d").map { browser.newTab("https://$it.fr/", title = it, select = false) }
+            listOf(d, a, c).forEach(browser::select)
+            browser.close(c)
+            return browser.active?.title
+        }
+        assertEquals("d", shown(AfterClose.AUTO))
+        assertEquals("d", shown(AfterClose.RIGHT))
+        assertEquals("b", shown(AfterClose.LEFT))
+        assertEquals("a", shown(AfterClose.LAST_USED))
+    }
+
+    @Test
     fun tab_groups_survive_a_restart() {
         val dir = Files.createTempDirectory("titanfox-groups").toFile()
         val first = io.github.loicdelaunay.titanfox.browser.Browser({ AppSettings() }, NoStorage)

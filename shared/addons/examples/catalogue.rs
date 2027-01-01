@@ -20,7 +20,14 @@ fn main() -> Result<()> {
     let mut sources: Vec<PathBuf> =
         fs::read_dir(&root)?.flatten().map(|entry| entry.path()).filter(|path| path.join("addon.json").is_file()).collect();
     sources.sort();
-    let mut entries = Vec::new();
+    // Garder les anciennes versions en premier pour les clients Android qui
+    // installent la première entrée par identifiant après filtrage de la liste.
+    let mut entries: Vec<Entry> = serde_json::from_slice(&fs::read(folder.join("compat.json"))?)?;
+    for entry in &entries {
+        if digest(&fs::read(folder.join(&entry.file))?) != entry.sha256 {
+            bail!("Archive de compatibilité modifiée : {}", entry.file);
+        }
+    }
     for source in sources {
         let addon = Addon::read(&source)?;
         let manifest = &addon.manifest;

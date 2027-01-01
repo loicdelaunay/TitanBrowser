@@ -30,6 +30,19 @@ pub enum TabHover {
     Tooltip,
 }
 
+/// Onglet affiché quand celui qu'on regarde se ferme.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AfterClose {
+    /// Le dernier regardé.
+    LastUsed,
+    /// Celui d'avant (à gauche, ou au-dessus).
+    Left,
+    /// Celui d'après (à droite, ou au-dessous).
+    #[default]
+    Right,
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TabLayout {
@@ -512,6 +525,7 @@ pub struct Settings {
     pub tab_hover_resources: bool,
     /// Croix de fermeture seulement au survol : le titre prend toute la largeur.
     pub tab_close_on_hover: bool,
+    pub after_close: AfterClose,
     /// Navigateur annoncé aux sites (agent utilisateur et indices client).
     pub user_agent: titanfox_ipc::UserAgentPreset,
     /// Agent utilisateur complet du préréglage « Personnalisé ».
@@ -683,6 +697,7 @@ impl Default for Settings {
             tab_hover_preview: true,
             tab_hover_resources: true,
             tab_close_on_hover: false,
+            after_close: AfterClose::default(),
             user_agent: DEFAULT_USER_AGENT,
             custom_user_agent: String::new(),
             user_agent_reviewed: false,

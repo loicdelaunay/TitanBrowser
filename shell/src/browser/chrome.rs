@@ -301,8 +301,9 @@ impl Browser {
             layers.extend(self.render_permission_prompt(window, cx));
         }
         layers.extend(self.render_overlay(window, cx));
+        layers.extend(self.render_live_notice(window, cx));
         layers.extend(self.render_hover_card(window, cx));
-        layers.extend(self.render_page_dialog(cx).map(IntoElement::into_any_element));
+        layers.extend(self.render_page_dialog(window, cx).map(IntoElement::into_any_element));
         layers.extend(self.render_rename_bookmark_dialog(cx).map(IntoElement::into_any_element));
         layers.extend(self.render_media_session_dialog(cx).map(IntoElement::into_any_element));
         layers.extend(self.render_install_dialog(window, cx).map(IntoElement::into_any_element));
@@ -1500,9 +1501,12 @@ impl Browser {
         let theme = Theme::get(cx);
         let vertical = self.settings().tab_layout == TabLayout::Vertical;
         let is_title_bar = merged.is_none() && vertical;
+        let width = merged.unwrap_or(window.viewport_size().width);
+        let status = self.render_addon_status(width, cx);
         let optional = merged.map_or(4, |width| {
             // Onglets sur le côté : deux boutons de plus, au début de la barre.
-            optional_buttons(width / sp(1.), self.settings().pinned_extensions.len() + if vertical { 2 } else { 0 }, if self.edge.shown { 290. } else { 230. })
+            let reserved = if status.is_none() { 0. } else if width >= sp(820.) { 304. } else { 104. };
+            optional_buttons(width / sp(1.) - reserved, self.settings().pinned_extensions.len() + if vertical { 2 } else { 0 }, if self.edge.shown { 290. } else { 230. })
         });
         let hidden = 4 - optional;
         self.toolbar_hidden.set(hidden);
@@ -1640,6 +1644,7 @@ impl Browser {
             .children((optional >= 2).then_some(home_btn))
             .children((optional >= 1).then_some(side_btn))
             .child(self.render_address_bar(window, cx))
+            .children(status)
             .children(self.is_private().then(|| {
                 div()
                     .id("private-chip")

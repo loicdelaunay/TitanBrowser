@@ -1,0 +1,50 @@
+{
+  "id": "auto-refresh",
+  "name": "Auto Refresh intelligent",
+  "description": "Actualise cet onglet jusqu’à l’apparition du texte recherché. Pause pendant la saisie et limite d’essais.",
+  "author": "TitanFox",
+  "version": "1.1",
+  "min_titanfox": "0.5.38",
+  "follow": "page.js",
+  "tools": true,
+  "keep_active": true,
+  "pages": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "run_at": "ready",
+      "js": [
+        "page.js"
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "id": "start",
+      "title": "Chercher un texte et actualiser"
+    },
+    {
+      "id": "stop",
+      "title": "Arrêter les actualisations"
+    }
+  ],
+  "settings": [
+    {
+      "key": "delay",
+      "label": "Secondes entre deux essais",
+      "type": "number",
+      "default": 60,
+      "min": 10,
+      "max": 3600
+    },
+    {
+      "key": "max",
+      "label": "Nombre maximal de rechargements",
+      "type": "number",
+      "default": 30,
+      "min": 1,
+      "max": 300
+    }
+  ]
+}

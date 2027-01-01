@@ -255,6 +255,7 @@ impl Addons {
             Action::SaveSetting { addon, key, value } => AddonAction::SaveSetting { addon, key, value: value.to_string() },
             Action::OpenTab(url) => AddonAction::OpenTab { url },
             Action::Toast(text) => AddonAction::Toast { text },
+            Action::Status { .. } | Action::Live { .. } => AddonAction::Nothing,
             // yt-dlp et ffmpeg ne peuvent pas être lancés par une application Android.
             Action::Media { reply, .. } => AddonAction::Run { script: reply.script(Err("téléchargement de vidéos indisponible sur Android".into())) },
             Action::Ignore => AddonAction::Nothing,
@@ -266,7 +267,10 @@ impl Addons {
     /// changé. Bloquant. `titanfox` : version de l'application.
     pub fn read_catalogue(&self, url: String, titanfox: String, update: bool) -> Result<Vec<String>, CoreError> {
         let url = if url.trim().is_empty() { addons::catalogue::DEFAULT_URL.to_owned() } else { url };
-        let catalogue = Arc::new(Catalogue::fetch(&url)?);
+        let mut catalogue = Catalogue::fetch(&url)?;
+        // L'interface Android installe ensuite par identifiant seul.
+        catalogue.addons = catalogue.available(&[], PLATFORM, &titanfox).into_iter().cloned().collect();
+        let catalogue = Arc::new(catalogue);
         *self.catalogue.write().unwrap_or_else(|p| p.into_inner()) = Some(catalogue.clone());
         if !update {
             return Ok(Vec::new());

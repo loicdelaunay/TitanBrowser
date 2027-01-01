@@ -1,0 +1,38 @@
+{
+  "id": "custom-website",
+  "name": "Custom Website",
+  "description": "Masquez et déplacez des éléments à la souris. Mémorisation locale et annulation par page.",
+  "author": "TitanFox",
+  "version": "1.1",
+  "min_titanfox": "0.5.38",
+  "tools": true,
+  "pages": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "run_at": "ready",
+      "js": [
+        "page.js"
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "id": "hide",
+      "title": "Masquer un élément"
+    },
+    {
+      "id": "move",
+      "title": "Déplacer un élément"
+    },
+    {
+      "id": "undo",
+      "title": "Annuler la dernière modification"
+    },
+    {
+      "id": "reset",
+      "title": "Restaurer la page"
+    }
+  ]
+}

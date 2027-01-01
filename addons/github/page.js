@@ -10,15 +10,33 @@ const DONE = { success: '✓', failure: '✗', cancelled: '⊘', 'timed out': '�
 let run = null;
 
 /** « Status » et « Total duration » du bandeau, lus dans la page ou dans son texte. */
-function readStats() {
+function readStats(doc=document) {
   const stats = {};
-  for (const label of document.querySelectorAll('.actions-workflow-stats .text-small')) {
+  for (const label of doc.querySelectorAll('.actions-workflow-stats .text-small')) {
     const value = label.nextElementSibling;
     if (value) stats[label.textContent.trim().toLowerCase()] = value.textContent.trim();
   }
   return { status: (stats.status || '').toLowerCase(), duration: stats['total duration'] || '' };
 }
 
+function compilation(repo, label, status, done, total, duration) {
+  const finished = !!DONE[status];
+  titan.tools.show(label,{kind:'code',title:repo,subtitle:finished?label:'Compilation en cours',
+    body:duration || '',badge:total?done+'/'+total:'',color:finished?(status==='success'?'55d791':'ff7676'):'92bbff',
+    progress:finished?1:total?done/total:null,alert:finished && (titan.initial?settings.run_toast:option('run_toast')),
+    follow:finished?null:{repo}});
+}
+if (titan.initial) {
+  const repo = titan.initial.follow.repo;
+  return titan.tools.observe(doc=>{
+    const {status,duration} = readStats(doc);
+    if (!status) return false;
+    const jobs = [...new Map([...doc.querySelectorAll('a[href*="/job/"]')].map(a=>[a.pathname,a])).values()];
+    const done = jobs.filter(a=>a.querySelector('.octicon-check-circle,.octicon-x-circle,.octicon-skip')).length;
+    compilation(repo,DONE[status]?(status==='success'?'Compilation réussie':'Compilation arrêtée'):repo,status,done,jobs.length,duration);
+    if (DONE[status]) return 'done';
+  },30);
+}
 async function refreshStats() {
   // La page se met à jour seule pour un compte connecté ; sinon elle est relue.
   const here = readStats();
@@ -40,12 +58,22 @@ function elapsed() {
 
 async function watchRun() {
   const match = RUN.exec(location.pathname);
-  if (!match) { run = null; return; }
+  if (!match) { run = null; titan.tools.status(); return; }
   if (!run || run.id !== match[2]) run = { id: match[2], repo: match[1], running: false, readAt: Date.now() };
   const mine = run;
   const { status, duration } = await refreshStats();
   if (run !== mine || !status) return;
   const mark = DONE[status];
+  if (option('activity') && !mark) {
+    const jobs = [...document.querySelectorAll('a[href*="/job/"]')];
+    const known = new Map(jobs.map(a => [a.pathname, a]));
+    const done = [...known.values()].filter(a => a.querySelector('.octicon-check-circle,.octicon-x-circle,.octicon-skip')).length;
+    const progress = known.size ? done + '/' + known.size + ' · ' : '';
+    compilation(mine.repo,mine.repo.split('/')[1].slice(0,12) + ' ' + progress + elapsed(),status,done,known.size,elapsed());
+  } else if (option('activity') && mine.running) {
+    compilation(mine.repo,status === 'success' ? 'Compilation réussie' : 'Compilation arrêtée',status,0,0,duration);
+    setTimeout(() => { if (mine === run && !mine.running) titan.tools.status(); }, 30000);
+  } else if (!option('activity')) titan.tools.status();
   const title = plainTitle();
   if (option('run_title')) document.title = `${mark ? `${mark} ${duration}`.trim() : `⏳ ${elapsed()}`} · ${title}`;
   if (!mark) mine.running = true;
@@ -108,6 +136,7 @@ function exactDate(time, exact) {
 }
 
 function applySettings() {
+  document.documentElement.toggleAttribute('data-tfg-amoled', option('amoled'));
   document.documentElement.toggleAttribute('data-tfg-wide', option('wide'));
   readPatterns();
 }

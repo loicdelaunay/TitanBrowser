@@ -26,6 +26,18 @@ pub struct Manifest {
     /// Version de TitanFox nécessaire ; vide : toutes.
     #[serde(default)]
     pub min_titanfox: String,
+    /// Outils de sélection, de suivi et d'affichage à partir de TitanFox 0.5.37.
+    #[serde(default)]
+    pub tools: bool,
+    /// Évite la veille automatique uniquement pendant un suivi dans cet onglet.
+    #[serde(default)]
+    pub keep_active: bool,
+    /// Documents de fond du profil, chacun sous le contrôle d'un réglage natif.
+    #[serde(default)]
+    pub background: Vec<Background>,
+    /// Script local pour une adresse choisie explicitement dans la capsule.
+    #[serde(default)]
+    pub follow: Option<String>,
     /// Actif aussi en navigation privée.
     #[serde(default)]
     pub private: bool,
@@ -51,6 +63,14 @@ pub struct Manifest {
     /// Réglages du navigateur imposés tant que l'addon est actif (ordinateur).
     #[serde(default)]
     pub browser: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Background {
+    pub url: String,
+    pub js: String,
+    pub when: String,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -119,6 +139,9 @@ pub enum WindowKind {
 #[serde(deny_unknown_fields)]
 pub struct Setting {
     pub key: String,
+    /// Ce réglage n'est modifiable que dans les réglages natifs du profil.
+    #[serde(default)]
+    pub native_only: bool,
     #[serde(rename = "type")]
     pub kind: SettingKind,
     pub label: String,
@@ -266,7 +289,27 @@ impl Manifest {
                 bail!("« when » : {key:?} n'est pas un réglage de type « toggle »");
             }
         }
+        if self.follow.as_ref().is_some_and(|path| !valid_file(path)) {
+            bail!("follow : chemin de script invalide");
+        }
+        if self.background.len() > 5 {
+            bail!("cinq tâches de fond maximum par addon");
+        }
+        for job in &self.background {
+            let url = url::Url::parse(&job.url)?;
+            if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some()
+                || self.background.iter().filter(|b| b.url == job.url).count() != 1
+                || !self.runs_on(url.as_str()) || !valid_file(&job.js)
+                || !self.settings.iter().any(|s| s.key == job.when && s.kind == SettingKind::Toggle && s.default == false)
+                || self.settings.iter().filter(|s| s.key == job.when).count() != 1
+            {
+                bail!("background : site HTTPS déclaré, script local et interrupteur désactivé par défaut requis");
+            }
+        }
         for setting in &self.settings {
+            if setting.native_only && setting.kind != SettingKind::Toggle {
+                bail!("native_only est réservé aux interrupteurs");
+            }
             if !valid_key(&setting.key) {
                 bail!("réglage {:?} : lettres, chiffres et « _ » seulement", setting.key);
             }

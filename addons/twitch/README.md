@@ -2,6 +2,18 @@
 
 Pour `www.twitch.tv` (sur Android : avec « Version pour ordinateur »).
 
+Dans ⋮, **Regarder plusieurs chaînes** ouvre deux à quatre lecteurs officiels
+Twitch, muets par défaut. **Activer ou fermer le mini-lecteur** utilise
+l’image dans l’image si elle est disponible. L’intégration des lecteurs
+dépend des autorisations de Twitch et du navigateur.
+
+Ouvrez **Suivi des drops**. Survolez la capsule et choisissez **Suivre sans
+onglet** pour fermer l’inventaire. Le suivi ne remplace pas le visionnage
+nécessaire pour obtenir une récompense. La capsule affiche
+la première progression en cours détectée. Pour les alertes, indiquez des
+noms de chaînes séparés par des virgules. Le passage hors ligne → en direct
+doit être observable sur la chaîne ou dans la barre latérale de Twitch.
+
 - **Points de chaîne** : le coffre bonus est ouvert dès qu'il apparaît.
 - **Qualité** : la meilleure dès le démarrage, et si on veut même onglet caché.
 - **Publicités** : leur son est coupé, puis rendu. Twitch les mêle à la vidéo, les retirer à coup sûr n'est pas possible.

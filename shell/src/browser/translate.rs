@@ -20,10 +20,9 @@ use titanfox_ipc::{LoadState, ShellMsg, TabId};
 use titanfox_translate::{self as engine, LANGUAGES, Model, PageMessage, Store, TranslatorReply, capitalized};
 
 use super::overlay::{MenuItem, OverlayKind};
-use super::settings_page::{Block, Row, human_size};
+use super::settings_page::{Block, Row, Section, human_size};
 use super::{Browser, host_of, is_web_url};
 use crate::assets::Icon;
-use crate::omnibox::InternalPage;
 use crate::theme::{Theme, Typography, ic, shape, sp};
 use crate::ui::{chip, divider, filled_button, icon, switch, text_button};
 
@@ -34,8 +33,6 @@ const STUCK: Duration = Duration::from_secs(120);
 const WATCH: Duration = Duration::from_secs(20);
 /// Rafraîchissement de l'avancement d'un téléchargement.
 const PROGRESS: Duration = Duration::from_millis(250);
-/// Page des réglages où se trouve la traduction (« Navigation »).
-const SETTINGS_CATEGORY: usize = 2;
 
 type Code = &'static str;
 
@@ -695,8 +692,7 @@ impl Browser {
         panel.child(div().flex().justify_end().child(text_button("translate-settings", "Réglages", theme.primary).h(sp(32.)).on_click(
             cx.listener(|this, _, window, cx| {
                 this.close_overlay(cx);
-                this.settings_category = SETTINGS_CATEGORY;
-                this.show_page(InternalPage::Settings, window, cx);
+                this.open_settings(Section::Translate, window, cx);
             }),
         )))
     }

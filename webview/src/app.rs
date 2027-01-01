@@ -67,11 +67,14 @@ mod forms;
 mod native_blocker;
 mod optimize;
 mod keys;
+mod login;
 mod page_menu;
 mod reload;
 use cdp::{Driven, PageDialog};
 use native_blocker::{NativeBlocker, NativeEvent};
 mod translator;
+#[path = "../../shared/background_view.rs"]
+mod background_view;
 
 /// Événements postés dans la boucle winit.
 pub enum UserEvent {
@@ -332,6 +335,7 @@ struct Shared {
     frozen: RefCell<HashSet<TabId>>,
     /// Page dont le shell affiche le dialogue.
     shown_dialog: Cell<Option<TabId>>,
+    logins: login::Logins,
 }
 
 impl Shared {
@@ -1502,6 +1506,7 @@ struct Engine {
     settings_view: Option<(WebView, SettingsJob, std::time::Instant)>,
     /// Page invisible du traducteur (voir `translator`).
     translator: Option<WebView>,
+    workers: HashMap<String, WebView>,
     /// Fenêtres popup ouvertes par les pages (connexions OAuth…).
     popup_windows: HashMap<TabId, PopupWindow>,
     /// Onglets ouverts par une page (`window.open`, `target=_blank`) et
@@ -1594,6 +1599,7 @@ impl Engine {
             page_dialogs: RefCell::default(),
             frozen: RefCell::default(),
             shown_dialog: Cell::new(None),
+            logins: Default::default(),
         });
         shared.send(&EngineMsg::Ready { gpu: String::new(), engine: format!("WebView2 {version}"), native_ui: true });
         let native = NativeBlocker::new(&config);
@@ -1617,6 +1623,7 @@ impl Engine {
             settings_jobs: std::collections::VecDeque::new(),
             settings_view: None,
             translator: None,
+            workers: HashMap::new(),
             popup_windows: HashMap::new(),
             openers: HashMap::new(),
             extensions_synced: false,
@@ -2981,6 +2988,7 @@ impl Engine {
                         COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => {
                             eprintln!("titanfox-webview : onglet {id} : processus de la page arrêté ({reason})");
                             shared.close_page_dialog(id);
+                            shared.forget_logins(id);
                             shared.send(&EngineMsg::Crashed { id, reason: format!("Le processus de la page s'est arrêté ({reason}).") });
                         },
                         COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => {
@@ -3208,6 +3216,11 @@ impl Engine {
                 eprintln!("titanfox-webview : cadres non suivis : {error}");
             }
 
+            // --- Serveurs protégés par mot de passe.
+            if let Err(error) = login::watch(shared_ref, core, id) {
+                eprintln!("titanfox-webview : identifiants des serveurs laissés à WebView2 : {error}");
+            }
+
             // --- Liens magnet ouverts par la page (protocole externe).
             if let Ok(core18) = core.cast::<ICoreWebView2_18>() {
                 let proxy = shared_ref.proxy.clone();
@@ -3239,6 +3252,7 @@ impl Engine {
                         && args.NavigationId(&mut navigation).is_ok()
                     {
                         starting.navigations.borrow_mut().insert(id, navigation);
+                        starting.forget_logins(id);
                     }
                     Ok(())
                 })),
@@ -3263,6 +3277,7 @@ impl Engine {
                     let _ = args.NavigationId(&mut navigation);
                     if shared.navigations.borrow().get(&id).is_none_or(|last| *last == navigation) {
                         shared.loads.borrow_mut().finished(Page::Tab(id), Instant::now());
+                        shared.logins_settled(id);
                         shared.send(&EngineMsg::LoadStateChanged { id, state: LoadState::Complete });
                         let _ = shared.proxy.send_event(UserEvent::LoadFinished { id });
                     }
@@ -3613,6 +3628,8 @@ impl Engine {
         self.shared.loads.borrow_mut().forget(Page::Tab(id));
         self.shared.https_upgraded.borrow_mut().remove(&id);
         self.shared.close_page_dialog(id);
+        self.shared.forget_logins(id);
+        self.shared.logins_settled(id);
         self.shared.frozen.borrow_mut().remove(&id);
         if self.active == Some(id) {
             self.active = None;
@@ -3778,6 +3795,7 @@ impl Engine {
                     reload::clear_cache(&tab.core, || {});
                 }
             },
+            ShellMsg::SetAddonWorkers { jobs } => self.set_workers(jobs),
             ShellMsg::SetAddons { scripts, live } => {
                 let changed = *self.shared.addon_scripts.borrow() != scripts;
                 *self.shared.addon_scripts.borrow_mut() = scripts;

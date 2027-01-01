@@ -1,0 +1,17 @@
+{
+  "id": "uber-eats",
+  "name": "Uber Eats",
+  "version": "1.1",
+  "min_titanfox": "0.5.38",
+  "tools": true,
+  "follow": "page.js",
+  "platforms": ["windows", "macos"],
+  "description": "Suivez votre livraison depuis la barre d’adresse. Un clic ramène à la commande.",
+  "author": "TitanFox",
+  "pages": [
+    { "matches": ["https://www.ubereats.com/*", "https://ubereats.com/*"], "window": "tab", "run_at": "ready", "js": ["page.js"] }
+  ],
+  "sites": [
+    { "matches": ["https://*.ubereats.com/orders/*", "https://*.ubereats.com/*/orders/*"], "keep_awake": true }
+  ]
+}
