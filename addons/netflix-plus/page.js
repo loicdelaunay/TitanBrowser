@@ -1,6 +1,7 @@
 const { panel, el, link, watch, button } = titan.tools;
 const { settings, browser } = titan;
 const video = () => document.querySelector('video');
+titan.tools.playback(()=>document.querySelector('[data-uia="video-title"]')?.textContent || document.title,'ff6678');
 const clicked = new WeakSet();
 function skip(type) {
   const selector = type === 'intro' ? '[data-uia="player-skip-intro"],[data-uia="skip-intro"]' :

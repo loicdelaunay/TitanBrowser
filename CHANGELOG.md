@@ -3,6 +3,16 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.38 — 2027-01-01
+
+Sur ordinateur, Gmail+ peut suivre plusieurs boîtes même après la fermeture des onglets Gmail. Une carte apparaît brièvement à l’arrivée d’un message. Survolez la capsule pour retrouver l’aperçu.
+
+### Addons
+- Dans **Réglages › Addons › Gmail+**, activez les comptes à suivre avec le moteur système. Masquez le contenu des messages si vous partagez votre écran.
+- Survolez la capsule et choisissez **Suivre sans onglet** pour une livraison, un prix, une recherche Leboncoin, une exécution GitHub Actions, des Drops Twitch ou une page surveillée. Vous pouvez fermer l’onglet. Le suivi s’arrête à la fermeture de la fenêtre.
+- Les 16 addons proposent des cartes adaptées à leur activité, avec notamment les courbes de prix, l’avancement des livraisons et la position de lecture.
+- Les créateurs d’addons peuvent déclarer des tâches de fond facultatives et dessiner des icônes et graphiques dans les cartes.
+
 ## 0.5.37 — 2027-01-01
 
 Sur ordinateur, la capsule à droite de la barre d’adresse regroupe les activités des onglets ouverts dans la fenêtre. Survolez-la pour les voir, puis cliquez sur une activité pour retrouver son onglet.

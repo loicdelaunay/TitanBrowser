@@ -7,6 +7,8 @@ Ouvrez le menu ⋮ sur un dépôt. **Tableau de bord GitHub** regroupe jusqu’�
 Les alertes de publication sont facultatives, vérifiées toutes les 30 minutes
 sur un onglet GitHub visible. La capsule suit l’exécution ouverte, sa durée
 et le nombre de tâches terminées quand GitHub les affiche.
+Survolez-la et choisissez **Suivre sans onglet** pour continuer à vérifier
+cette exécution toutes les 30 secondes après avoir fermé l’onglet.
 
 **Alt + E** ouvre l’explorateur latéral. Parcourez les dossiers, filtrez les
 fichiers et survolez un nom pour voir son contenu. Les boutons copient le

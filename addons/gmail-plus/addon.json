@@ -1,10 +1,10 @@
 {
   "id": "gmail-plus",
   "name": "Gmail+",
-  "description": "Compteur de non-lus et aperçu des messages visibles. Alertes filtrées sans enregistrer le contenu des mails.",
+  "description": "Courrier en arrière-plan sur ordinateur. Activez les comptes à suivre et retrouvez les aperçus au survol de la capsule.",
   "author": "TitanFox",
-  "version": "1.0",
-  "min_titanfox": "0.5.37",
+  "version": "2.0",
+  "min_titanfox": "0.5.38",
   "tools": true,
   "keep_active": true,
   "pages": [
@@ -26,8 +26,39 @@
   ],
   "settings": [
     {
+      "key": "account0",
+      "label": "Suivre Gmail /u/0/ sans onglet",
+      "group": "Arrière-plan sur ordinateur",
+      "description": "Utilise la session de ce profil et affiche le compte dans la capsule.",
+      "type": "toggle",
+      "default": false
+    },
+    {
+      "key": "account1",
+      "label": "Suivre Gmail /u/1/ sans onglet",
+      "group": "Arrière-plan sur ordinateur",
+      "description": "Utilise la session de ce profil et affiche le compte dans la capsule.",
+      "type": "toggle",
+      "default": false
+    },
+    {
+      "key": "account2",
+      "label": "Suivre Gmail /u/2/ sans onglet",
+      "group": "Arrière-plan sur ordinateur",
+      "description": "Utilise la session de ce profil et affiche le compte dans la capsule.",
+      "type": "toggle",
+      "default": false
+    },
+    {
+      "key": "details",
+      "native_only": true,
+      "label": "Afficher l’expéditeur, l’objet et l’extrait dans la capsule",
+      "type": "toggle",
+      "default": true
+    },
+    {
       "key": "notify",
-      "label": "Prévenir des nouveaux messages visibles",
+      "label": "Prévenir des nouveaux messages",
       "type": "toggle",
       "default": true
     },
@@ -36,6 +67,23 @@
       "label": "Filtre des alertes (expéditeur ou objet, séparés par des virgules)",
       "type": "text",
       "default": ""
+    }
+  ],
+  "background": [
+    {
+      "url": "https://mail.google.com/mail/u/0/",
+      "js": "inbox.js",
+      "when": "account0"
+    },
+    {
+      "url": "https://mail.google.com/mail/u/1/",
+      "js": "inbox.js",
+      "when": "account1"
+    },
+    {
+      "url": "https://mail.google.com/mail/u/2/",
+      "js": "inbox.js",
+      "when": "account2"
     }
   ]
 }

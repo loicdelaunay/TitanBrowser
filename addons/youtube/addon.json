@@ -1,8 +1,9 @@
 {
   "id": "youtube",
   "name": "YouTube",
-  "version": "1.2",
-  "min_titanfox": "0.5.21",
+  "version": "1.3",
+  "min_titanfox": "0.5.38",
+  "tools": true,
   "description": "Téléchargement en MP3 et MP4, sans Shorts, séquences sponsorisées passées, qualité et vitesse par défaut, pages allégées.",
   "author": "TitanFox",
   "homepage": "https://github.com/loicdelaunay/TitanBrowser/tree/main/addons/youtube",

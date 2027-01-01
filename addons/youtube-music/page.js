@@ -21,6 +21,7 @@ dom.each('ytmusic-you-there-renderer', (prompt) => {
 
 // --- Morceau en cours --------------------------------------------------------
 const video = () => document.querySelector('video');
+titan.tools.playback(()=>[navigator.mediaSession?.metadata?.title,navigator.mediaSession?.metadata?.artist].filter(Boolean).join(' · '),'ff7891','music');
 let track = null;
 
 function readTrack() {

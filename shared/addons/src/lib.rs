@@ -11,6 +11,7 @@ mod builtin;
 pub mod catalogue;
 mod host;
 mod install;
+pub mod live;
 pub mod manifest;
 mod pattern;
 pub mod userscript;
@@ -69,7 +70,8 @@ impl Addon {
     fn new(manifest: &str, origin: Origin, folder: Option<PathBuf>, read: impl Fn(&str) -> Result<String>) -> Result<Self> {
         let manifest = Manifest::parse(manifest)?;
         let mut files = HashMap::new();
-        for name in manifest.pages.iter().flat_map(|page| page.js.iter().chain(&page.css)) {
+        for name in manifest.pages.iter().flat_map(|page| page.js.iter().chain(&page.css))
+            .chain(manifest.background.iter().map(|job| &job.js)).chain(manifest.follow.iter()) {
             if !files.contains_key(name) {
                 files.insert(name.clone(), read(name).with_context(|| format!("fichier {name}"))?);
             }
@@ -276,6 +278,7 @@ impl Registry {
         let settings: Vec<Value> = manifest
             .settings
             .iter()
+            .filter(|s| !s.native_only && !manifest.background.iter().any(|job| job.when == s.key))
             .map(|setting| {
                 json!({
                     "key": setting.key, "type": setting.kind.name(), "label": setting.label, "description": setting.description,
@@ -299,7 +302,9 @@ impl Registry {
             .map(|page| page.js.iter().map(|name| enclose(&active.label, text(name))).collect::<Vec<_>>().join(",\n"))
             .map(|functions| format!("[{functions}]"))
             .collect();
-        let tools = if manifest.tools { include_str!("../assets/tools.js") } else { "null" };
+        let tools = if manifest.tools {
+            include_str!("../assets/tools.js").replace("/* ISLAND */",include_str!("../assets/island.js"))
+        } else { "null".to_owned() };
         format!("(() => {{\n{RUNTIME}\ntitanfoxAddon({}, [{}], {tools});\n}})();", js(&data), code.join(",\n"))
     }
 

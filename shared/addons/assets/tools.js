@@ -2,6 +2,9 @@ function tools(titan) {
   'use strict';
   const { create: el } = titan.dom;
   const { toast } = titan.browser;
+  /* ISLAND */
+  const drawing = island(live, null, () => !!active?.card);
+  const { amount, digest } = drawing;
   let active, heartbeat, host, cancel;
   function status(text = '', step = 0) {
     if (active?.text === text && active.step === step) return;
@@ -14,6 +17,13 @@ function tools(titan) {
   function close() {
     host?.remove();
     host = null;
+  }
+  function live(card) {
+    if (!card && !active) return;
+    clearInterval(heartbeat);
+    active = card ? {card} : null;
+    titan.browser.live(card);
+    if (card) heartbeat = setInterval(() => titan.browser.live({...card,alert:false}),30000);
   }
   window.addEventListener('pagehide', () => { status(); close(); cancel?.(); });
   titan.onNavigate(() => { status(); close(); cancel?.(); });
@@ -143,15 +153,6 @@ function tools(titan) {
   }
 
   // Ne pas conserver dans les clés les paramètres ou jetons d'une URL.
-  async function digest(text) {
-    const bytes = new TextEncoder().encode(text);
-    if (crypto.subtle) {
-      const hash = await crypto.subtle.digest('SHA-256', bytes);
-      return Array.from(new Uint8Array(hash), x => x.toString(16).padStart(2, '0')).join('');
-    }
-    // Simple repère pour les pages HTTP sans Web Crypto.
-    return String(bytes.reduce((n, b) => Math.imul(n ^ b, 16777619) >>> 0, 2166136261));
-  }
   function pageKey() {
     const url = new URL(location.href);
     for (const key of [...url.searchParams.keys()]) if (/^(utm_|fbclid|gclid)/i.test(key)) url.searchParams.delete(key);
@@ -160,17 +161,7 @@ function tools(titan) {
   }
   const link = (text, href) => el('a', { text, href, target: '_blank', rel: 'noopener noreferrer' });
   // Prix réellement observés sur la fiche. Une série par produit et devise.
-  function amount(raw) {
-    const text = raw.replace(/[\s\u00a0\u202f]/g, '').replace(/(\d)€(\d{2})$/, '$1,$2€');
-    const parts = text.match(/\d+(?:[.,]\d+)*/g);
-    if (parts?.length !== 1) return null;
-    const number = parts[0].replace(/[,.](?=\d{3}(?:[.,]|$))/g,'').replace(',', '.');
-    const value = Number(number);
-    if (!Number.isFinite(value) || value < 0) return null;
-    const unit = text.match(/€|£|\$|EUR|GBP|USD|CAD|CHF/i)?.[0].toUpperCase() || '';
-    return { value, unit };
-  }
-  async function priceBook(key, price, title, offer) {
+  async function priceBook(key, price, title, offer, path) {
     const dataKey = 'prices:' + key + ':' + price.unit;
     const data = await titan.storage.get(dataKey) || { points:[], limit:null };
     const points = data.points;
@@ -188,7 +179,16 @@ function tools(titan) {
     const earlier = points.slice(0, -1).filter(p => p.at >= Date.now() - 30 * 86400000);
     const priorLow = Math.min(...earlier.map(p => p.value));
     const reached = data.limit != null && price.value <= data.limit;
-    status((reached ? 'Seuil atteint ' : '') + show(price.value), reached ? 4 : 1);
+    const trend = (hit, alert = false) => {
+      const recent = points.slice(-24);
+      const graph = drawing.chart(recent.map(p=>p.value));
+      live({label:(hit ? 'Seuil atteint · ' : '') + show(price.value), title:document.title,
+        subtitle:'Minimum observé · ' + show(best),
+        body:(recent.length > 1 ? recent.length+' relevés' : 'Premier relevé') + ' · '+location.hostname,
+        follow:path ? {path, unit:price.unit, limit:data.limit, values:recent.map(p=>p.value)} : null,
+        graph, icon:[[0,0,100,100,30,'183958'],[19,55,15,28,5,'86bdff'],[42,37,15,46,5,'86bdff'],[65,16,15,67,5,'47dfa3']], alert});
+    };
+    trend(reached, reached && previous > price.value);
     if (!title) return;
     const main = panel(titan.name);
     const input = el('input', { type:'number', step:'0.01', min:0, placeholder:'Seuil facultatif', 'aria-label':'Seuil de prix' });
@@ -207,8 +207,9 @@ function tools(titan) {
         const latest = await titan.storage.get(dataKey) || data;
         latest.limit = input.value === '' ? null : input.valueAsNumber;
         await titan.storage.set(dataKey, latest);
+        data.limit = latest.limit;
         const hit = latest.limit != null && price.value <= latest.limit;
-        status((hit ? 'Seuil atteint ' : '') + show(price.value), hit ? 4 : 1);
+        trend(hit);
         close();
       }),
       link('Comparer sur Google Shopping', 'https://www.google.com/search?tbm=shop&q=' + encodeURIComponent(title)),
@@ -217,5 +218,6 @@ function tools(titan) {
       ...[...points].reverse().map(p => el('div',{class:'item',text:new Date(p.at).toLocaleString('fr-FR') + ' · ' + show(p.value)})),
       button('Effacer cet historique', async () => { await titan.storage.remove(dataKey); close(); }));
   }
-  return { el, link, status, watch, button, panel, close, pick, selector, pageKey, digest, amount, priceBook };
+  return { el, link, status, live, watch, button, panel, close, pick, selector, pageKey, digest, amount, priceBook,
+    ...drawing };
 }

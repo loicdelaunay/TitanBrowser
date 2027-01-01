@@ -24,6 +24,8 @@ function scan() {
     marked.set(node, text);
     node.setAttribute('data-tf-spoiler','');
   }
+  titan.tools.show(marked.size ? marked.size+' masqué'+(marked.size>1?'s':'') : '',{
+    kind:'shield',color:'c3a6ff',subtitle:'Contenus floutés sur cette page',badge:marked.size});
 }
 function refresh() {
   observer?.disconnect();
@@ -43,6 +45,7 @@ window.addEventListener('click', event => {
   revealed.set(card, marked.get(card));
   marked.delete(card);
   card.removeAttribute('data-tf-spoiler');
+  scan();
 }, true);
 titan.commands.on('pause', () => {
   if (!words.length) return titan.ui.openSettings();

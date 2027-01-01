@@ -7,7 +7,9 @@ Twitch, muets par défaut. **Activer ou fermer le mini-lecteur** utilise
 l’image dans l’image si elle est disponible. L’intégration des lecteurs
 dépend des autorisations de Twitch et du navigateur.
 
-Ouvrez **Suivi des drops** et laissez l’inventaire ouvert. La capsule affiche
+Ouvrez **Suivi des drops**. Survolez la capsule et choisissez **Suivre sans
+onglet** pour fermer l’inventaire. Le suivi ne remplace pas le visionnage
+nécessaire pour obtenir une récompense. La capsule affiche
 la première progression en cours détectée. Pour les alertes, indiquez des
 noms de chaînes séparés par des virgules. Le passage hors ligne → en direct
 doit être observable sur la chaîne ou dans la barre latérale de Twitch.

@@ -3,8 +3,8 @@
   "name": "Anime+",
   "description": "Suivez les épisodes vus sur Crunchyroll et ADN, reprenez la lecture et retrouvez le calendrier des sorties.",
   "author": "TitanFox",
-  "version": "1.0",
-  "min_titanfox": "0.5.37",
+  "version": "1.1",
+  "min_titanfox": "0.5.38",
   "tools": true,
   "pages": [
     {

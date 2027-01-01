@@ -56,6 +56,7 @@ const ADDON_REQUEST: u64 = u64::MAX;
 
 #[derive(Default)]
 pub(super) struct AddonsState {
+    pub live: super::live::Live,
     pub hover: Option<gpui::Task<()>>,
     list: Vec<Addon>,
     /// Dossiers illisibles et la raison.
@@ -158,6 +159,7 @@ impl Browser {
         let filters = self.addon_filters();
         self.rebuild_addons();
         self.send_addons();
+        self.watch_workers(cx);
         for index in 0..self.tabs.len() {
             self.send_keep_awake(index);
         }
@@ -169,7 +171,7 @@ impl Browser {
         cx.notify();
     }
 
-    pub(super) fn send_addons(&self) {
+    pub(super) fn send_addons(&mut self) {
         let (mut scripts, live) = match &self.addons.registry {
             Some(registry) => (registry.scripts(), registry.live_script()),
             None => Default::default(),
@@ -178,6 +180,7 @@ impl Browser {
             scripts.insert(0, super::dev_log::page_script());
         }
         self.send(ShellMsg::SetAddons { scripts, live });
+        self.sync_workers();
     }
 
     /// Règles de blocage des addons actifs.
@@ -220,6 +223,20 @@ impl Browser {
             },
             Action::SaveSetting { addon, key, value } => self.set_addon_setting(addon, key, value, window, cx),
             Action::OpenTab(url) => self.open_url_in_new_tab(url, window, cx),
+            Action::Live { addon, card } => {
+                let alert = card.as_ref().is_some_and(|c| c.alert);
+                let text = card.as_ref().map(|c| c.label.clone()).unwrap_or_default();
+                if self.tabs[index].set_activity(addon, text, 0, card) {
+                    self.send_keep_awake(index);
+                    if alert && let Some(item) = self.tabs[index].activities.last() {
+                        self.flash_activity(item.changed, window, cx);
+                    }
+                    cx.notify();
+                }
+                if !self.tabs[index].activities.is_empty() && self.addons.status_expiry.is_none() {
+                    self.expire_addon_statuses(cx);
+                }
+            }
             Action::Status { addon, text, step } => {
                 if self.tabs[index].update_activity(addon, text, step) {
                     self.send_keep_awake(index);

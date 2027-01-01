@@ -8,6 +8,12 @@ const matches = row => {
 };
 let known, previous;
 function check() {
+  const account = location.pathname.match(/^\/mail\/u\/(\d+)\//)?.[1] || '0';
+  if (['windows','macos'].includes(titan.platform) && !titan.app && titan.settings.get('account' + account)) {
+    status();
+    known = null;
+    return;
+  }
   const list = rows();
   const inbox = document.querySelector('a[href$="#inbox"]')?.closest('.TN,.aim,[role="treeitem"]');
   const number = inbox?.querySelector('.bsU,.bsV')?.textContent || document.title.match(/^(?:Inbox|Boîte de réception)\s*\(([\d\s,.\u202f]+)\)/i)?.[1];

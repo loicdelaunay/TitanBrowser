@@ -301,6 +301,7 @@ impl Browser {
             layers.extend(self.render_permission_prompt(window, cx));
         }
         layers.extend(self.render_overlay(window, cx));
+        layers.extend(self.render_live_notice(window, cx));
         layers.extend(self.render_hover_card(window, cx));
         layers.extend(self.render_page_dialog(cx).map(IntoElement::into_any_element));
         layers.extend(self.render_rename_bookmark_dialog(cx).map(IntoElement::into_any_element));

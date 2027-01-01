@@ -1,3 +1,4 @@
+if (titan.initial) return titan.tools.followPrice();
 const { pick, selector, status, amount, pageKey, priceBook, watch } = titan.tools;
 let rule, generation = 0, last;
 async function read(open = false) {
@@ -9,10 +10,10 @@ async function read(open = false) {
   const price = node && amount(node.textContent);
   if (!price) {
     last = null;
-    return status('Prix introuvable', 0);
+    return titan.tools.show('Prix introuvable',{subtitle:'Sélectionnez le montant à nouveau.'});
   }
   if (!open && last === price.value + price.unit) return;
-  await priceBook(rule.key, price, open ? document.title || location.hostname : '');
+  await priceBook(rule.key, price, open ? document.title || location.hostname : '',null,rule.path);
   last = price.value + price.unit;
 }
 async function load() {

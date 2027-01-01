@@ -325,7 +325,7 @@ mod tests {
             }
         }
         for addon in crate::builtin::all() {
-            let entry = index.addons.iter().find(|entry| entry.id == addon.id()).expect("addon livré absent du catalogue");
+            let entry = index.usable("windows", "999.0").find(|entry| entry.id == addon.id()).expect("addon livré absent du catalogue");
             assert_eq!(entry.version, addon.manifest.version);
         }
     }

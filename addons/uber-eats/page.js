@@ -1,5 +1,5 @@
 // Ne transmet que des libellés fixes. Aucun identifiant, nom ou lieu ne quitte la page.
-if (!titan.browser.status) return;
+const {show,observe} = titan.tools;
 
 const steps = [
   [/commande (?:a ete |est )?annulee|order (?:was |has been )?cancell?ed/, 'Annulée', 0],
@@ -11,10 +11,10 @@ const steps = [
   [/commande (?:a ete )?(?:confirmee|recue|acceptee)|confirmation de votre commande|order (?:received|placed|confirmed)|confirming your order/, 'Commandée', 1],
 ];
 
-function readStep() {
-  const labels = document.querySelectorAll('h1,h2,[role="heading"],[role="status"],[aria-live="polite"],[data-testid*="order-status"]');
-  for (const label of [...labels, document.querySelector('title')]) {
-    if (!label || (label.tagName !== 'TITLE' && (!label.getClientRects().length || label.closest('[aria-hidden="true"]')))) continue;
+function readStep(doc = document) {
+  const labels = doc.querySelectorAll('h1,h2,[role="heading"],[role="status"],[aria-live="polite"],[data-testid*="order-status"]');
+  for (const label of [...labels, doc.querySelector('title')]) {
+    if (!label || (label.tagName !== 'TITLE' && ((doc === document && !label.getClientRects().length) || label.closest('[hidden],[aria-hidden="true"]')))) continue;
     const text = label.textContent.trim();
     if (text.length > 180) continue;
     const plain = text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/g, ' ');
@@ -23,16 +23,32 @@ function readStep() {
   }
 }
 
+function delivery(label,step,alert) {
+  show(label,{kind:'truck',title:label,subtitle:'Commande · Préparation · Trajet · Livraison',
+    color:step?'53db99':'ff7373',step,alert,follow:step>0 && step<4 ? {} : null});
+}
+if (titan.initial) {
+  let last = titan.initial.label;
+  return observe(doc=>{
+    const state = readStep(doc);
+    if (!state) return false;
+    const [,label,step] = state;
+    delivery(label,step,last!==label);
+    last = label;
+    if (!step || step===4) return 'done';
+  },30);
+}
 let previous, pending, heartbeat, dismiss;
 function refresh(force = false) {
   const current = readStep();
   if (current === previous && (!force || !current || [0, 4].includes(current[2]))) return;
   clearTimeout(dismiss);
+  const changed = !!previous && previous !== current;
   previous = current;
-  if (!current) return titan.browser.status();
+  if (!current) return show();
   const [, label, step] = current;
-  titan.browser.status(label, step);
-  if (step === 0 || step === 4) dismiss = setTimeout(() => titan.browser.status(), 30000);
+  delivery(label,step,changed);
+  if (step === 0 || step === 4) dismiss = setTimeout(() => show(), 30000);
 }
 
 const observer = new MutationObserver(() => {
@@ -43,7 +59,7 @@ function stop() {
   clearInterval(heartbeat);
   clearTimeout(pending);
   clearTimeout(dismiss);
-  if (previous) titan.browser.status();
+  if (previous) show();
   previous = pending = null;
 }
 function start() {

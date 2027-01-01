@@ -3,8 +3,9 @@
   "name": "Price Tracker",
   "description": "Pointez le prix d’un produit pour suivre son évolution, comparer et définir un seuil d’alerte.",
   "author": "TitanFox",
-  "version": "1.0",
-  "min_titanfox": "0.5.37",
+  "version": "1.1",
+  "min_titanfox": "0.5.38",
+  "follow": "page.js",
   "tools": true,
   "keep_active": true,
   "pages": [

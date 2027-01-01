@@ -1,5 +1,25 @@
 const { panel, el, button, watch, status } = titan.tools;
 const { browser, settings } = titan;
+function drops(doc) {
+  const nodes = [...doc.querySelectorAll('[role="progressbar"],[data-test-selector*="DropsCampaign"] span,.progress-bar')];
+  const values = nodes.map(n=>Number(n.getAttribute('aria-valuenow') ?? n.textContent.match(/(\d{1,3})\s*%/)?.[1]))
+    .filter(n=>n>=0 && n<=100);
+  return values.find(n=>n<100) ?? values[0];
+}
+function display(value, previous) {
+  titan.tools.show('Drop '+value+' %',{title:'Récompense Twitch',subtitle:value===100?'Terminée':'Visionnage en cours',
+    kind:'play',color:'bb98ff',progress:value/100,badge:value+'%',follow:value<100?{value}:null,alert:value===100 && previous<100});
+}
+if (titan.initial) {
+  let last = titan.initial.follow.value;
+  return titan.tools.observe(doc=>{
+    const value = drops(doc);
+    if (value==null) return false;
+    display(value,last);
+    last = value;
+    if (value===100) return 'done';
+  });
+}
 const channels = text => [...new Set(text.toLowerCase().split(/[,\s]+/).filter(n => /^[a-z0-9_]{2,25}$/.test(n)))];
 titan.commands.on('multi', () => {
   const box = panel('Twitch · Multistream');
@@ -32,12 +52,9 @@ const states = new Map();
 let previous;
 watch(() => {
   if (settings.get('drops') && location.pathname.startsWith('/drops/inventory')) {
-    const candidates = [...document.querySelectorAll('[role="progressbar"],[data-test-selector*="DropsCampaign"] span,.progress-bar')];
-    const values = candidates.map(n => Number(n.getAttribute('aria-valuenow') ?? n.textContent.match(/(\d{1,3})\s*%/)?.[1]))
-      .filter(n => n >= 0 && n <= 100);
-    const value = values.find(n => n < 100) ?? values[0];
+    const value = drops(document);
     if (value != null) {
-      status('Drop ' + value + ' %', Math.min(4, 1 + Math.floor(value * .03)));
+      display(value,previous);
       if (value === 100 && previous < 100) browser.toast('Twitch · Drop terminé');
       previous = value;
     } else status();

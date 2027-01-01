@@ -25,7 +25,9 @@ async function record(done = false) {
   const seen = done || (duration > 0 && position >= duration * .95);
   if (seen) finished = url;
   await storage.set(key, { url, title:document.title.slice(0,180), position, duration, seen, time:Date.now() });
-  status(seen ? 'Épisode vu' : 'Lecture ' + Math.floor(position/60) + ' min', seen ? 4 : 2);
+  titan.tools.show(seen ? 'Épisode vu' : 'Lecture ' + Math.floor(position/60) + ' min',{
+    title:document.title,kind:'play',color:'ffab6e',progress:seen?1:position/duration,
+    subtitle:seen?'Épisode terminé':Math.ceil((duration-position)/60)+' min restantes'});
 }
 watch(async () => {
   if (!episode()) return;

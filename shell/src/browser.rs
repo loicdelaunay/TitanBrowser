@@ -43,6 +43,7 @@ mod split;
 mod user_filters;
 mod windows_menu;
 mod activities;
+mod live;
 mod addons;
 mod blocked_windows;
 mod web_apps;
@@ -1507,7 +1508,7 @@ impl Browser {
             // Une autre fenêtre devient la fenêtre principale.
             let next = others[0];
             cx.defer(move |cx| {
-                let _ = next.update(cx, |browser, _, _| browser.promote_to_main());
+                let _ = next.update(cx, |browser, _, cx| browser.promote_to_main(cx));
             });
         }
         true
@@ -1989,6 +1990,7 @@ impl Browser {
                 return;
             },
             EngineEvent::Exited(reason) => {
+                self.addons.live.jobs.clear();
                 log::error!("moteur arrêté : {reason}");
                 self.engine = None;
                 self.engine_task = None;
@@ -2029,6 +2031,7 @@ impl Browser {
                 }
                 self.send(ShellMsg::SetColorScheme { dark: Theme::get(cx).dark });
                 self.send_engine_options();
+                self.watch_workers(cx);
                 self.send_adblock_settings();
                 self.sent_notice_decisions = None;
                 self.send_notice_decisions();
@@ -2195,6 +2198,7 @@ impl Browser {
             EngineMsg::AddonMessage { id, body } => self.on_addon_message(id, &body, window, cx),
             EngineMsg::TranslateMessage { id, body } => return self.on_translate_message(id, &body, cx),
             EngineMsg::TranslatorReply { body } => return self.on_translator_reply(&body, cx),
+            EngineMsg::AddonCard { worker, body } => return self.worker_card(&worker, &body, window, cx),
             EngineMsg::WindowBlocked { id, url, .. } => self.on_window_blocked(id, url, cx),
             EngineMsg::AdblockStatus { enabled, rules } => {
                 self.adblock_rules = enabled.then_some(rules);
@@ -3116,9 +3120,11 @@ impl Browser {
 
     /// Promeut une fenêtre secondaire en fenêtre principale quand l'ancienne principale
     /// se ferme après transfert de son dernier onglet.
-    pub(super) fn promote_to_main(&mut self) {
+    pub(super) fn promote_to_main(&mut self, cx: &mut Context<Self>) {
         if self.mode == Mode::Window {
             self.mode = Mode::Main;
+            self.sync_workers();
+            self.watch_workers(cx);
             self.save_session(true);
         }
     }
@@ -3174,7 +3180,7 @@ impl Browser {
                 let drop = Some(target.compute_external_drop(local_px, target_window.scale_factor()));
                 target.accept_transfer(transfer, drop, target_window, cx);
                 if emptying && was_main {
-                    target.promote_to_main();
+                    target.promote_to_main(cx);
                 }
             });
             if emptying {

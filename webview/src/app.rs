@@ -72,6 +72,8 @@ mod reload;
 use cdp::{Driven, PageDialog};
 use native_blocker::{NativeBlocker, NativeEvent};
 mod translator;
+#[path = "../../shared/background_view.rs"]
+mod background_view;
 
 /// Événements postés dans la boucle winit.
 pub enum UserEvent {
@@ -1502,6 +1504,7 @@ struct Engine {
     settings_view: Option<(WebView, SettingsJob, std::time::Instant)>,
     /// Page invisible du traducteur (voir `translator`).
     translator: Option<WebView>,
+    workers: HashMap<String, WebView>,
     /// Fenêtres popup ouvertes par les pages (connexions OAuth…).
     popup_windows: HashMap<TabId, PopupWindow>,
     /// Onglets ouverts par une page (`window.open`, `target=_blank`) et
@@ -1617,6 +1620,7 @@ impl Engine {
             settings_jobs: std::collections::VecDeque::new(),
             settings_view: None,
             translator: None,
+            workers: HashMap::new(),
             popup_windows: HashMap::new(),
             openers: HashMap::new(),
             extensions_synced: false,
@@ -3778,6 +3782,7 @@ impl Engine {
                     reload::clear_cache(&tab.core, || {});
                 }
             },
+            ShellMsg::SetAddonWorkers { jobs } => self.set_workers(jobs),
             ShellMsg::SetAddons { scripts, live } => {
                 let changed = *self.shared.addon_scripts.borrow() != scripts;
                 *self.shared.addon_scripts.borrow_mut() = scripts;
