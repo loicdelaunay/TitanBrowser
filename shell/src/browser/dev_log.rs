@@ -286,6 +286,7 @@ impl Browser {
             EngineMsg::PermissionRequest { id, origin, kind, .. } => (*id, format!("autorisation demandée : {kind} par {origin}")),
             EngineMsg::PageFullscreen { id, fullscreen } => (*id, format!("plein écran : {fullscreen}")),
             EngineMsg::Download { id, url, .. } => (*id, format!("téléchargement {url}")),
+            EngineMsg::Login { id, .. } => (*id, "identifiants demandés par le serveur".into()),
             EngineMsg::Dialog { id, .. } => (*id, "dialogue de la page".into()),
             EngineMsg::TabClosed { id } => {
                 self.dev_log.tabs.remove(id);

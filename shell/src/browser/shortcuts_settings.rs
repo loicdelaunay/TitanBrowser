@@ -6,7 +6,7 @@ use gpui::{ClickEvent, Context, Div, KeystrokeEvent, Subscription, Window, div, 
 use titanfox_ipc::shortcuts::{ACTIONS, Action, Chord, active_chords, set_chords};
 use titanfox_ipc::{ShellMsg, Shortcut, shortcuts};
 
-use super::settings_page::{Block, Row, SHORTCUTS_CATEGORY};
+use super::settings_page::{Block, Row, Section};
 use super::{Browser, TabContent};
 use crate::assets::Icon;
 use crate::keys::{self, MAC};
@@ -66,7 +66,7 @@ impl Browser {
         // Page quittée : la frappe est pour autre chose. (La recherche des
         // réglages montre aussi les raccourcis.)
         let shown = self.tabs[self.active].content == TabContent::Page(InternalPage::Settings)
-            && (self.settings_category == SHORTCUTS_CATEGORY || !self.settings_search.read(cx).text().is_empty());
+            && (self.settings_section == Section::Shortcuts || !self.settings_search.read(cx).text().is_empty());
         let Some(recording) = self.recording.as_mut().filter(|_| shown) else {
             self.recording = None;
             return;

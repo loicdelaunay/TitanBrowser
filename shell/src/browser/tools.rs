@@ -195,7 +195,7 @@ impl Browser {
     /// Dit à l'utilisateur qu'un assistant pilote le navigateur.
     pub fn announce_assistant(&mut self, cx: &mut Context<Self>) {
         if self.settings().mcp_notice {
-            self.notice = Some("Un assistant pilote TitanFox. Pour l'arrêter : Réglages › Développeurs › Pilotage par MCP.".into());
+            self.notice = Some("Un assistant pilote TitanFox. Pour l'arrêter : Réglages › TitanFox › Développeurs › Pilotage par MCP.".into());
             cx.notify();
         }
     }

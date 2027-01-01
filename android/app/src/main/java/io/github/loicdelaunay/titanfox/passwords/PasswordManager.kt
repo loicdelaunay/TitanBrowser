@@ -16,6 +16,7 @@ import io.github.loicdelaunay.titanfox.PasswordPrefs
 import io.github.loicdelaunay.titanfox.browser.Tab
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import uniffi.titanfox_core_ffi.HttpLoginSecret
 import uniffi.titanfox_core_ffi.CoreException
 import uniffi.titanfox_core_ffi.PasswordEvent
 import uniffi.titanfox_core_ffi.PasswordOffer
@@ -251,6 +252,19 @@ class PasswordManager(
     fun refuse(tab: Tab, never: Boolean) {
         offers.remove(tab.id)
         background({ core.refuseOffer(tab.id.toULong(), never) }) { if (never) changed() }
+    }
+
+    // --- Serveurs protégés (« htaccess ») ----------------------------------------
+
+    /** Identifiants gardés pour le serveur de `url` ; `then` est toujours appelé, sur le fil de l'interface. */
+    fun serverLogin(url: String, realm: String, then: (HttpLoginSecret?) -> Unit) = worker.execute {
+        val saved = runCatching { core.httpLogin(url, realm) }.getOrNull()
+        main.post { then(saved) }
+    }
+
+    /** Garde ces identifiants, ou oublie ceux qui étaient connus. */
+    fun rememberServer(url: String, realm: String, user: String, password: String, remember: Boolean, known: Boolean) {
+        if (remember || known) background({ core.rememberHttpLogin(url, realm, user, password, remember) }) { changed() }
     }
 
     fun changed() {

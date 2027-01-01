@@ -350,9 +350,9 @@ impl Browser {
                             .child(div().headline_small().text_center().child(format!("« {} » est installée", app.name)))
                             .child(div().body_medium().text_center().text_color(theme.on_surface_variant).child(
                                 if shortcut.is_some() {
-                                    "Elle est dans le menu Démarrer, dossier TitanFox, et dans Réglages › Applications."
+                                    "Elle est dans le menu Démarrer, dossier TitanFox, et dans Réglages › Extensions et addons › Applications web."
                                 } else {
-                                    "Elle est dans Réglages › Applications."
+                                    "Elle est dans Réglages › Extensions et addons › Applications web."
                                 },
                             )),
                     )

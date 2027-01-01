@@ -12,7 +12,7 @@ comme dans les applications web installées (PWA).
 
 ## Se servir des addons
 
-- **Ordinateur** : *Réglages › Addons*. On y active, règle, installe et retire les addons.
+- **Ordinateur** : *Réglages › Extensions et addons › Addons*. On y active, règle, installe et retire les addons.
 - **Android** : *Réglages › Addons*.
 - Sur un site où un addon agit, le menu **⋮** montre ses commandes et ses réglages.
 

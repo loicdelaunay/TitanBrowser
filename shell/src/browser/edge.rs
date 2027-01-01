@@ -20,7 +20,7 @@ use std::time::Duration;
 use gpui::{Anchor, AnyElement, Bounds, Context, Div, Pixels, Stateful, Task, Window, anchored, deferred, div, point, prelude::*, px};
 use titanfox_ipc::Rect;
 
-use super::{Browser, InternalPage, Mode};
+use super::{Browser, Mode};
 use crate::assets::Icon;
 use crate::platform::{self, Battery, Notch, PowerSaving};
 use crate::settings::{TabLayout, TabsSide};
@@ -305,8 +305,7 @@ impl Browser {
                 .tooltip(crate::ui::tooltip(tip))
                 .child(icon(Icon::EnergySavingsLeaf, px(15.), if saving { green } else { color }))
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.settings_category = super::settings_page::PERFORMANCE_CATEGORY;
-                    this.show_page(InternalPage::Settings, window, cx);
+                    this.open_settings(super::settings_page::Section::Memory, window, cx);
                 }))
         });
         let battery = self.edge.battery.map(|battery| {

@@ -116,7 +116,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if page := PAGES.get(self.path.partition("?")[0]):
             self.wfile.write(page.encode())
             return
-        if self.path == "/prive":
+        if self.path.partition("?")[0] == "/prive":
             self.wfile.write("<!doctype html><title>Privé</title><h1>Espace privé ouvert</h1>".encode())
             return
         if self.path.startswith("/images"):
@@ -224,6 +224,17 @@ def wait(text, seconds=45):
     raise AssertionError(f"« {text} » absent de l'écran, qui montre : {[n[0][:60] for n in seen]}")
 
 
+def visit(url, text, seconds=25):
+    """Ouvre une page et attend son texte. L'outil qui lit l'écran rate parfois une page pourtant affichée : rouverte une fois."""
+    open_url(url)
+    try:
+        return wait(text, seconds)
+    except AssertionError:
+        print(f"       « {text} » non lu, page rouverte", flush=True)
+        open_url(url)
+        return wait(text, seconds)
+
+
 def tap_exact(text, seconds=10):
     """Touche ce texte précis (« Enregistrer », pas « Enregistrer le mot de passe ? »)."""
     end = time.time() + seconds
@@ -279,6 +290,30 @@ def password_protected_site():
         tap("Se connecter")
         if password == "faux":
             wait("mot de passe refusé")
+    wait("Espace privé ouvert")
+
+
+def remembered_login():
+    """Le moteur a tout oublié, pas TitanFox : sans https, il propose les identifiants ; un toucher suffit."""
+    adb("shell", "am", "force-stop", PACKAGE)
+    time.sleep(1)
+    open_url(f"{LOCAL}/prive?garder")
+    wait("Connexion à", 60)
+    fill("Identifiant", "renard")
+    fill("Mot de passe", "terrier")
+    tap("Se souvenir de ces identifiants")
+    time.sleep(1)
+    shot("identifiants-case")
+    tap("Se connecter")
+    wait("Espace privé ouvert")
+    time.sleep(2)
+    adb("shell", "am", "force-stop", PACKAGE)
+    time.sleep(1)
+    open_url(f"{LOCAL}/prive?retour")
+    wait("Connexion à", 60)
+    wait("renard", 5)
+    shot("identifiants-proposes")
+    tap("Se connecter")
     wait("Espace privé ouvert")
 
 
@@ -450,9 +485,11 @@ def user_script_installed():
         wait("Script du terrier 1.0", 12)
     except AssertionError:
         print("       message d'installation non vu", flush=True)
-    for visit in (1, 2):
-        open_url(f"{SECURE}/script?{visit}")
-        wait(f"Script actif, visite {visit}")
+    visits = []
+    for turn in (1, 2):
+        seen = visit(f"{SECURE}/script?{turn}", "Script actif, visite")
+        visits.append(int(re.search(r"visite (\d+)", find("Script actif", seen)[0]).group(1)))
+    assert visits[1] > visits[0] >= 1, f"données du script perdues : {visits}"
 
 
 def sync_account():
@@ -716,7 +753,7 @@ def main():
     if SYNC:
         sync_server = start_sync_server()
         optimize_steps = (sync_account, optimized_images, many_slow_images, without_the_server)
-    failures = run((declined, local_network, login_stays_with_its_tab, password_protected_site, back_after_a_link, back_after_a_link_with_result, insecure_site, accepted_site_opens_again, redirect_to_http, bad_certificate, unknown_site, page_after_an_error, addon_changes_the_page, user_script_installed, password_saved_then_filled, page_captured, site_notification, *optimize_steps))
+    failures = run((declined, local_network, login_stays_with_its_tab, password_protected_site, back_after_a_link, back_after_a_link_with_result, insecure_site, accepted_site_opens_again, redirect_to_http, bad_certificate, unknown_site, page_after_an_error, addon_changes_the_page, user_script_installed, password_saved_then_filled, page_captured, site_notification, remembered_login, *optimize_steps))
     # Application neuve : la proposition revient, acceptée cette fois.
     adb("uninstall", PACKAGE)
     adb("install", "-g", APK)

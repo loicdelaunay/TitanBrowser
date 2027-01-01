@@ -1,5 +1,6 @@
 package io.github.loicdelaunay.titanfox.browser
 
+import uniffi.titanfox_core_ffi.HttpLoginSecret
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -48,7 +49,19 @@ class PermissionPrompt(
  * Identifiants demandés par le serveur `server` (protection HTTP, « htaccess ») ;
  * `realm` : ce que le site en dit ; `refused` : les précédents ne vont pas.
  */
-class LoginPrompt(val tab: Long, val server: String, val realm: String, val refused: Boolean, val secure: Boolean, val onResult: (user: String, password: String) -> Unit, val onCancel: () -> Unit)
+class LoginPrompt(
+    val tab: Long,
+    val server: String,
+    val realm: String,
+    val refused: Boolean,
+    val secure: Boolean,
+    /** Identifiants dont TitanFox se souvient, à confirmer d'un toucher. */
+    val saved: HttpLoginSecret? = null,
+    /** Propose de s'en souvenir (jamais en navigation privée). */
+    val canRemember: Boolean = false,
+    val onResult: (user: String, password: String, remember: Boolean) -> Unit,
+    val onCancel: () -> Unit,
+)
 
 /** Téléchargement à confirmer : nom proposé, puis dossier choisi. */
 data class DownloadPrompt(val url: String, val name: String, val referrer: String?, val cookies: String?, val userAgent: String?)

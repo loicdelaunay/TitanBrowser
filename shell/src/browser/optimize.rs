@@ -7,8 +7,8 @@ use titanfox_ipc::{OptimizeConfig, ShellMsg};
 
 use super::Browser;
 use super::overlay::{MenuEntry, MenuItem};
-use super::settings_page::{Block, Row, human_size};
-use crate::omnibox::InternalPage;
+use super::settings_page::{Block, Row, Section, human_size};
+use crate::assets::Icon;
 use crate::settings::{EngineKind, OptimizeLevel};
 use crate::sync::account;
 use crate::theme::Theme;
@@ -106,18 +106,19 @@ impl Browser {
         }
         let enabled = self.settings().optimize.enabled;
         Some(
-            MenuItem::new("Activer l'optimisation réseau", move |this, window, cx| {
+            MenuItem::new("Optimisation réseau", move |this, window, cx| {
                 // Sans serveur, rien à activer : les réglages disent quoi faire.
                 if !enabled && !Self::sync_signed_in(cx) {
                     this.notice = Some(
-                        "L'optimisation réseau passe par votre serveur TitanFox : connectez-vous d'abord dans Réglages › Synchronisation.".into(),
+                        "L'optimisation réseau passe par votre serveur TitanFox : connectez-vous d'abord dans Réglages › Compte et profils › Synchronisation.".into(),
                     );
-                    this.show_page(InternalPage::Settings, window, cx);
+                    this.open_settings(Section::Sync, window, cx);
                     return;
                 }
                 this.toggle_optimize(cx);
             })
-            .checked(enabled)
+            .icon(Icon::Speed)
+            .toggled(enabled)
             .into(),
         )
     }
@@ -141,7 +142,7 @@ impl Browser {
             return block;
         }
         let state = if !Self::sync_signed_in(cx) {
-            "Demande un compte sur votre serveur TitanFox (Réglages › Synchronisation).".to_owned()
+            "Demande un compte sur votre serveur TitanFox (Réglages › Compte et profils › Synchronisation).".to_owned()
         } else if let Some(trouble) = self.optimizing.trouble.as_deref().filter(|_| settings.enabled) {
             trouble_text(trouble).to_owned()
         } else {

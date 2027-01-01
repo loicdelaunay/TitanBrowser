@@ -279,7 +279,7 @@ impl Engine {
     /// Montre à l'utilisateur le dialogue d'une page affichée, si l'assistant
     /// n'y a pas répondu : sans cela, la page semblerait figée.
     pub(super) fn show_page_dialog(&self, id: TabId) {
-        if !self.is_shown(id) || self.shared.shown_dialog.get().is_some() {
+        if !self.is_shown(id) || self.shared.shown_dialog.get().is_some() || self.show_login(id) {
             return;
         }
         let dialogs = self.shared.page_dialogs.borrow();
@@ -299,9 +299,11 @@ impl Engine {
     /// Réponse de l'utilisateur dans le dialogue du shell.
     pub(super) fn on_dialog_result(&mut self, ok: bool, value: Option<String>) {
         // Le shell a déjà fermé son dialogue.
-        let Some(id) = self.shared.shown_dialog.take() else { return };
-        if let Some(Err(error)) = self.shared.answer_page_dialog(id, ok, value.as_deref()) {
-            eprintln!("titanfox-webview : onglet {id} : {error}");
+        if self.on_login_result(ok, value.as_deref()).is_none() {
+            let Some(id) = self.shared.shown_dialog.take() else { return };
+            if let Some(Err(error)) = self.shared.answer_page_dialog(id, ok, value.as_deref()) {
+                eprintln!("titanfox-webview : onglet {id} : {error}");
+            }
         }
         // Deux pages côte à côte : l'autre attendait peut-être son tour.
         for other in self.active.into_iter().chain(self.beside.map(|beside| beside.id)) {
@@ -316,6 +318,7 @@ impl Engine {
         {
             self.shared.hide_shown_dialog(shown);
         }
+        self.logins_follow_the_active_tab();
         self.show_page_dialog(active);
     }
 }

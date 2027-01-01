@@ -202,6 +202,8 @@ press(48)
 usleep(300_000)
 for letter in CommandLine.arguments[2].utf16 { press(0, [letter]) }
 usleep(300_000)
+// « Se souvenir de ces identifiants » : la case suit le mot de passe.
+if CommandLine.arguments.count > 3 { press(48); usleep(300_000); press(49); usleep(500_000) }
 press(36)
 // Le programme s'arrête : la dernière frappe doit d'abord être remise.
 usleep(500_000)
@@ -212,7 +214,7 @@ sleep 4; screencapture -x "$out/identifiants.png"
 "$site/taper" renard faux
 sleep 3; screencapture -x "$out/identifiants-refuses.png"
 if shown "Prive ouvert"; then check "un mauvais mot de passe est refusé" 1; else check "un mauvais mot de passe est refusé" 0; fi
-"$site/taper" renard "terrier é"
+"$site/taper" renard "terrier é" garder
 wait_for 20 shown "Prive ouvert"; check "le site protégé s'ouvre avec le bon" $?
 open -a "$app" "$base/prive.csv"
 
@@ -227,6 +229,13 @@ wait_for 20 holds titanfox-reponse.csv mois=mars; check "la réponse à un formu
 sleep 1
 screencapture -x "$out/telechargements.png"
 rm -f "$HOME/Downloads/"titanfox-export*.json "$HOME/Downloads/"titanfox-reserve*.bin "$HOME/Downloads/"titanfox-reponse*.csv "$HOME/Downloads/"titanfox-prive*.csv
+
+# TitanFox relancé : WebKit a tout oublié, le coffre non.
+pkill -x titanfox; sleep 3
+if grep -aq "terrier é" "$data/"passwords*; then check "rien en clair dans le coffre" 1; else check "rien en clair dans le coffre" 0; fi
+open -a "$app" "$base/prive.html?relance"
+wait_for 40 shown "Prive ouvert"; check "relancé, TitanFox se connecte seul au site protégé" $?
+screencapture -x "$out/identifiants-relance.png"
 
 pkill -x titanfox
 rm -rf "$helper"

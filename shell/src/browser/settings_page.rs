@@ -10,22 +10,132 @@ use crate::omnibox::InternalPage;
 use crate::platform::{self, GpuPreference};
 use crate::settings::{
     AddressBarWidth, BarVisibility, DarkModeMode, DarkModeSettings, EngineKind, FILTER_CATALOG,
-    FingerprintLevel, SiteDarkMode, TabLayout, TabsSide, TrackingLevel, valid_filter_list_url,
+    AfterClose, FingerprintLevel, SiteDarkMode, TabLayout, TabsSide, TrackingLevel, valid_filter_list_url,
 };
 use crate::theme::{
     ColorSource, Contrast, Density, SEED_PRESETS, Theme, ThemeMode, ThemeStyle, Typography, shape,
 };
 use crate::ui::{card, chip, divider, filled_button, icon, icon_button, segmented, setting_row, switch, text_button};
 
-/// Index des catégories ouvertes depuis d'autres écrans.
-pub(super) const PRIVACY_CATEGORY: usize = 5;
-pub(super) const FEATURES_CATEGORY: usize = 6;
-pub(super) const BOOKMARKS_CATEGORY: usize = 7;
-const ADDONS_CATEGORY: usize = 11;
-pub(super) const PERFORMANCE_CATEGORY: usize = 13;
-pub(super) const SYNC_CATEGORY: usize = 14;
-pub(super) const PROFILES_CATEGORY: usize = 15;
-pub(super) const SHORTCUTS_CATEGORY: usize = 18;
+/// Une page de réglages. D'autres écrans ouvrent la leur avec
+/// [`Browser::open_settings`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum Section {
+    #[default]
+    Startup,
+    Search,
+    Downloads,
+    Shortcuts,
+    Appearance,
+    DarkMode,
+    Bookmarks,
+    Tabs,
+    Pages,
+    Reader,
+    Translate,
+    Shields,
+    Blocker,
+    Permissions,
+    Network,
+    Data,
+    Passwords,
+    Forms,
+    Extensions,
+    Addons,
+    Apps,
+    Memory,
+    Rendering,
+    Optimize,
+    Engine,
+    Sync,
+    Profiles,
+    Updates,
+    Developer,
+    About,
+}
+
+/// Une entrée du menu des réglages ; ses pages s'affichent dessous quand elle
+/// est choisie.
+struct Group {
+    title: &'static str,
+    icon: Icon,
+    sections: &'static [(Section, &'static str)],
+}
+
+const GROUPS: &[Group] = &[
+    Group {
+        title: "Général",
+        icon: Icon::Settings,
+        sections: &[
+            (Section::Startup, "Démarrage"),
+            (Section::Search, "Recherche"),
+            (Section::Downloads, "Téléchargements"),
+            (Section::Shortcuts, "Raccourcis"),
+        ],
+    },
+    Group {
+        title: "Apparence",
+        icon: Icon::Palette,
+        sections: &[
+            (Section::Appearance, "Thème"),
+            (Section::DarkMode, "Mode sombre des sites"),
+            (Section::Bookmarks, "Marque-pages"),
+        ],
+    },
+    Group { title: "Onglets", icon: Icon::Tab, sections: &[(Section::Tabs, "Onglets")] },
+    Group {
+        title: "Navigation",
+        icon: Icon::SwipeVertical,
+        sections: &[(Section::Pages, "Affichage des pages"), (Section::Reader, "Mode lecture"), (Section::Translate, "Traduction")],
+    },
+    Group {
+        title: "Confidentialité",
+        icon: Icon::ShieldFill,
+        sections: &[
+            (Section::Shields, "Protections"),
+            (Section::Blocker, "Bloqueur de publicités"),
+            (Section::Permissions, "Autorisations des sites"),
+            (Section::Network, "Réseau"),
+            (Section::Data, "Données et cache"),
+        ],
+    },
+    Group {
+        title: "Mots de passe et cartes",
+        icon: Icon::Key,
+        sections: &[(Section::Passwords, "Mots de passe"), (Section::Forms, "Adresses et cartes")],
+    },
+    Group {
+        title: "Extensions et addons",
+        icon: Icon::Extension,
+        sections: &[(Section::Extensions, "Extensions"), (Section::Addons, "Addons"), (Section::Apps, "Applications web")],
+    },
+    Group {
+        title: "Performance",
+        icon: Icon::Speed,
+        sections: &[
+            (Section::Memory, "Mémoire et énergie"),
+            (Section::Rendering, "Graphismes"),
+            (Section::Optimize, "Optimisation réseau"),
+            (Section::Engine, "Moteur de rendu"),
+        ],
+    },
+    Group {
+        title: "Compte et profils",
+        icon: Icon::AccountCircle,
+        sections: &[(Section::Sync, "Synchronisation"), (Section::Profiles, "Profils")],
+    },
+    Group {
+        title: "TitanFox",
+        icon: Icon::Info,
+        sections: &[(Section::Updates, "Mises à jour"), (Section::Developer, "Développeurs"), (Section::About, "À propos")],
+    },
+];
+
+impl Group {
+    fn has(&self, section: Section) -> bool {
+        self.sections.iter().any(|(own, _)| *own == section)
+    }
+}
 
 /// Un réglage : libellé, description et commande.
 pub(super) struct Row {
@@ -88,12 +198,6 @@ pub(super) struct Block {
     pub(super) title: &'static str,
     pub(super) rows: Vec<Row>,
     pub(super) advanced: Vec<Row>,
-}
-
-struct Category {
-    title: &'static str,
-    icon: Icon,
-    blocks: Vec<Block>,
 }
 
 /// Minuscules sans accents, pour une recherche tolérante.
@@ -167,76 +271,68 @@ impl Browser {
             .child(div().flex_1().min_w_0().text_color(theme.on_surface).child(value))
     }
 
-    fn categories(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Category> {
-        let theme = Theme::get(cx);
-        vec![
-            Category { title: "Apparence", icon: Icon::Palette, blocks: vec![self.appearance_block(&theme, cx)] },
-            Category { title: "Onglets", icon: Icon::Tab, blocks: vec![self.tabs_block(&theme, cx)] },
-            Category {
-                title: "Navigation",
-                icon: Icon::SwipeVertical,
-                blocks: vec![self.navigation_block(&theme, cx), self.reader_block(&theme, cx), self.translate_block(&theme, cx)],
+    /// Ouvre la page des réglages sur `section`.
+    pub(super) fn open_settings(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose_section(section, window, cx);
+        self.show_page(InternalPage::Settings, window, cx);
+    }
+
+    /// Affiche `section` et prépare ce qu'elle montre.
+    fn choose_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_section = section;
+        self.settings_scroll.set_offset(gpui::Point::default());
+        self.settings_search.update(cx, |input, cx| input.set_text("", cx));
+        match section {
+            // Catalogue lu une première fois en ouvrant la page.
+            Section::Addons => self.first_catalogue_read(window, cx),
+            Section::Extensions => self.refresh_extensions(),
+            Section::Sync => {
+                if let Some(hub) = crate::sync::hub::hub(cx) {
+                    hub.update(cx, |hub, cx| hub.refresh_account(cx));
+                }
             },
-            Category { title: "Moteur de rendu", icon: Icon::Web, blocks: vec![self.engine_block(&theme, cx)] },
-            Category {
-                title: "Recherche",
-                icon: Icon::Search,
-                blocks: vec![self.search_block(&theme, cx)],
-            },
-            Category {
-                title: "Confidentialité",
-                icon: Icon::ShieldFill,
-                blocks: vec![
-                    self.privacy_shields_block(&theme, window, cx),
-                    self.blocker_block(&theme, cx),
-                    self.permissions_block(&theme, cx),
-                    self.network_block(&theme, cx),
-                    self.passwords_block(&theme, cx),
-                    self.forms_block(&theme, cx),
-                ],
-            },
-            Category {
-                title: "Features",
-                icon: Icon::Tune,
-                blocks: vec![self.features_block(&theme, cx)],
-            },
-            Category {
-                title: "Marque-pages",
-                icon: Icon::Bookmarks,
-                blocks: vec![self.bookmarks_bar_block(&theme, cx), self.bookmarks_block(&theme, cx)],
-            },
-            Category { title: "Téléchargements", icon: Icon::Download, blocks: vec![self.downloads_block(&theme, cx)] },
-            Category { title: "Données et cache", icon: Icon::Database, blocks: vec![self.data_block(&theme, cx)] },
-            Category { title: "Applications", icon: Icon::Apps, blocks: vec![self.apps_block(&theme, cx)] },
-            Category { title: "Addons", icon: Icon::Extension, blocks: vec![self.addons_block(&theme, cx)] },
-            Category { title: "Démarrage", icon: Icon::Rocket, blocks: vec![self.startup_block(&theme, cx)] },
-            Category {
-                title: "Performance",
-                icon: Icon::Memory,
-                blocks: vec![
-                    self.performance_memory_block(&theme, window, cx),
-                    self.performance_render_block(&theme, window, cx),
-                    self.optimize_block(&theme, cx),
-                ],
-            },
-            Category { title: "Synchronisation", icon: Icon::Cloud, blocks: self.sync_blocks(&theme, window, cx) },
-            Category { title: "Profils", icon: Icon::AccountCircle, blocks: vec![self.profiles_block(&theme, cx)] },
-            Category { title: "Mises à jour", icon: Icon::Update, blocks: vec![self.updates_block(&theme, window, cx)] },
-            Category { title: "Développeurs", icon: Icon::Code, blocks: self.developer_blocks(&theme, cx) },
-            Category { title: "Raccourcis", icon: Icon::Keyboard, blocks: self.shortcut_blocks(&theme, cx) },
-            Category { title: "À propos", icon: Icon::Info, blocks: vec![self.about_block(&theme, cx)] },
-        ]
+            _ => {},
+        }
+        cx.notify();
+    }
+
+    fn section_blocks(&mut self, section: Section, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<Block> {
+        match section {
+            Section::Startup => vec![self.startup_block(theme, cx)],
+            Section::Search => vec![self.search_block(theme, cx)],
+            Section::Downloads => vec![self.downloads_block(theme, cx)],
+            Section::Shortcuts => self.shortcut_blocks(theme, cx),
+            Section::Appearance => vec![self.appearance_block(theme, cx)],
+            Section::DarkMode => vec![self.features_block(theme, cx)],
+            Section::Bookmarks => vec![self.bookmarks_bar_block(theme, cx), self.bookmarks_block(theme, cx)],
+            Section::Tabs => vec![self.tabs_block(theme, cx), self.tab_behavior_block(theme, cx)],
+            Section::Pages => vec![self.navigation_block(theme, cx)],
+            Section::Reader => vec![self.reader_block(theme, cx)],
+            Section::Translate => vec![self.translate_block(theme, cx)],
+            Section::Shields => vec![self.privacy_shields_block(theme, window, cx)],
+            Section::Blocker => vec![self.blocker_block(theme, cx)],
+            Section::Permissions => vec![self.permissions_block(theme, cx)],
+            Section::Network => vec![self.network_block(theme, cx)],
+            Section::Data => vec![self.data_block(theme, cx)],
+            Section::Passwords => vec![self.passwords_block(theme, cx)],
+            Section::Forms => vec![self.forms_block(theme, cx)],
+            Section::Extensions => vec![self.extensions_block(theme, cx)],
+            Section::Addons => vec![self.addons_block(theme, cx)],
+            Section::Apps => vec![self.apps_block(theme, cx)],
+            Section::Memory => vec![self.performance_memory_block(theme, window, cx)],
+            Section::Rendering => vec![self.performance_render_block(theme, window, cx)],
+            Section::Optimize => vec![self.optimize_block(theme, cx)],
+            Section::Engine => vec![self.engine_block(theme, cx)],
+            Section::Sync => self.sync_blocks(theme, window, cx),
+            Section::Profiles => vec![self.profiles_block(theme, cx)],
+            Section::Updates => vec![self.updates_block(theme, window, cx)],
+            Section::Developer => self.developer_blocks(theme, cx),
+            Section::About => vec![self.about_block(theme, cx)],
+        }
     }
 
     fn appearance_block(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Block {
         let settings = self.settings().clone();
-        let tab_hover = segmented(
-            "tab-hover",
-            &[(crate::settings::TabHover::Card, "Carte d'aperçu"), (crate::settings::TabHover::Tooltip, "Infobulle")],
-            settings.tab_hover,
-            theme,
-            Self::setter(cx, |this, hover, _, cx| this.update_settings(cx, |s| s.tab_hover = hover)),
-        );
         let mode = segmented(
             "theme-mode",
             &[(ThemeMode::System, "Système"), (ThemeMode::Light, "Clair"), (ThemeMode::Dark, "Sombre")],
@@ -331,34 +427,10 @@ impl Browser {
                 Row::new("Couleur", "« Système » reprend la couleur d'accentuation du système.")
                     .keywords("accent dynamique material you")
                     .wide(swatches),
-                Row::new(
-                    "Survol des onglets",
-                    "Carte d'aperçu tout de suite (page, mémoire, processeur), ou infobulle du titre après un court délai.",
-                )
-                .keywords("survol infobulle apercu carte onglet memoire processeur cpu ram")
-                .control(tab_hover),
-                Row::new("Croix des onglets seulement au survol", "Le titre va jusqu'au bout de l'onglet ; la croix apparaît sous la souris.")
-                    .keywords("croix fermer onglet survol titre")
-                    .control(switch("tab-close-on-hover", settings.tab_close_on_hover, theme).on_click(cx.listener(
-                        |this, _: &ClickEvent, _, cx| this.update_settings(cx, |s| s.tab_close_on_hover = !s.tab_close_on_hover),
-                    ))),
             ],
             advanced: vec![
                 Row::new("Style de palette", "Manière de dériver les teintes de la couleur.").keywords("variante").wide(styles),
                 Row::new("Contraste", "Renforce l'écart entre le texte et le fond.").keywords("accessibilite lisibilite").control(contrast),
-                Row::new("Carte des onglets : aperçu de la page", "Image de la page, prise quand l'onglet est affiché.")
-                    .keywords("apercu image miniature onglet")
-                    .control(switch("tab-hover-preview", settings.tab_hover_preview, theme).on_click(cx.listener(
-                        |this, _: &ClickEvent, _, cx| this.update_settings(cx, |s| s.tab_hover_preview = !s.tab_hover_preview),
-                    ))),
-                Row::new(
-                    "Carte des onglets : mémoire et processeur",
-                    "Ressources du processus de la page (moteur WebView2) ; plusieurs onglets d'un même site peuvent le partager.",
-                )
-                .keywords("memoire ram processeur cpu onglet")
-                .control(switch("tab-hover-resources", settings.tab_hover_resources, theme).on_click(cx.listener(
-                    |this, _: &ClickEvent, _, cx| this.update_settings(cx, |s| s.tab_hover_resources = !s.tab_hover_resources),
-                ))),
             ],
         }
     }
@@ -465,6 +537,63 @@ impl Browser {
         }
     }
 
+    /// Ce que font les onglets : au survol, à la fermeture.
+    fn tab_behavior_block(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Block {
+        let settings = self.settings().clone();
+        let tab_hover = segmented(
+            "tab-hover",
+            &[(crate::settings::TabHover::Card, "Carte d'aperçu"), (crate::settings::TabHover::Tooltip, "Infobulle")],
+            settings.tab_hover,
+            theme,
+            Self::setter(cx, |this, hover, _, cx| this.update_settings(cx, |s| s.tab_hover = hover)),
+        );
+        let after_close = segmented(
+            "tab-after-close",
+            &[(AfterClose::LastUsed, "Dernier utilisé"), (AfterClose::Left, "Celui d'avant"), (AfterClose::Right, "Celui d'après")],
+            settings.after_close,
+            theme,
+            Self::setter(cx, |this, after, _, cx| this.update_settings(cx, |s| s.after_close = after)),
+        );
+        Block {
+            id: "tab-behavior",
+            title: "Survol et fermeture",
+            rows: vec![
+                Row::new(
+                    "Après la fermeture d'un onglet",
+                    "L'onglet affiché ensuite : le dernier que vous regardiez, celui de gauche ou celui de droite (au-dessus ou au-dessous sur le côté).",
+                )
+                .keywords("fermer fermeture suivant precedent gauche droite retour dernier utilise")
+                .wide(after_close),
+                Row::new(
+                    "Survol des onglets",
+                    "Carte d'aperçu tout de suite (page, mémoire, processeur), ou infobulle du titre après un court délai.",
+                )
+                .keywords("survol infobulle apercu carte onglet memoire processeur cpu ram")
+                .control(tab_hover),
+                Row::new("Croix des onglets seulement au survol", "Le titre va jusqu'au bout de l'onglet ; la croix apparaît sous la souris.")
+                    .keywords("croix fermer onglet survol titre")
+                    .control(switch("tab-close-on-hover", settings.tab_close_on_hover, theme).on_click(cx.listener(
+                        |this, _: &ClickEvent, _, cx| this.update_settings(cx, |s| s.tab_close_on_hover = !s.tab_close_on_hover),
+                    ))),
+            ],
+            advanced: vec![
+                Row::new("Carte des onglets : aperçu de la page", "Image de la page, prise quand l'onglet est affiché.")
+                    .keywords("apercu image miniature onglet")
+                    .control(switch("tab-hover-preview", settings.tab_hover_preview, theme).on_click(cx.listener(
+                        |this, _: &ClickEvent, _, cx| this.update_settings(cx, |s| s.tab_hover_preview = !s.tab_hover_preview),
+                    ))),
+                Row::new(
+                    "Carte des onglets : mémoire et processeur",
+                    "Ressources du processus de la page (moteur WebView2) ; plusieurs onglets d'un même site peuvent le partager.",
+                )
+                .keywords("memoire ram processeur cpu onglet")
+                .control(switch("tab-hover-resources", settings.tab_hover_resources, theme).on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| this.update_settings(cx, |s| s.tab_hover_resources = !s.tab_hover_resources),
+                ))),
+            ],
+        }
+    }
+
     fn engine_block(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Block {
         let settings = self.settings().clone();
         let status = match (&self.engine_state, &self.engine_name) {
@@ -528,8 +657,6 @@ impl Browser {
                 ],
                 settings.engine == EngineKind::System,
             ));
-        let extensions_dir = self.profile.data_dir.join("extensions");
-        let folder = extensions_dir.clone();
         let user_agent = self.user_agent_row(&settings, theme, cx);
         Block {
             id: "engine",
@@ -545,21 +672,6 @@ impl Browser {
             ],
             advanced: vec![
                 Row::new(
-                    "Extensions (WebView du système, expérimental)",
-                    "Charge les extensions décompressées au format Chrome / Edge (un dossier par extension, avec son \
-                     manifest.json). Les blocages et scripts de page fonctionnent ; les boutons et fenêtres \
-                     d'extension ne sont pas encore affichés.",
-                )
-                .keywords("extension chrome edge ublock module")
-                .control(switch("webview-extensions", settings.webview_extensions, theme).on_click(cx.listener(
-                    |this, _: &ClickEvent, window, cx| {
-                        this.update_settings(cx, |s| s.webview_extensions = !s.webview_extensions);
-                        if this.settings().engine == EngineKind::System {
-                            this.restart_engine(window, cx);
-                        }
-                    },
-                ))),
-                Row::new(
                     "Paiements sur le Web (expérimental)",
                     "Active l'API Payment Request de Chromium dans WebView2 (Google Pay…, quand un site le propose). \
                      Microsoft ne la documente pas pour WebView2 : elle peut être présente sans que le paiement \
@@ -574,19 +686,6 @@ impl Browser {
                         }
                     },
                 ))),
-                Row::new("Dossier des extensions", extensions_dir.display().to_string()).control(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .child(text_button("manage-extensions", "Gérer…", theme.primary).on_click(cx.listener(
-                            |this, _, window, cx| this.show_page(InternalPage::Extensions, window, cx),
-                        )))
-                        .child(text_button("open-extensions", "Ouvrir", theme.primary).on_click(move |_, _, _| {
-                            let _ = std::fs::create_dir_all(&folder);
-                            crate::platform::open_folder(&folder);
-                        })),
-                ),
                 Row::new(
                     "Données des sites",
                     "Chaque moteur garde ses propres cookies, connexions et stockage : après un changement, \
@@ -2456,19 +2555,20 @@ impl Browser {
             .w_full()
             .flex()
             .flex_col()
-            .child(div().pt(px(20.)).pb(px(8.)).px(px(4.)).title_small().text_color(theme.primary).child(title))
+            .child(div().pt(px(20.)).pb(px(8.)).px(px(4.)).when(!title.is_empty(), |line| line.title_small().text_color(theme.primary).child(title)))
             .child(body)
     }
 
     pub(super) fn render_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let theme = Theme::get(cx);
-        let categories = self.categories(window, cx);
         let query = query_words(self.settings_search.read(cx).text());
-        let selected = self.settings_category.min(categories.len() - 1);
+        let selected = self.settings_section;
 
-        // Menu des catégories.
+        // Menu : les groupes, et les pages de celui qui est ouvert.
         let mut nav = div()
-            .w(px(248.))
+            .id("settings-nav")
+            .overflow_y_scroll()
+            .w(px(288.))
             .h_full()
             .flex_none()
             .flex()
@@ -2490,13 +2590,22 @@ impl Browser {
                     .child(icon(Icon::Search, px(18.), theme.on_surface_variant))
                     .child(self.settings_search.clone()),
             );
-        for (index, category) in categories.iter().enumerate() {
-            let active = query.is_empty() && index == selected;
-            let content = if active { theme.on_secondary_container } else { theme.on_surface_variant };
+        for (index, group) in GROUPS.iter().enumerate() {
+            let open = query.is_empty() && group.has(selected);
+            let alone = group.sections.len() == 1;
+            let first = group.sections[0].0;
+            let content = if open && alone {
+                theme.on_secondary_container
+            } else if open {
+                theme.on_surface
+            } else {
+                theme.on_surface_variant
+            };
             let hover = theme.hover(content);
-            let mut item = div()
-                .id(("settings-category", index))
+            let item = div()
+                .id(("settings-group", index))
                 .h(px(44.))
+                .flex_none()
                 .px(px(16.))
                 .flex()
                 .items_center()
@@ -2505,26 +2614,40 @@ impl Browser {
                 .label_large()
                 .text_color(content)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.settings_category = index;
-                    this.settings_search.update(cx, |input, cx| input.set_text("", cx));
-                    // Catalogue lu une première fois en ouvrant la page.
-                    if index == ADDONS_CATEGORY {
-                        this.first_catalogue_read(window, cx);
+                    // Déjà ouvert : la page affichée reste.
+                    if !open {
+                        this.choose_section(first, window, cx);
                     }
-                    if index == SYNC_CATEGORY
-                        && let Some(hub) = crate::sync::hub::hub(cx)
-                    {
-                        hub.update(cx, |hub, cx| hub.refresh_account(cx));
-                    }
-                    cx.notify();
                 }))
-                .child(icon(category.icon, px(20.), content))
-                .child(category.title);
-            item = if active { item.bg(theme.secondary_container) } else { item.hover(move |style| style.bg(hover)) };
-            nav = nav.child(item);
+                .child(icon(group.icon, px(20.), if open && !alone { theme.primary } else { content }))
+                .child(div().flex_1().min_w_0().truncate().child(group.title))
+                .children((!alone).then(|| icon(if open { Icon::ExpandLess } else { Icon::ExpandMore }, px(18.), theme.on_surface_variant)));
+            nav = nav.child(if open && alone { item.bg(theme.secondary_container) } else { item.hover(move |style| style.bg(hover)) });
+            if !open || alone {
+                continue;
+            }
+            for (position, (section, title)) in group.sections.iter().copied().enumerate() {
+                let active = section == selected;
+                let content = if active { theme.on_secondary_container } else { theme.on_surface_variant };
+                let hover = theme.hover(content);
+                let item = div()
+                    .id(("settings-section", position))
+                    .h(px(36.))
+                    .flex_none()
+                    .ml(px(32.))
+                    .px(px(16.))
+                    .flex()
+                    .items_center()
+                    .rounded_full()
+                    .body_medium()
+                    .text_color(content)
+                    .on_click(cx.listener(move |this, _, window, cx| this.choose_section(section, window, cx)))
+                    .child(div().truncate().child(title));
+                nav = nav.child(if active { item.bg(theme.secondary_container) } else { item.hover(move |style| style.bg(hover)) });
+            }
         }
 
-        // Contenu : la catégorie choisie, ou les résultats de la recherche.
+        // Contenu : la page choisie, ou les résultats de la recherche.
         let mut content = div().w_full().max_w(px(760.)).flex().flex_col().pb(px(40.));
         if let Some(notice) = self.notice.clone() {
             content = content.child(
@@ -2543,27 +2666,47 @@ impl Browser {
             );
         }
         if query.is_empty() {
-            let category = categories.into_iter().nth(selected).expect("catégorie existante");
-            content = content.child(div().pt(px(24.)).title_large().text_color(theme.on_surface).child(category.title));
-            for block in category.blocks {
+            let title = GROUPS.iter().flat_map(|group| group.sections).find(|(own, _)| *own == selected).map_or("", |(_, title)| *title);
+            content = content.child(div().pt(px(24.)).title_large().text_color(theme.on_surface).child(title));
+            for mut block in self.section_blocks(selected, &theme, window, cx) {
+                // Le titre de la page suffit.
+                if block.title == title {
+                    block.title = "";
+                }
                 content = content.child(self.render_block(&theme, block, false, cx));
             }
         } else {
-            let mut found = false;
-            for category in categories {
-                for block in category.blocks {
-                    let title = format!("{} {}", category.title, block.title);
-                    let rows: Vec<Row> = block.rows.into_iter().filter(|row| row.matches(&title, &query)).collect();
-                    let advanced: Vec<Row> = block.advanced.into_iter().filter(|row| row.matches(&title, &query)).collect();
-                    if rows.is_empty() && advanced.is_empty() {
-                        continue;
+            let mut found = 0usize;
+            for group in GROUPS {
+                for (section, name) in group.sections.iter().copied() {
+                    let blocks = self.section_blocks(section, &theme, window, cx);
+                    for block in blocks {
+                        let title = format!("{} {name} {}", group.title, block.title);
+                        let rows: Vec<Row> = block.rows.into_iter().filter(|row| row.matches(&title, &query)).collect();
+                        let advanced: Vec<Row> = block.advanced.into_iter().filter(|row| row.matches(&title, &query)).collect();
+                        if rows.is_empty() && advanced.is_empty() {
+                            continue;
+                        }
+                        // Le chemin, pour retrouver le réglage la prochaine fois.
+                        let path = if group.sections.len() == 1 { group.title.to_owned() } else { format!("{} › {name}", group.title) };
+                        content = content.child(
+                            div()
+                                .id(("settings-found", found))
+                                .pt(px(20.))
+                                .px(px(4.))
+                                .label_medium()
+                                .text_color(theme.on_surface_variant)
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, window, cx| this.choose_section(section, window, cx)))
+                                .child(path),
+                        );
+                        found += 1;
+                        // Les réglages avancés trouvés sont montrés dépliés.
+                        content = content.child(self.render_block(&theme, Block { rows, advanced, ..block }, true, cx));
                     }
-                    found = true;
-                    // Les réglages avancés trouvés sont montrés dépliés.
-                    content = content.child(self.render_block(&theme, Block { rows, advanced, ..block }, true, cx));
                 }
             }
-            if !found {
+            if found == 0 {
                 content = content.child(Self::empty_state(&theme, Icon::Search, "Aucun réglage ne correspond"));
             }
         }
@@ -2575,6 +2718,7 @@ impl Browser {
             .child(
                 div()
                     .id("settings-scroll")
+                    .track_scroll(&self.settings_scroll)
                     .flex_1()
                     .min_w_0()
                     .h_full()
@@ -2587,6 +2731,17 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_section_is_in_the_menu_once() {
+        let listed: Vec<Section> = GROUPS.iter().flat_map(|group| group.sections).map(|(section, _)| *section).collect();
+        // `About` est la dernière de l'énumération.
+        assert_eq!(listed.len(), Section::About as usize + 1);
+        for (index, section) in listed.iter().enumerate() {
+            assert!(!listed[..index].contains(section), "{section:?} en double");
+        }
+        assert!(GROUPS.len() <= 10, "le menu doit tenir d'un coup d'œil");
+    }
 
     #[test]
     fn search_ignores_case_and_accents() {

@@ -67,6 +67,7 @@ mod forms;
 mod native_blocker;
 mod optimize;
 mod keys;
+mod login;
 mod page_menu;
 mod reload;
 use cdp::{Driven, PageDialog};
@@ -334,6 +335,7 @@ struct Shared {
     frozen: RefCell<HashSet<TabId>>,
     /// Page dont le shell affiche le dialogue.
     shown_dialog: Cell<Option<TabId>>,
+    logins: login::Logins,
 }
 
 impl Shared {
@@ -1597,6 +1599,7 @@ impl Engine {
             page_dialogs: RefCell::default(),
             frozen: RefCell::default(),
             shown_dialog: Cell::new(None),
+            logins: Default::default(),
         });
         shared.send(&EngineMsg::Ready { gpu: String::new(), engine: format!("WebView2 {version}"), native_ui: true });
         let native = NativeBlocker::new(&config);
@@ -2985,6 +2988,7 @@ impl Engine {
                         COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => {
                             eprintln!("titanfox-webview : onglet {id} : processus de la page arrêté ({reason})");
                             shared.close_page_dialog(id);
+                            shared.forget_logins(id);
                             shared.send(&EngineMsg::Crashed { id, reason: format!("Le processus de la page s'est arrêté ({reason}).") });
                         },
                         COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => {
@@ -3212,6 +3216,11 @@ impl Engine {
                 eprintln!("titanfox-webview : cadres non suivis : {error}");
             }
 
+            // --- Serveurs protégés par mot de passe.
+            if let Err(error) = login::watch(shared_ref, core, id) {
+                eprintln!("titanfox-webview : identifiants des serveurs laissés à WebView2 : {error}");
+            }
+
             // --- Liens magnet ouverts par la page (protocole externe).
             if let Ok(core18) = core.cast::<ICoreWebView2_18>() {
                 let proxy = shared_ref.proxy.clone();
@@ -3243,6 +3252,7 @@ impl Engine {
                         && args.NavigationId(&mut navigation).is_ok()
                     {
                         starting.navigations.borrow_mut().insert(id, navigation);
+                        starting.forget_logins(id);
                     }
                     Ok(())
                 })),
@@ -3267,6 +3277,7 @@ impl Engine {
                     let _ = args.NavigationId(&mut navigation);
                     if shared.navigations.borrow().get(&id).is_none_or(|last| *last == navigation) {
                         shared.loads.borrow_mut().finished(Page::Tab(id), Instant::now());
+                        shared.logins_settled(id);
                         shared.send(&EngineMsg::LoadStateChanged { id, state: LoadState::Complete });
                         let _ = shared.proxy.send_event(UserEvent::LoadFinished { id });
                     }
@@ -3617,6 +3628,8 @@ impl Engine {
         self.shared.loads.borrow_mut().forget(Page::Tab(id));
         self.shared.https_upgraded.borrow_mut().remove(&id);
         self.shared.close_page_dialog(id);
+        self.shared.forget_logins(id);
+        self.shared.logins_settled(id);
         self.shared.frozen.borrow_mut().remove(&id);
         if self.active == Some(id) {
             self.active = None;

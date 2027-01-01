@@ -188,7 +188,7 @@ fn serve(mut stream: TcpStream, server: &Server, keys: &KeyStore, lan: bool) -> 
             // Ralentit les essais au hasard depuis le réseau.
             thread::sleep(Duration::from_millis(400));
         }
-        let hint = "clé absente, inconnue ou sans le droit « réseau local » : TitanFox › Réglages › Développeurs › Pilotage par MCP";
+        let hint = "clé absente, inconnue ou sans le droit « réseau local » : TitanFox › Réglages › TitanFox › Développeurs › Pilotage par MCP";
         return respond(&mut stream, "401 Unauthorized", "WWW-Authenticate: Bearer\r\n", &json!({ "error": hint }).to_string());
     };
     if method != "POST" {

@@ -76,6 +76,16 @@ enum class Autoplay {
     @SerialName("never") NEVER,
 }
 
+/** Onglet affiché quand celui qu'on regarde se ferme. */
+@Serializable
+enum class AfterClose {
+    /** La page qui l'avait ouvert, sinon le suivant (comme Chrome). */
+    @SerialName("auto") AUTO,
+    @SerialName("last_used") LAST_USED,
+    @SerialName("left") LEFT,
+    @SerialName("right") RIGHT,
+}
+
 /** Optimisation réseau : à quel point les images sont réduites. */
 @Serializable
 enum class OptimizeLevel(
@@ -303,6 +313,8 @@ data class AppSettings(
     val addonsCatalogue: String = "",
     /** Glisser vers le haut sur le bouton des onglets : ferme l'onglet affiché. */
     val swipeUpCloseTab: Boolean = true,
+    /** Onglet affiché après une fermeture. */
+    val afterClose: AfterClose = AfterClose.AUTO,
     /** Navigation privée : réglages propres (moteur, bloqueur, mode sombre, cookies, lecture automatique). */
     val privateOwnSettings: Boolean = false,
     val privateSettings: PrivatePrefs = PrivatePrefs(),

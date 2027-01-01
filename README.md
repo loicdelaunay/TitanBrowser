@@ -138,7 +138,7 @@ Gardez une messagerie, des notes ou une encyclopédie à portée de main, en ver
 
 ## 7. Des addons qui changent les sites
 
-De petits modules propres à TitanFox, à installer depuis *Réglages › Addons*. Ils se mettent à jour seuls et marchent aussi dans les applications web.
+De petits modules propres à TitanFox, à installer depuis *Réglages › Extensions et addons*. Ils se mettent à jour seuls et marchent aussi dans les applications web.
 
 <table>
   <tr>
@@ -349,7 +349,7 @@ TitanFox gagne sur la mémoire et sur les sites chargés de publicités. Il rest
 
 macOS et Android ne sont pas construits à chaque version : s'ils manquent à la dernière, prenez-les dans la [précédente qui les contient](https://github.com/loicdelaunay/TitanBrowser/releases).
 
-**Ensuite** : *Réglages › Marque-pages* reprend vos favoris, *Réglages › Démarrage* fait de TitanFox le navigateur par défaut.
+**Ensuite** : *Réglages › Apparence › Marque-pages* reprend vos favoris, *Réglages › Général › Démarrage* fait de TitanFox le navigateur par défaut.
 
 ## Aller plus loin
 

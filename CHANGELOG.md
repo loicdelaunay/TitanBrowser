@@ -3,6 +3,21 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.39 — 2027-01-02
+
+Les sites protégés par mot de passe (« htaccess ») ne vous redemandent plus rien, les réglages de l'ordinateur tiennent en dix entrées, et vous choisissez l'onglet affiché quand un autre se ferme.
+
+### Nouveautés
+- **Sites protégés par mot de passe** : cochez « Se souvenir de ces identifiants » et TitanFox s'y connecte seul la fois suivante. Sans https, il remplit la fenêtre et attend votre clic. Les identifiants sont chiffrés sur l'appareil, jamais gardés en navigation privée, et s'oublient depuis ⋮ › Mots de passe (Android : Réglages › Mots de passe). Sous Windows, la fenêtre de TitanFox remplace celle d'Edge.
+- **Après la fermeture d'un onglet** (Réglages › Onglets) : revenez au dernier onglet utilisé, à celui d'avant ou à celui d'après. Sur Android, le choix est dans Réglages.
+- **Réglages plus clairs** sur ordinateur : dix entrées au lieu de vingt, chacune avec ses pages. La recherche indique où se trouve chaque réglage.
+- **Menu ⋮ › Extensions et addons** : toutes vos extensions et tous vos addons y sont. Un clic ouvre l'extension, ou les réglages de l'addon.
+
+### Corrections
+- L'optimisation réseau a son icône et un interrupteur dans le menu ⋮, comme la barre de favoris.
+- Windows : les fichiers d'un site protégé par mot de passe se téléchargent.
+- Deux pages côte à côte : fermer celle qui est active donne la main à l'autre.
+
 ## 0.5.38 — 2027-01-01
 
 Sur ordinateur, Gmail+ peut suivre plusieurs boîtes même après la fermeture des onglets Gmail. Une carte apparaît brièvement à l’arrivée d’un message. Survolez la capsule pour retrouver l’aperçu.

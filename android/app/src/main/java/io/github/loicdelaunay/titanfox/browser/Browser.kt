@@ -8,17 +8,18 @@ import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewFeature
+import io.github.loicdelaunay.titanfox.AfterClose
 import io.github.loicdelaunay.titanfox.AppSettings
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import uniffi.titanfox_core_ffi.SessionGroupRecord
 import uniffi.titanfox_core_ffi.SessionTabRecord
 
@@ -88,10 +89,10 @@ class Browser(
         if (loginPrompt?.tab == tab.id) askLogin(null)
     }
 
-    fun answerLogin(user: String, password: String) {
+    fun answerLogin(user: String, password: String, remember: Boolean) {
         val prompt = loginPrompt ?: return
         loginPrompt = null
-        prompt.onResult(user, password)
+        prompt.onResult(user, password, remember)
     }
 
     /** Messages brefs (barre en bas de l'écran). */
@@ -405,6 +406,7 @@ class Browser(
         cancelSleep(tab)
         activeId = tab.id
         tab.lastActive = System.currentTimeMillis()
+        tab.shownOrder = tabs.maxOf { it.shownOrder } + 1
         tab.webView?.onResume()
         barsHidden = false
         find = null
@@ -434,12 +436,27 @@ class Browser(
         if (splitId == tab.id) splitId = null
         if (activeId == tab.id) {
             activeId = null
-            val next = tab.openerId?.let { id -> tabs.firstOrNull { it.id == id } }
-                ?: tabs.getOrNull(index.coerceAtMost(tabs.lastIndex))
-            next?.let(::select)
+            tabAfterClose(tab, index)?.let(::select)
         }
         if (tab.incognito && tabs.none { it.incognito }) forgetIncognito()
         changed()
+    }
+
+    /** Onglet à afficher quand `closed`, qui était à la place `index`, vient de partir. */
+    private fun tabAfterClose(closed: Tab, index: Int): Tab? {
+        val choice = settings().afterClose
+        if (choice == AfterClose.AUTO) {
+            closed.openerId?.let { id -> tabs.firstOrNull { it.id == id } }?.let { return it }
+            return tabs.getOrNull(index.coerceAtMost(tabs.lastIndex))
+        }
+        // Rester en navigation privée, ou en dehors, tant qu'il y a des onglets.
+        val same = tabs.withIndex().filter { it.value.incognito == closed.incognito }.ifEmpty { tabs.withIndex().toList() }
+        val next = same.firstOrNull { it.index >= index } ?: same.lastOrNull()
+        return when (choice) {
+            AfterClose.LEFT -> same.lastOrNull { it.index < index } ?: next
+            AfterClose.LAST_USED -> same.maxByOrNull { it.value.shownOrder }?.takeIf { it.value.shownOrder > 0 } ?: next
+            else -> next
+        }?.value
     }
 
     fun closeAll(incognito: Boolean) {
