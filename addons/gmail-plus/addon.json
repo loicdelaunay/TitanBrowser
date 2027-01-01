@@ -1,0 +1,41 @@
+{
+  "id": "gmail-plus",
+  "name": "Gmail+",
+  "description": "Compteur de non-lus et aperçu des messages visibles. Alertes filtrées sans enregistrer le contenu des mails.",
+  "author": "TitanFox",
+  "version": "1.0",
+  "min_titanfox": "0.5.37",
+  "tools": true,
+  "keep_active": true,
+  "pages": [
+    {
+      "matches": [
+        "https://mail.google.com/*"
+      ],
+      "run_at": "ready",
+      "js": [
+        "page.js"
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "id": "preview",
+      "title": "Aperçu des non-lus"
+    }
+  ],
+  "settings": [
+    {
+      "key": "notify",
+      "label": "Prévenir des nouveaux messages visibles",
+      "type": "toggle",
+      "default": true
+    },
+    {
+      "key": "filter",
+      "label": "Filtre des alertes (expéditeur ou objet, séparés par des virgules)",
+      "type": "text",
+      "default": ""
+    }
+  ]
+}

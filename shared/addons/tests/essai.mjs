@@ -537,14 +537,19 @@ async function userscripts() {
   }
 }
 
-const tests = [runtime, userscripts, youtube, youtubeDownload, youtubeSession, twitch, youtubeVideos, github, uberEats];
+async function catalogue() {
+  const { testCatalogue } = await import('./catalogue.mjs');
+  await testCatalogue({ bridge, browser, check, html, open, source });
+}
+const tests = [runtime, userscripts, youtube, youtubeDownload, youtubeSession, twitch, youtubeVideos, github, uberEats, catalogue];
 try {
   if (process.env.ADDON_TEST) {
     const test = tests.find(fn => fn.name === process.env.ADDON_TEST);
     if (!test) throw new Error('Tests disponibles : ' + tests.map(fn => fn.name).join(', '));
     await test();
   } else {
-    await Promise.all(tests.map(test => test()));
+    await Promise.all(tests.filter(test => test !== catalogue).map(test => test()));
+    await catalogue();
   }
 } catch (error) { check('essai mené au bout', false, error.stack); }
 await browser.close();

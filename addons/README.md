@@ -65,10 +65,35 @@ site peut voir ce qu'il fait.
 | Addon | Ce qu'il fait | |
 |---|---|---|
 | [YouTube Music](youtube-music/README.md) | Sans publicité, grand lecteur, paroles synchronisées, couleurs de la pochette | livré avec TitanFox |
-| [Twitch](twitch/README.md) | Points récupérés, meilleure qualité, emotes 7TV, BTTV et FFZ, chat réglable, son des pubs coupé | catalogue |
+| [Twitch V2](twitch/README.md) | Multistream, mini-lecteur, drops, alertes, qualité, emotes et chat | catalogue |
 | [YouTube](youtube/README.md) | Téléchargement en MP3 et MP4, sans Shorts, SponsorBlock, qualité et vitesse par défaut, mode concentration | catalogue |
-| [GitHub](github/README.md) | État des compilations dans l'onglet, gros fichiers repliés, pages larges | catalogue |
+| [GitHub V2](github/README.md) | Actions, favoris, explorateur et téléchargement de dossiers publics | catalogue |
+| [Amazon+](amazon-plus/README.md) | Historique, alertes et contrôle des remises | catalogue |
+| [Anime+](anime-plus/README.md) | Reprise de lecture, épisodes vus et calendrier | catalogue |
+| [Suivi de colis](colis/README.md) | Étapes de livraison dans la capsule | catalogue |
+| [Gmail+](gmail-plus/README.md) | Non-lus, alertes filtrées et aperçu | catalogue |
+| [Leboncoin+](leboncoin-plus/README.md) | Recherches suivies, nouveaux résultats et baisses | catalogue |
+| [Netflix+](netflix-plus/README.md) | Génériques, vitesse, raccourcis et notes IMDb | catalogue |
+| [Anti-spoiler](anti-spoiler/README.md) | Floutage des publications et des images | tous les sites |
+| [Auto Refresh intelligent](auto-refresh/README.md) | Actualisation limitée jusqu’au texte recherché | tous les sites |
+| [Custom Website](custom-website/README.md) | Masquage et déplacement à la souris | tous les sites |
+| [Price Tracker](price-tracker/README.md) | Surveillance d’un montant choisi sur un site | tous les sites |
+| [Site Watcher](site-watcher/README.md) | Alerte de changement sur une zone | tous les sites |
 | [Uber Eats](uber-eats/README.md) | Suivi animé de la commande à droite de l’adresse | catalogue, ordinateur dès 0.5.36 |
+
+### Capsule d’activités sur ordinateur
+
+Depuis la version 0.5.37, la barre d’outils présente la dernière activité
+modifiée et le nombre total de suivis. Survolez la capsule ou cliquez
+dessus pour voir les activités de la fenêtre. Chaque ligne ramène à son
+onglet. Quand un seul suivi est actif, un clic y revient directement.
+Les suivis fonctionnent tant que leurs onglets restent ouverts.
+
+Les commandes des addons se trouvent dans le menu ⋮ de la page concernée.
+Les outils universels agissent sur les pages HTTP et HTTPS, dans le document
+principal. Les sélecteurs peuvent changer si le site évolue. Les cinq outils
+universels sont installables séparément. Évitez de sélectionner des données
+sensibles et de configurer un rechargement sur une page de transaction.
 
 ## Écrire son premier addon
 

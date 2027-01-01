@@ -1,0 +1,45 @@
+{
+  "id": "colis",
+  "name": "Suivi de colis",
+  "description": "Suivez les étapes affichées par La Poste, Colissimo, Chronopost, Mondial Relay, UPS et Amazon.",
+  "author": "TitanFox",
+  "version": "1.0",
+  "min_titanfox": "0.5.37",
+  "tools": true,
+  "keep_active": true,
+  "pages": [
+    {
+      "matches": [
+        "https://*.laposte.fr/*",
+        "https://*.colissimo.fr/*",
+        "https://*.chronopost.fr/*",
+        "https://*.mondialrelay.fr/*",
+        "https://*.ups.com/*",
+        "https://*.amazon.fr/*",
+        "https://*.amazon.com/*"
+      ],
+      "run_at": "ready",
+      "js": [
+        "page.js"
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "id": "choose",
+      "title": "Choisir le statut du colis"
+    },
+    {
+      "id": "stop",
+      "title": "Oublier ce suivi"
+    }
+  ],
+  "settings": [
+    {
+      "key": "alerts",
+      "label": "Prévenir lors d’un changement",
+      "type": "toggle",
+      "default": true
+    }
+  ]
+}

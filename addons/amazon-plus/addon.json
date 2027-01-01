@@ -1,0 +1,47 @@
+{
+  "id": "amazon-plus",
+  "name": "Amazon+",
+  "description": "Historique des prix observés, seuil, comparaison, vérification des prix barrés et masquage des offres sponsorisées.",
+  "author": "TitanFox",
+  "version": "1.0",
+  "min_titanfox": "0.5.37",
+  "tools": true,
+  "pages": [
+    {
+      "matches": [
+        "https://www.amazon.fr/*",
+        "https://www.amazon.com/*",
+        "https://www.amazon.de/*",
+        "https://www.amazon.it/*",
+        "https://www.amazon.es/*",
+        "https://www.amazon.co.uk/*",
+        "https://www.amazon.ca/*",
+        "https://www.amazon.com.be/*"
+      ],
+      "run_at": "ready",
+      "js": [
+        "page.js"
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "id": "history",
+      "title": "Historique du prix et comparaison"
+    }
+  ],
+  "settings": [
+    {
+      "key": "sponsored",
+      "label": "Masquer les annonces sponsorisées",
+      "type": "toggle",
+      "default": true
+    },
+    {
+      "key": "follow",
+      "label": "Enregistrer les prix des fiches consultées",
+      "type": "toggle",
+      "default": true
+    }
+  ]
+}

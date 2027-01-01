@@ -1,7 +1,7 @@
 // Côté page des addons de TitanFox : décide si l'addon agit sur ce document,
 // puis lui donne l'objet `titan` (référence : addons/README-IA.md).
 // `D` : l'addon et ses réglages ; `code` : ses fichiers, un tableau par règle.
-function titanfoxAddon(D, code) {
+function titanfoxAddon(D, code, makeTools) {
   'use strict';
   const url = location.href;
 
@@ -391,7 +391,7 @@ function titanfoxAddon(D, code) {
   };
 
   // --- Objet donné à l'addon -----------------------------------------------------
-  const titan = Object.freeze({
+  const titan = {
     id: D.id, name: D.name, version: D.version, platform: D.platform, app: D.app, private: D.private,
     settings: Object.freeze(settings), dom: Object.freeze(dom), net: Object.freeze(net), ui: Object.freeze(ui),
     css, log, onNavigate, matches,
@@ -431,7 +431,9 @@ function titanfoxAddon(D, code) {
         window.ipc.postMessage('__tf_pwa_color:' + color);
       },
     }),
-  });
+  };
+  if (makeTools) titan.tools = Object.freeze(makeTools(titan));
+  Object.freeze(titan);
 
   if (top) {
     Object.defineProperty(window, D.door, {

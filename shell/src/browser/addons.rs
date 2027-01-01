@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui::{ClickEvent, Context, Div, Window, div, prelude::*, px};
 use serde_json::Value;
@@ -54,16 +54,9 @@ const OVERRIDABLE: &[&str] = &[
 /// Réponses aux demandes des addons : leur résultat n'attend personne.
 const ADDON_REQUEST: u64 = u64::MAX;
 
-#[derive(Clone, Debug)]
-pub(super) struct ToolbarStatus {
-    pub addon: String,
-    pub text: String,
-    pub step: u8,
-    pub updated: Instant,
-}
-
 #[derive(Default)]
 pub(super) struct AddonsState {
+    pub hover: Option<gpui::Task<()>>,
     list: Vec<Addon>,
     /// Dossiers illisibles et la raison.
     errors: Vec<(String, String)>,
@@ -148,9 +141,7 @@ impl Browser {
         };
         let registry = Registry::new(&self.addons.list, &self.settings.settings.addons, context, self.addons.registry.as_deref());
         for tab in &mut self.tabs {
-            if tab.addon_status.as_ref().is_some_and(|s| registry.name(&s.addon).is_none()) {
-                tab.addon_status = None;
-            }
+            tab.activities.retain(|s| registry.name(&s.addon).is_some());
         }
         self.addons.registry = Some(Arc::new(registry));
         self.refresh_effective_settings();
@@ -167,6 +158,9 @@ impl Browser {
         let filters = self.addon_filters();
         self.rebuild_addons();
         self.send_addons();
+        for index in 0..self.tabs.len() {
+            self.send_keep_awake(index);
+        }
         if filters != self.addon_filters() {
             self.send_adblock_settings();
         }
@@ -227,17 +221,11 @@ impl Browser {
             Action::SaveSetting { addon, key, value } => self.set_addon_setting(addon, key, value, window, cx),
             Action::OpenTab(url) => self.open_url_in_new_tab(url, window, cx),
             Action::Status { addon, text, step } => {
-                let slot = &mut self.tabs[index].addon_status;
-                if text.is_empty() {
-                    if slot.as_ref().is_some_and(|s| s.addon == addon) {
-                        *slot = None;
-                        cx.notify();
-                    }
-                    return;
+                if self.tabs[index].update_activity(addon, text, step) {
+                    self.send_keep_awake(index);
+                    cx.notify();
                 }
-                *slot = Some(ToolbarStatus { addon, text, step, updated: Instant::now() });
-                cx.notify();
-                if self.addons.status_expiry.is_none() {
+                if !self.tabs[index].activities.is_empty() && self.addons.status_expiry.is_none() {
                     self.expire_addon_statuses(cx);
                 }
             },
@@ -256,13 +244,13 @@ impl Browser {
             loop {
                 cx.background_executor().timer(Duration::from_secs(30)).await;
                 let keep = this.update(cx, |this, cx| {
-                    for tab in &mut this.tabs {
-                        if tab.addon_status.as_ref().is_some_and(|s| s.updated.elapsed() >= Duration::from_secs(120)) {
-                            tab.addon_status = None;
+                    for index in 0..this.tabs.len() {
+                        if this.tabs[index].expire_activities() {
+                            this.send_keep_awake(index);
                             cx.notify();
                         }
                     }
-                    if this.tabs.iter().any(|tab| tab.addon_status.is_some()) {
+                    if this.tabs.iter().any(|tab| !tab.activities.is_empty()) {
                         return true;
                     }
                     this.addons.status_expiry = None;

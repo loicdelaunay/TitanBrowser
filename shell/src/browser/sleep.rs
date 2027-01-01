@@ -167,6 +167,7 @@ impl Browser {
                     || self.is_driven(tab.id)
                     || self.is_read_aloud(tab.id)
                     || self.addon_keeps_awake(&tab.url)
+                    || self.activity_keeps_awake(tab)
                     || (tab.audible && !tab.muted)
                     || self.has_unsaved_input(tab.id),
             })
@@ -222,7 +223,9 @@ impl Browser {
     /// Prévient le moteur qu'un onglet est à garder éveillé (ou ne l'est plus).
     pub(super) fn send_keep_awake(&mut self, index: usize) {
         if let Some(tab) = self.tabs.get(index).filter(|tab| tab.in_engine) {
-            let (id, keep_awake) = (tab.id, tab.keep_awake || self.addon_keeps_awake(&tab.url) || self.is_driven(tab.id) || self.is_read_aloud(tab.id));
+            let id = tab.id;
+            let keep_awake = tab.keep_awake || self.addon_keeps_awake(&tab.url) || self.activity_keeps_awake(tab)
+                || self.is_driven(id) || self.is_read_aloud(id);
             self.send(ShellMsg::SetKeepAwake { id, keep_awake });
         }
     }

@@ -1,18 +1,26 @@
 {
   "id": "twitch",
   "name": "Twitch",
-  "version": "1.0",
-  "min_titanfox": "0.5.17",
-  "description": "Points de chaîne récupérés seuls, meilleure qualité, emotes 7TV, BTTV et FFZ, chat à votre goût, son coupé pendant les publicités.",
+  "version": "2.0",
+  "min_titanfox": "0.5.37",
+  "tools": true,
+  "description": "Multistream, mini-lecteur, suivi des drops, alertes de direct, points automatiques, qualité, emotes et chat réglable.",
   "author": "TitanFox",
   "homepage": "https://github.com/loicdelaunay/TitanBrowser/tree/main/addons/twitch",
   "pages": [
-    { "matches": ["https://www.twitch.tv/*"], "exclude": ["https://www.twitch.tv/embed/*"], "js": ["page.js"], "css": ["style.css"], "run_at": "start" }
+    { "matches": ["https://www.twitch.tv/*"], "exclude": ["https://www.twitch.tv/embed/*"], "js": ["page.js", "direct.js"], "css": ["style.css"], "run_at": "start" }
   ],
   "hosts": ["7tv.io", "api.betterttv.net", "api.frankerfacez.com"],
   "sites": [{ "matches": ["https://www.twitch.tv/*"], "keep_awake": true }],
-  "commands": [{ "id": "chat", "title": "Afficher ou masquer le chat", "shortcut": "Alt+H" }],
+  "commands": [
+    { "id": "chat", "title": "Afficher ou masquer le chat", "shortcut": "Alt+H" },
+    { "id": "multi", "title": "Regarder plusieurs chaînes" },
+    { "id": "mini", "title": "Activer ou fermer le mini-lecteur" },
+    { "id": "drops", "title": "Ouvrir le suivi des drops" }
+  ],
   "settings": [
+    { "key": "alerts", "type": "text", "label": "Alertes de direct (chaînes séparées par des virgules)", "default": "" },
+    { "key": "drops", "type": "toggle", "label": "Suivre les drops sur la page Inventaire", "default": true },
     { "key": "claim_points", "type": "toggle", "group": "Direct", "label": "Récupérer les points de chaîne", "description": "Clique sur le coffre bonus dès qu'il apparaît.", "default": true },
     { "key": "quality", "type": "choice", "group": "Direct", "label": "Qualité au démarrage", "description": "La meilleure consomme plus de données.", "default": "chunked",
       "options": [

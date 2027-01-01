@@ -26,6 +26,12 @@ pub struct Manifest {
     /// Version de TitanFox nécessaire ; vide : toutes.
     #[serde(default)]
     pub min_titanfox: String,
+    /// Outils de sélection, de suivi et d'affichage à partir de TitanFox 0.5.37.
+    #[serde(default)]
+    pub tools: bool,
+    /// Évite la veille automatique uniquement pendant un suivi dans cet onglet.
+    #[serde(default)]
+    pub keep_active: bool,
     /// Actif aussi en navigation privée.
     #[serde(default)]
     pub private: bool,
