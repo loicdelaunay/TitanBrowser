@@ -3,6 +3,15 @@
 Chaque version commence par un paragraphe de résumé, affiché en tête de la
 page des mises à jour, suivi du détail par sections.
 
+## 0.5.40 — 2027-01-02
+
+Sur ordinateur, TitanFox peut traduire toutes les pages étrangères dès leur ouverture, sans rien vous demander.
+
+### Nouveautés
+- **Traduire automatiquement** : la langue de chaque page est détectée, puis la page est traduite vers la vôtre. L'interrupteur est dans le panneau de traduction, dans ⋮ › Page et outils, et dans Réglages › Navigation › Traduction. Le texte reste sur votre ordinateur ; le modèle d'une nouvelle langue (environ 25 Mo) se télécharge seul, une fois.
+- « Afficher l'original » est respecté jusqu'au prochain chargement de la page. Les langues que vous lisez, les sites écartés et les pages déjà dans votre langue ne sont pas traduits.
+- Dans le panneau, la langue de la page revient sur « Détection automatique » quand vous le voulez.
+
 ## 0.5.39 — 2027-01-02
 
 Les sites protégés par mot de passe (« htaccess ») ne vous redemandent plus rien, les réglages de l'ordinateur tiennent en dix entrées, et vous choisissez l'onglet affiché quand un autre se ferme.

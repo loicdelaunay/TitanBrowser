@@ -155,7 +155,7 @@ De petits modules propres à TitanFox, à installer depuis *Réglages › Extens
 |---|---|
 | [**YouTube**](addons/youtube/README.md) | Téléchargement en MP4 (compression au choix, ou taille précise) et en MP3 ; Shorts masqués ; passages sponsorisés sautés ; qualité et vitesse par défaut |
 | [**YouTube Music**](addons/youtube-music/README.md) | Grand lecteur, paroles synchronisées, fenêtre aux couleurs du morceau |
-| [**Twitch**](addons/twitch/README.md) | Points de chaîne récupérés, emotes 7TV, BTTV et FFZ, chat réglable, son des publicités coupé |
+| [**Twitch**](addons/twitch/README.md) | Direct affiché au survol d'une chaîne, points de chaîne récupérés, emotes 7TV, BTTV et FFZ, chat réglable, son des publicités coupé |
 | [**GitHub**](addons/github/README.md) | État des compilations dans l'onglet, gros fichiers repliés, pages larges |
 
 Écrire le sien prend quelques lignes : [guide](addons/README.md), et [référence à donner à une IA](addons/README-IA.md). Les **extensions du Chrome Web Store** s'installent aussi (Bitwarden, uBlock Origin Lite…), sous Windows et sur Mac ; les **scripts utilisateur** de Greasemonkey et Tampermonkey, partout.
@@ -212,7 +212,7 @@ De petits modules propres à TitanFox, à installer depuis *Réglages › Extens
   </tr>
 </table>
 
-- **Traduction sur votre ordinateur**, vers le français ou une cinquantaine d'autres langues. Le moteur et les modèles sont ceux de Firefox, téléchargés une fois (environ 25 Mo par langue) : le texte des pages ne part nulle part.
+- **Traduction sur votre ordinateur**, vers le français ou une cinquantaine d'autres langues, à la demande ou automatique pour toutes les pages. Le moteur et les modèles sont ceux de Firefox, téléchargés une fois (environ 25 Mo par langue) : le texte des pages ne part nulle part.
 - **Mode lecture** (F9) : l'article seul, thème, police et largeur au choix, lecture à voix haute, impression, et « toujours » pour un site.
 - **Deux pages côte à côte** : la séparation se glisse, les pages s'inversent, la paire revient au lancement suivant.
 - **Adresses et cartes bancaires** : dans le même coffre chiffré, proposées au clic dans les formulaires (cartes en https seulement, après confirmation par le système) ; le cryptogramme n'est jamais enregistré. Pas encore synchronisées.

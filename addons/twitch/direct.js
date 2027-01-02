@@ -60,10 +60,12 @@ watch(() => {
     } else status();
   } else status();
   for (const name of channels(settings.get('alerts'))) {
-    const link = document.querySelector('a[href="/' + name + '" i][data-a-target="side-nav-card"],[data-a-target="side-nav-card"] a[href="/' + name + '" i]');
-    const card = link?.closest('[data-a-target="side-nav-card"]') || (location.pathname.toLowerCase() === '/' + name ? document : null);
+    const link = document.querySelector('.side-nav-card a[href="/' + name + '" i],[data-a-target="side-nav-card"] a[href="/' + name + '" i]');
+    const card = link?.closest('.side-nav-card,[data-a-target="side-nav-card"]') || (location.pathname.toLowerCase() === '/' + name ? document : null);
     if (!card) continue;
-    const live = !!card.querySelector('[data-a-target="animated-channel-viewers-count"],[data-a-target="side-nav-live-status"],[data-a-target="live-indicator"],.live-indicator') ||
+    // Le point rouge ne vaut que dans une carte : la page entière en montre pour les autres chaînes.
+    const live = !!card.querySelector('[data-a-target="animated-channel-viewers-count"],[data-a-target="live-indicator"],.live-indicator') ||
+      !!link?.closest('.side-nav-card')?.querySelector('.tw-channel-status-indicator') ||
       /\b(live|en direct)\b/i.test(link?.innerText || '');
     if (live && states.get(name) === false) browser.toast(name + ' est en direct sur Twitch');
     states.set(name, live);

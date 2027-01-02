@@ -14,6 +14,7 @@ la première progression en cours détectée. Pour les alertes, indiquez des
 noms de chaînes séparés par des virgules. Le passage hors ligne → en direct
 doit être observable sur la chaîne ou dans la barre latérale de Twitch.
 
+- **Aperçu au survol** : passez la souris sur une chaîne en direct de la barre latérale, son live s'affiche à côté, sans le son. Dans les réglages : image seule, aucun aperçu, ou une autre largeur. Twitch peut y passer une publicité avant le direct, comme en ouvrant la chaîne.
 - **Points de chaîne** : le coffre bonus est ouvert dès qu'il apparaît.
 - **Qualité** : la meilleure dès le démarrage, et si on veut même onglet caché.
 - **Publicités** : leur son est coupé, puis rendu. Twitch les mêle à la vidéo, les retirer à coup sûr n'est pas possible.

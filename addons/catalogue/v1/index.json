@@ -305,13 +305,13 @@
     },
     {
       "author": "TitanFox",
-      "description": "Multistream, mini-lecteur, suivi des drops, alertes de direct, points automatiques, qualité, emotes et chat réglable.",
-      "file": "twitch/2.1.zip",
+      "description": "Aperçu du direct au survol, multistream, mini-lecteur, suivi des drops, alertes de direct, points automatiques, qualité, emotes et chat réglable.",
+      "file": "twitch/2.2.zip",
       "id": "twitch",
       "min_titanfox": "0.5.38",
       "name": "Twitch",
-      "sha256": "8636c643bbb6d0e4eb1e05797a7f60211984bee099676bea54db3273289fafe4",
-      "version": "2.1"
+      "sha256": "3e080e54733038828a53445e214ca5443ab80a47d94c5b4a89d635ba54355314",
+      "version": "2.2"
     },
     {
       "author": "TitanFox",

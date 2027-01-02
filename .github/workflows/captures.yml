@@ -5,34 +5,22 @@ permissions:
   contents: read
   actions: read
 jobs:
-  telephone:
-    name: Téléphone
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
+  traduction:
+    name: Traduction
+    runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: TitanFox-android-debug
-          path: apk
-          run-id: 53196683821
+          name: TitanFox-windows-x64
+          path: titanfox
+          run-id: 53313144128
           github-token: ${{ github.token }}
-      - run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-      - uses: reactivecircus/android-emulator-runner@v2
-        env:
-          ETAPE: declined,user_script_installed,remembered_login
-        with:
-          api-level: 35
-          target: google_apis
-          arch: x86_64
-          profile: pixel_7
-          disable-animations: true
-          script: python3 android/essai/essai.py "$(find apk -name '*.apk' | head -1)" essai-android
+      - run: node tools/bench/onglets.mjs titanfox/titanfox.exe traduction essai-onglets
+        timeout-minutes: 12
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: essai-android
-          path: essai-android
+          name: essai-onglets-traduction
+          path: essai-onglets

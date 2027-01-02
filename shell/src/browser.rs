@@ -3504,6 +3504,8 @@ impl Browser {
             self.focus_content(window, cx);
         }
         self.update_window_title(window);
+        // Ouvert avant que la traduction automatique soit activée, ou pendant un téléchargement.
+        self.translate_automatically(self.tabs[index].id, cx);
         cx.notify();
     }
 

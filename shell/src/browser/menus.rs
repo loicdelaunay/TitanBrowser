@@ -276,7 +276,7 @@ impl Browser {
     fn page_submenu(&self) -> Vec<MenuEntry> {
         let tab = &self.tabs[self.active];
         let is_web = tab.is_web();
-        let mut entries: Vec<MenuEntry> = vec![self.translate_menu_item().into()];
+        let mut entries: Vec<MenuEntry> = vec![self.translate_menu_item().into(), self.automatic_translation_item().into()];
         entries.extend(self.reader_menu_item());
         entries.push(self.aloud_menu_item());
         entries.extend(self.save_page_items());
