@@ -212,7 +212,7 @@ De petits modules propres à TitanFox, à installer depuis *Réglages › Extens
   </tr>
 </table>
 
-- **Traduction sur votre ordinateur**, vers le français ou une cinquantaine d'autres langues. Le moteur et les modèles sont ceux de Firefox, téléchargés une fois (environ 25 Mo par langue) : le texte des pages ne part nulle part.
+- **Traduction sur votre ordinateur**, vers le français ou une cinquantaine d'autres langues, à la demande ou automatique pour toutes les pages. Le moteur et les modèles sont ceux de Firefox, téléchargés une fois (environ 25 Mo par langue) : le texte des pages ne part nulle part.
 - **Mode lecture** (F9) : l'article seul, thème, police et largeur au choix, lecture à voix haute, impression, et « toujours » pour un site.
 - **Deux pages côte à côte** : la séparation se glisse, les pages s'inversent, la paire revient au lancement suivant.
 - **Adresses et cartes bancaires** : dans le même coffre chiffré, proposées au clic dans les formulaires (cartes en https seulement, après confirmation par le système) ; le cryptogramme n'est jamais enregistré. Pas encore synchronisées.

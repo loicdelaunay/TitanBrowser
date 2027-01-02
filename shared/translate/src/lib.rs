@@ -20,7 +20,7 @@ mod serve;
 
 use serde::{Deserialize, Serialize};
 
-pub use detect::page_language;
+pub use detect::{page_language, reads_as};
 pub use languages::{LANGUAGES, Language, capitalized, download_bytes, language, name, route};
 pub use models::{Installed, Model, Store};
 pub use serve::{Served, serve};

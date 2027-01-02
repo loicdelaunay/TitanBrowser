@@ -494,7 +494,8 @@ impl Browser {
             "translate_page" => {
                 let index = self.target_tab(args)?;
                 let id = self.tabs[index].id;
-                self.translate_from_tool(id, args.get("original").and_then(Value::as_bool).unwrap_or(false), cx)?;
+                let flag = |name: &str| args.get(name).and_then(Value::as_bool);
+                self.translate_from_tool(id, flag("original").unwrap_or(false), flag("automatic"), cx)?;
             },
             // Menu de la page › « Capturer la page » (essais).
             "capture_page" => {
