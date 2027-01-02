@@ -11,3 +11,14 @@ html[data-tft-times] .tft-time{display:inline}
 /* Emote posée sur la précédente (« zero-width »). */
 .tft-over{margin-left:-2.4em;position:relative;pointer-events:none}
 html[data-tft-ad] .video-player__overlay::after{content:"Publicité — son coupé";position:absolute;left:50%;top:18px;transform:translateX(-50%);padding:6px 14px;border-radius:16px;background:rgba(0,0,0,.72);color:#fff;font:600 13px system-ui,sans-serif;pointer-events:none}
+/* Aperçu au survol : il ne prend jamais la souris. */
+.tft-preview{position:fixed;z-index:99999;overflow:hidden;border-radius:10px;background:#18181b;color:#efeff1;box-shadow:0 12px 36px rgba(0,0,0,.55),0 0 0 1px rgba(255,255,255,.1);pointer-events:none;animation:tft-preview .12s ease-out}
+@keyframes tft-preview{from{opacity:0;transform:translateX(-6px)}}
+.tft-preview-screen{position:relative;aspect-ratio:16/9;background:#000}
+.tft-preview-screen>*{position:absolute;inset:0;width:100%;height:100%;border:0;object-fit:cover}
+.tft-preview-screen iframe{opacity:0;transition:opacity .2s}
+.tft-preview-screen iframe.tft-playing{opacity:1}
+.tft-preview-text{padding:9px 12px 10px;font:13px/1.35 system-ui,sans-serif}
+.tft-preview-text b{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-weight:600}
+.tft-preview-text span{display:block;margin-top:3px;color:#adadb8;font-size:12px}
+html[data-tft-preview] .tw-dialog-layer:has(.online-side-nav-channel-tooltip__body){visibility:hidden!important}
