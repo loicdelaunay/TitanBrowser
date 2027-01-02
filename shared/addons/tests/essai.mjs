@@ -550,7 +550,45 @@ async function background() {
   const { testBackground } = await import('./background.mjs');
   await testBackground({bridge,browser,source,check});
 }
-const tests = [runtime, userscripts, youtube, youtubeDownload, youtubeSession, twitch, youtubeVideos, github, uberEats, catalogue, background];
+// Barre latérale de Twitch, telle que le site la construit : un direct, une chaîne hors ligne.
+async function twitchPreview() {
+  const host = await bridge(source('twitch'));
+  const side = (login, live) => `<div class="side-nav-card"><a class="side-nav-card__link" href="/${login}" style="display:block;width:220px;height:42px"><div class="side-nav-card__avatar${live ? '' : ' side-nav-card__avatar--offline'}"></div><p title="${login}" data-a-target="side-nav-title">${login}</p><p title="Discussions">Discussions</p><div data-a-target="side-nav-live-status">${live ? '<div class="tw-channel-status-indicator"></div>' : 'Déconnecté(e)'}</div></a></div>`;
+  const edge = { node: { broadcaster: { id: '7', login: 'renard', broadcastSettings: { title: 'Balade en forêt' } }, game: { displayName: 'Discussions' } } };
+  const answer = [{ data: { sideNav: { sections: { edges: [{ node: { content: { edges: [edge] } } }] } } } }];
+  const players = [];
+  const routes = (url) => {
+    if (url.host === 'gql.twitch.tv') return { json: answer, headers: { 'access-control-allow-origin': '*' } };
+    if (url.host === 'player.twitch.tv') { players.push(url.search); return html(`<body style="background:#264"><script>setTimeout(() => parent.postMessage({ eventName: 'UPDATE_STATE', params: { playback: 'Playing' } }, '*'), 300)</script>`); }
+    if (url.host === 'www.twitch.tv') return html(`<title>Twitch</title><style>p{margin:0}.side-nav-card{width:220px}</style>${side('renard', true)}${side('hibou', false)}<div class="side-nav-card"><a class="side-nav-card" href="/Lynx" style="display:block;height:42px"><div class="side-nav-card__avatar"><img alt="Lynx" width="30"></div></a></div><main style="height:400px">accueil</main><div class="tw-dialog-layer"><div class="online-side-nav-channel-tooltip__body"><p>Bulle du site</p></div></div>`);
+    return /cdn/.test(url.host) ? { body: cover, contentType: 'image/png' } : null;
+  };
+  const { page, close } = await open(browser, host, 'https://www.twitch.tv/directory', routes);
+  await page.evaluate(() => fetch('https://gql.twitch.tv/gql', { method: 'POST' }).then((r) => r.json()));
+  const state = () => page.evaluate(() => { const box = document.querySelector('.tft-preview'), frame = box?.querySelector('iframe'); return { text: box && [...box.querySelectorAll('b, span')].map((n) => n.textContent), image: !!box?.querySelector('img'), playing: !!frame && frame.matches('.tft-playing'), inside: !!box && box.getBoundingClientRect().left > 220 && box.getBoundingClientRect().top >= 0, bubble: getComputedStyle(document.querySelector('.tw-dialog-layer')).visibility, titles: document.querySelectorAll('.side-nav-card [title]:not([title=""])').length }; });
+  await page.hover('a[href="/hibou"]');
+  await page.waitForTimeout(500);
+  let now = await state();
+  check('Twitch : pas d\'aperçu pour une chaîne hors ligne', !now.text && players.length === 0 && now.titles === 4, now);
+  await page.hover('a[href="/renard"]');
+  await page.waitForSelector('.tft-preview', { timeout: 2000 }).catch(() => {});
+  now = await state();
+  check('Twitch : image, titre et jeu au survol, à la place des bulles', now.image && now.inside && JSON.stringify(now.text) === '["Balade en forêt","renard · Discussions"]' && now.bubble === 'hidden' && now.titles === 2, now);
+  await page.waitForSelector('.tft-playing', { timeout: 3000 }).catch(() => {});
+  check('Twitch : le direct joue, sans le son', (await state()).playing && /channel=renard/.test(players[0]) && /muted=true/.test(players[0]), players);
+  if (shots) await page.screenshot({ path: path.join(shots, 'twitch-apercu.png') });
+  await page.hover('a[href="/Lynx"]');
+  await page.waitForFunction(() => /Lynx/.test(document.querySelector('.tft-preview')?.textContent), null, { timeout: 2000 }).catch(() => {});
+  now = await state();
+  check('Twitch : aperçu aussi quand la barre est repliée', now.text?.[1] === 'Lynx', now);
+  await page.hover('main');
+  now = await state();
+  check('Twitch : plus rien quand la souris part', !now.text && now.bubble === 'visible' && now.titles === 4 && page.frames().length === 1, now);
+  await close();
+  host.close();
+}
+
+const tests = [runtime, userscripts, youtube, youtubeDownload, youtubeSession, twitch, twitchPreview, youtubeVideos, github, uberEats, catalogue, background];
 try {
   if (process.env.ADDON_TEST) {
     const test = tests.find(fn => fn.name === process.env.ADDON_TEST);

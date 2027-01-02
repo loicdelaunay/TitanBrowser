@@ -334,11 +334,13 @@ try {
     check('moteur toujours là', (await tool('get_state')).engine === 'ready');
   } else if (part === 'traduction') {
     const check = (what, ok, detail = '') => { console.log(`${ok ? 'ok    ' : 'ÉCHEC '} ${what}${ok ? '' : ` : ${JSON.stringify(detail)}`}`); if (!ok) failures.push(what); };
-    const text = () => tool('eval_js', { script: 'document.body.innerText' }).then(String);
+    // Entre deux pages, il n'y a rien à lire.
+    const text = () => tool('eval_js', { script: 'document.body.innerText' }).then(String).catch(() => '');
     await tool('navigate', { url: `${BASE}/article/anglais` });
     await sleep(3000);
     const before = await text();
-    await tool('translate_page');
+    // « Auto → français » : rien d'autre à demander, ni pour la page ni pour les modèles.
+    await tool('translate_page', { automatic: true });
     // Moteur et modèle viennent de Mozilla (une trentaine de Mo), puis se chargent.
     const start = Date.now();
     let after = before;
@@ -353,6 +355,18 @@ try {
     await tool('translate_page');
     while (Date.now() - again < 60000 && !/conseil/i.test(await text())) await sleep(200);
     check(`la seconde fois, sans rien télécharger (${Date.now() - again} ms)`, Date.now() - again < 30000);
+    const translated = async (wait) => { const from = Date.now(); while (Date.now() - from < wait && !/conseil/i.test(await text())) await sleep(300); return /conseil/i.test(await text()); };
+    await tool('navigate', { url: `${BASE}/article/anglais?suite` });
+    check('page suivante : traduite d\'elle-même', await translated(40000), await text());
+    await tool('translate_page', { original: true });
+    await sleep(3000);
+    check('original demandé : la page n\'est pas retraduite', (await text()) === before, await text());
+    await tool('navigate', { url: `${BASE}/article/essai` });
+    await sleep(4000);
+    check('page française : laissée telle quelle', /Les randonneurs retrouvent ce matin/.test(await text()), (await text()).slice(0, 200));
+    await tool('translate_page', { automatic: false });
+    await tool('navigate', { url: `${BASE}/article/anglais?coupee` });
+    check('réglage coupé : plus rien n\'est traduit', !(await translated(6000)) && /The city council/.test(await text()), (await text()).slice(0, 200));
     check('moteur toujours là', (await tool('get_state')).engine === 'ready');
   } else if (part === 'mots-de-passe') {
     const check = (what, ok, detail = '') => { console.log(`${ok ? 'ok    ' : 'ÉCHEC '} ${what}${ok ? '' : ` : ${JSON.stringify(detail)}`}`); if (!ok) failures.push(what); };

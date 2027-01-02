@@ -29,6 +29,13 @@ pub fn page_language(declared: &str, sample: &str) -> Option<&'static str> {
     }
 }
 
+/// Le texte se lit-il déjà dans cette langue ? Beaucoup de sites annoncent
+/// l'anglais de leur gabarit : rien n'y est traduit sans demander.
+pub fn reads_as(sample: &str, code: &str) -> bool {
+    sample.chars().filter(|c| c.is_alphabetic()).count() >= SOME
+        && whatlang::detect(sample).filter(|info| info.is_reliable()).and_then(|info| code_of(info.lang(), sample)) == Some(code)
+}
+
 /// Langues que `whatlang` confond facilement : l'annonce garde raison.
 fn close(a: &str, b: &str) -> bool {
     const FAMILIES: [&[&str]; 8] = [
@@ -129,6 +136,13 @@ mod tests {
         assert_eq!(page_language("cy", ENGLISH), None);
         // Basque : `whatlang` ne le connaît pas.
         assert_eq!(page_language("eu", ENGLISH), Some("eu"));
+    }
+
+    #[test]
+    fn short_text_in_the_readers_language_is_noticed() {
+        let french = "Bienvenue sur votre espace personnel. Retrouvez ici vos factures, vos contrats et toutes vos demandes en cours.";
+        assert_eq!(page_language("en", french), Some("en"));
+        assert!(reads_as(french, "fr") && !reads_as(ENGLISH, "fr") && !reads_as("Bonjour", "fr"));
     }
 
     #[test]

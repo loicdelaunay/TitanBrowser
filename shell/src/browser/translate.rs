@@ -6,7 +6,8 @@
 //! d'un lot ([`EngineMsg::TranslateMessage`]), le shell y joint les modèles et
 //! le confie au traducteur ([`ShellMsg::TranslatorJob`]), puis rend la réponse
 //! à la page. Rien n'est téléchargé ni traduit sans que l'utilisateur l'ait
-//! demandé, pour cette page ou pour cette langue.
+//! demandé : pour cette page, pour cette langue, ou pour toutes
+//! (« Traduire automatiquement », qui annonce le téléchargement des modèles).
 //!
 //! [`EngineMsg::TranslateMessage`]: titanfox_ipc::EngineMsg::TranslateMessage
 
@@ -23,6 +24,7 @@ use super::overlay::{MenuItem, OverlayKind};
 use super::settings_page::{Block, Row, Section, human_size};
 use super::{Browser, host_of, is_web_url};
 use crate::assets::Icon;
+use crate::settings::TranslateSettings;
 use crate::theme::{Theme, Typography, ic, shape, sp};
 use crate::ui::{chip, divider, filled_button, icon, switch, text_button};
 
@@ -55,6 +57,10 @@ struct PageTranslation {
     language: Option<Code>,
     /// Le site demande à ne pas être traduit : rien n'est proposé.
     refuses: bool,
+    /// Le texte est déjà dans la langue de l'utilisateur, quoi que la page annonce.
+    native: bool,
+    /// L'utilisateur a demandé l'original : plus de traduction automatique.
+    original: bool,
     /// Langues choisies dans le panneau pour cette page.
     from: Option<Code>,
     to: Option<Code>,
@@ -85,6 +91,19 @@ pub(super) struct TranslateState {
     translator: Option<Translator>,
     serial: u64,
     picker: Option<Picker>,
+    /// Installations de modèles en cours.
+    installing: usize,
+    /// Langues dont le téléchargement a échoué ou a été annulé : il n'est plus lancé seul.
+    held: HashSet<(Code, Code)>,
+}
+
+/// Une page en `from` est-elle à traduire sans demander ?
+fn automatic(settings: &TranslateSettings, page: &PageTranslation, from: &str, host: Option<&str>) -> bool {
+    let listed = |list: &[String], value: &str| list.iter().any(|entry| entry == value);
+    !page.refuses
+        && !page.original
+        && !host.is_some_and(|host| listed(&settings.never_sites, host))
+        && (listed(&settings.always, from) || (settings.automatic && !page.native && !listed(&settings.never, from)))
 }
 
 /// Modèles installés, communs à toutes les fenêtres.
@@ -171,8 +190,10 @@ impl Browser {
         match PageMessage::parse(body) {
             Some(PageMessage::Langue { annonce, extrait, refus }) => {
                 let language = engine::page_language(&annonce, &extrait);
+                let native = engine::reads_as(&extrait, self.translate_target());
                 let page = self.page_translation(id);
                 page.language = language;
+                page.native = native;
                 page.refuses = refus;
                 self.translate_automatically(id, cx);
             },
@@ -201,14 +222,32 @@ impl Browser {
         cx.notify();
     }
 
-    /// « Toujours traduire » cette langue : tout de suite, si les modèles sont
-    /// là. Rien n'est téléchargé d'ici : l'icône le propose.
-    fn translate_automatically(&mut self, id: TabId, cx: &mut Context<Self>) {
+    /// Traduit la page sans demander, si les réglages le veulent. Les modèles
+    /// manquants ne sont téléchargés que pour « Traduire automatiquement », et
+    /// un téléchargement à la fois ; pour « Toujours traduire » une langue,
+    /// l'icône le propose.
+    pub(super) fn translate_automatically(&mut self, id: TabId, cx: &mut Context<Self>) {
         let (Some(from), to) = self.translate_pair(id) else { return };
-        let wanted = self.settings().translate.always.iter().any(|code| code == from);
-        let idle = self.translate.pages.get(&id).is_some_and(|page| page.phase == Phase::Idle && !page.refuses);
-        if wanted && idle && !self.translation_refused(id) && store(&self.profile.data_dir).ready(from, to).is_some() {
+        let host = self.index_of(id).and_then(|index| host_of(&self.tabs[index].url));
+        let settings = &self.settings().translate;
+        let wanted = from != to
+            && self.translate.pages.get(&id).is_some_and(|page| page.phase == Phase::Idle && automatic(settings, page, from, host.as_deref()));
+        if !wanted {
+            return;
+        }
+        let download = settings.automatic && self.translate.installing == 0 && !self.translate.held.contains(&(from, to));
+        if download || store(&self.profile.data_dir).ready(from, to).is_some() {
             self.start_translation(id, cx);
+        }
+    }
+
+    /// « Traduire automatiquement » : toutes les langues, vers celle de l'utilisateur.
+    fn set_automatic_translation(&mut self, id: TabId, on: bool, cx: &mut Context<Self>) {
+        self.update_settings(cx, |s| s.translate.automatic = on);
+        if on {
+            self.translate.held.clear();
+            self.page_translation(id).original = false;
+            self.translate_automatically(id, cx);
         }
     }
 
@@ -247,13 +286,26 @@ impl Browser {
             return;
         }
         self.page_translation(id).phase = Phase::Downloading;
+        self.translate.installing += 1;
         let job = cx.background_executor().spawn(async move { store.install(from, to) });
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
+                this.translate.installing -= 1;
+                if result.is_ok() {
+                    this.translate.held.remove(&(from, to));
+                } else {
+                    this.translate.held.insert((from, to));
+                }
+                // L'onglet affiché attendait peut-être ces modèles, ou son tour.
+                if let Some(active) = this.tabs.get(this.active).map(|tab| tab.id).filter(|active| *active != id) {
+                    this.translate_automatically(active, cx);
+                }
                 // Page quittée ou autre choix pendant le téléchargement : les modèles restent, rien ne se traduit.
                 let waiting = this.translate.pages.get(&id).is_some_and(|page| page.phase == Phase::Downloading);
                 if !waiting || this.translate_pair(id) != (Some(from), to) {
+                    // Une autre page a pu s'ouvrir dans cet onglet entre-temps.
+                    this.translate_automatically(id, cx);
                     return cx.notify();
                 }
                 this.page_translation(id).phase = match &result {
@@ -288,9 +340,13 @@ impl Browser {
     }
 
     /// Commande d'automatisation `translate_page`.
-    pub(super) fn translate_from_tool(&mut self, id: TabId, original: bool, cx: &mut Context<Self>) -> Result<(), String> {
+    pub(super) fn translate_from_tool(&mut self, id: TabId, original: bool, automatic: Option<bool>, cx: &mut Context<Self>) -> Result<(), String> {
+        if let Some(on) = automatic {
+            self.set_automatic_translation(id, on, cx);
+            return Ok(());
+        }
         if original {
-            self.show_original(id, cx);
+            self.keep_original(id, cx);
             return Ok(());
         }
         let (from, to) = self.translate_pair(id);
@@ -303,6 +359,12 @@ impl Browser {
                 Ok(())
             },
         }
+    }
+
+    /// À la demande de l'utilisateur : la page n'est plus retraduite d'elle-même.
+    fn keep_original(&mut self, id: TabId, cx: &mut Context<Self>) {
+        self.show_original(id, cx);
+        self.page_translation(id).original = true;
     }
 
     fn show_original(&mut self, id: TabId, cx: &mut Context<Self>) {
@@ -453,6 +515,19 @@ impl Browser {
         .enabled(enabled)
     }
 
+    /// Interrupteur « Traduire automatiquement » du menu Page.
+    pub(super) fn automatic_translation_item(&self) -> MenuItem {
+        let on = self.settings().translate.automatic;
+        MenuItem::new("Traduire automatiquement", move |this, _, cx| {
+            if let Some(id) = this.tabs.get(this.active).map(|tab| tab.id) {
+                this.set_automatic_translation(id, !on, cx);
+            }
+        })
+        .icon(Icon::Translate)
+        .toggled(on)
+        .enabled(self.can_translate())
+    }
+
     /// Bouton d'une langue, qui déplie la liste.
     fn language_button(&self, picker: Picker, label: String, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let open = self.translate.picker == Some(picker);
@@ -492,6 +567,23 @@ impl Browser {
             .py(sp(4.))
             .rounded(shape::SMALL)
             .bg(theme.surface_container_high);
+        if picker == Picker::From {
+            list = list.child(
+                div()
+                    .id("translate-language-auto")
+                    .h(sp(32.))
+                    .px(sp(12.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .body_medium()
+                    .when(selected.is_none(), |row| row.text_color(theme.primary))
+                    .hover(move |style| style.bg(hover))
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_language(picker, None, cx)))
+                    .child("Détection automatique")
+                    .children(selected.is_none().then(|| icon(Icon::Check, ic(16.), theme.primary))),
+            );
+        }
         for (index, language) in LANGUAGES.iter().enumerate() {
             let code = language.code;
             let chosen = selected == Some(code);
@@ -506,7 +598,7 @@ impl Browser {
                     .body_medium()
                     .when(chosen, |row| row.text_color(theme.primary))
                     .hover(move |style| style.bg(hover))
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick_language(picker, code, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_language(picker, Some(code), cx)))
                     .child(capitalized(code))
                     .children(chosen.then(|| icon(Icon::Check, ic(16.), theme.primary))),
             );
@@ -514,10 +606,13 @@ impl Browser {
         list
     }
 
-    fn pick_language(&mut self, picker: Picker, code: Code, cx: &mut Context<Self>) {
+    /// `None` : langue reconnue par TitanFox.
+    fn pick_language(&mut self, picker: Picker, code: Option<Code>, cx: &mut Context<Self>) {
         self.translate.picker = None;
         if picker == Picker::Settings {
-            self.update_settings(cx, |s| s.translate.target = code.to_owned());
+            if let Some(code) = code {
+                self.update_settings(cx, |s| s.translate.target = code.to_owned());
+            }
             return;
         }
         let Some(id) = self.tabs.get(self.active).map(|tab| tab.id) else { return };
@@ -527,7 +622,7 @@ impl Browser {
         }
         let page = self.page_translation(id);
         page.phase = Phase::Idle;
-        if picker == Picker::From { page.from = Some(code) } else { page.to = Some(code) }
+        if picker == Picker::From { page.from = code } else { page.to = code }
         cx.notify();
     }
 
@@ -550,6 +645,11 @@ impl Browser {
                 Some(code) => format!("Page en {}", engine::name(code)),
                 None => "Langue non reconnue : choisissez-la".to_owned(),
             },
+        };
+        let from_label = match (page.from, page.language) {
+            (Some(chosen), _) => capitalized(chosen),
+            (None, Some(found)) => format!("Auto ({})", engine::name(found)),
+            (None, None) => "Langue ?".to_owned(),
         };
         let mut panel = panel
             .child(
@@ -588,12 +688,12 @@ impl Browser {
                     .flex()
                     .items_center()
                     .gap(sp(8.))
-                    .child(self.language_button(Picker::From, from.map_or_else(|| "Langue ?".to_owned(), capitalized), &theme, cx).flex_1())
+                    .child(self.language_button(Picker::From, from_label, &theme, cx).flex_1())
                     .child(icon(Icon::ArrowForward, ic(18.), theme.on_surface_variant))
                     .child(self.language_button(Picker::To, capitalized(to), &theme, cx).flex_1()),
             );
         match self.translate.picker {
-            Some(Picker::From) => panel = panel.child(self.language_list(Picker::From, from, &theme, cx)),
+            Some(Picker::From) => panel = panel.child(self.language_list(Picker::From, page.from, &theme, cx)),
             Some(Picker::To) => panel = panel.child(self.language_list(Picker::To, Some(to), &theme, cx)),
             _ => {},
         }
@@ -623,6 +723,9 @@ impl Browser {
                         )
                         .child(text_button("translate-cancel", "Annuler", theme.primary).h(sp(32.)).on_click(cx.listener(move |this, _, _, cx| {
                             self::store(&this.profile.data_dir).cancel();
+                            if let (Some(from), to) = this.translate_pair(id) {
+                                this.translate.held.insert((from, to));
+                            }
                             this.page_translation(id).phase = Phase::Idle;
                             cx.notify();
                         }))),
@@ -630,7 +733,7 @@ impl Browser {
         } else if matches!(page.phase, Phase::Running { .. }) {
             panel = panel.child(
                 filled_button("translate-original", "Afficher l'original", &theme)
-                    .on_click(cx.listener(move |this, _, _, cx| this.show_original(id, cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| this.keep_original(id, cx))),
             );
         } else if let Some(from) = from.filter(|from| *from != to) {
             let missing = if store.ready(from, to).is_some() { 0 } else { store.missing_bytes(from, to) };
@@ -657,18 +760,37 @@ impl Browser {
             )
         };
         let row = |label: Div, control: Stateful<Div>| div().flex().items_center().gap(sp(10.)).child(label).child(control);
-        if let Some(code) = page.from.or(page.language).filter(|code| *code != self.translate_target()) {
-            let (label, control) = line("translate-always", format!("Toujours traduire : {}", engine::name(code)), settings.always.iter().any(|c| c == code));
-            panel = panel.child(divider(&theme)).child(row(
-                label,
-                control.on_click(cx.listener(move |this, _, _, cx| {
-                    this.update_settings(cx, |s| {
-                        toggle(&mut s.translate.always, code);
-                        s.translate.never.retain(|never| never != code);
-                    });
-                    this.translate_automatically(id, cx);
+        panel = panel.child(divider(&theme)).child(row(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(div().body_medium().child(format!("Auto → {}", engine::name(self.translate_target()))))
+                .child(div().body_small().text_color(theme.on_surface_variant).child(
+                    "Traduit chaque page dès son ouverture. Le modèle d'une nouvelle langue (≈ 25 Mo) se télécharge seul.",
+                )),
+            switch("translate-automatic", settings.automatic, &theme)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let on = !this.settings().translate.automatic;
+                    this.set_automatic_translation(id, on, cx);
                 })),
-            ));
+        ));
+        if let Some(code) = page.from.or(page.language).filter(|code| *code != self.translate_target()) {
+            if !settings.automatic {
+                let (label, control) = line("translate-always", format!("Toujours traduire : {}", engine::name(code)), settings.always.iter().any(|c| c == code));
+                panel = panel.child(row(
+                    label,
+                    control.on_click(cx.listener(move |this, _, _, cx| {
+                        this.update_settings(cx, |s| {
+                            toggle(&mut s.translate.always, code);
+                            s.translate.never.retain(|never| never != code);
+                        });
+                        this.page_translation(id).original = false;
+                        this.translate_automatically(id, cx);
+                    })),
+                ));
+            }
             let (label, control) = line("translate-never", format!("Ne jamais traduire : {}", engine::name(code)), settings.never.iter().any(|c| c == code));
             panel = panel.child(row(
                 label,
@@ -679,8 +801,6 @@ impl Browser {
                     });
                 })),
             ));
-        } else {
-            panel = panel.child(divider(&theme));
         }
         if let Some(host) = host {
             let (label, control) = line("translate-never-site", format!("Jamais sur {host}"), settings.never_sites.contains(&host));
@@ -704,7 +824,7 @@ impl Browser {
         entries: Vec<(String, String)>,
         theme: &Theme,
         cx: &mut Context<Self>,
-        remove: fn(&mut crate::settings::TranslateSettings, &str),
+        remove: fn(&mut TranslateSettings, &str),
     ) -> Div {
         let mut chips = div().flex().flex_wrap().gap(px(8.));
         if entries.is_empty() {
@@ -779,6 +899,15 @@ impl Browser {
                 .control(switch("translate-suggest", settings.suggest, theme).on_click(
                     cx.listener(|this, _, _, cx| this.update_settings(cx, |s| s.translate.suggest = !s.translate.suggest)),
                 )),
+                Row::new(
+                    "Traduire automatiquement",
+                    "Langue détectée → la vôtre, dès l'ouverture de chaque page. Le modèle d'une nouvelle langue (environ 25 Mo) se télécharge seul.",
+                )
+                .keywords("traduire traduction automatique auto langue detection")
+                .control(switch("translate-automatic-setting", settings.automatic, theme).on_click(cx.listener(|this, _, _, cx| {
+                    this.translate.held.clear();
+                    this.update_settings(cx, |s| s.translate.automatic = !s.translate.automatic);
+                }))),
                 Row::new("Traduire vers", "Votre langue : les pages qui y sont déjà ne sont pas proposées.")
                     .keywords("traduire traduction langue cible")
                     .wide(target_control),
@@ -824,6 +953,24 @@ mod tests {
         assert_eq!(from_language("fr"), "du français");
         assert_eq!(to_language("fr"), "vers le français");
         assert_eq!(to_language("en"), "vers l'anglais");
+    }
+
+    #[test]
+    fn automatic_translation_respects_the_exceptions() {
+        let page = PageTranslation::default();
+        let mut settings = TranslateSettings::default();
+        assert!(!automatic(&settings, &page, "en", Some("a.test")));
+        settings.always.push("de".into());
+        assert!(automatic(&settings, &page, "de", None) && !automatic(&settings, &page, "en", None));
+        settings.automatic = true;
+        assert!(automatic(&settings, &page, "en", Some("a.test")));
+        // Langue que l'utilisateur lit, site écarté, page qui refuse, original demandé, texte déjà dans sa langue.
+        settings.never.push("es".into());
+        settings.never_sites.push("a.test".into());
+        assert!(!automatic(&settings, &page, "es", None) && !automatic(&settings, &page, "en", Some("a.test")));
+        assert!(!automatic(&settings, &PageTranslation { refuses: true, ..Default::default() }, "en", None));
+        assert!(!automatic(&settings, &PageTranslation { original: true, ..Default::default() }, "de", None));
+        assert!(!automatic(&settings, &PageTranslation { native: true, ..Default::default() }, "en", None));
     }
 
     #[test]

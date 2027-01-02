@@ -605,6 +605,8 @@ pub struct TranslateSettings {
     pub suggest: bool,
     /// Langue de l'utilisateur.
     pub target: String,
+    /// Toutes les langues sont traduites vers `target` sans demander.
+    pub automatic: bool,
     /// Langues traduites sans demander.
     pub always: Vec<String>,
     /// Langues jamais proposées.
@@ -615,7 +617,7 @@ pub struct TranslateSettings {
 
 impl Default for TranslateSettings {
     fn default() -> Self {
-        Self { suggest: true, target: "fr".to_owned(), always: Vec::new(), never: Vec::new(), never_sites: Vec::new() }
+        Self { suggest: true, target: "fr".to_owned(), automatic: false, always: Vec::new(), never: Vec::new(), never_sites: Vec::new() }
     }
 }
 
