@@ -334,7 +334,8 @@ try {
     check('moteur toujours là', (await tool('get_state')).engine === 'ready');
   } else if (part === 'traduction') {
     const check = (what, ok, detail = '') => { console.log(`${ok ? 'ok    ' : 'ÉCHEC '} ${what}${ok ? '' : ` : ${JSON.stringify(detail)}`}`); if (!ok) failures.push(what); };
-    const text = () => tool('eval_js', { script: 'document.body.innerText' }).then(String);
+    // Entre deux pages, il n'y a rien à lire.
+    const text = () => tool('eval_js', { script: 'document.body.innerText' }).then(String).catch(() => '');
     await tool('navigate', { url: `${BASE}/article/anglais` });
     await sleep(3000);
     const before = await text();
@@ -365,7 +366,7 @@ try {
     check('page française : laissée telle quelle', /Les randonneurs retrouvent ce matin/.test(await text()), (await text()).slice(0, 200));
     await tool('translate_page', { automatic: false });
     await tool('navigate', { url: `${BASE}/article/anglais?coupee` });
-    check('réglage coupé : plus rien n\'est traduit', !(await translated(6000)), (await text()).slice(0, 200));
+    check('réglage coupé : plus rien n\'est traduit', !(await translated(6000)) && /The city council/.test(await text()), (await text()).slice(0, 200));
     check('moteur toujours là', (await tool('get_state')).engine === 'ready');
   } else if (part === 'mots-de-passe') {
     const check = (what, ok, detail = '') => { console.log(`${ok ? 'ok    ' : 'ÉCHEC '} ${what}${ok ? '' : ` : ${JSON.stringify(detail)}`}`); if (!ok) failures.push(what); };
